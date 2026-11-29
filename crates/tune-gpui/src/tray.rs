@@ -39,16 +39,17 @@ impl Tray {
             }
         }
         let icon = Icon::from_rgba(rgba, 20, 20).map_err(|e| e.to_string())?;
-        let _icon = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_id("katala-gpui-preview")
             .with_menu(Box::new(menu))
-            .with_icon(icon)
-            .with_icon_as_template(cfg!(target_os = "macos"))
             .with_tooltip("Katala Tune GPUI Preview")
             .with_menu_on_left_click(cfg!(target_os = "macos"))
-            .with_menu_on_right_click(true)
-            .build()
-            .map_err(|e| e.to_string())?;
+            .with_menu_on_right_click(true);
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(icon);
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(icon);
+        let _icon = builder.build().map_err(|e| e.to_string())?;
         Ok(Self { _icon, status, previous: String::new() })
     }
     pub fn next(&self) -> Option<Command> {
