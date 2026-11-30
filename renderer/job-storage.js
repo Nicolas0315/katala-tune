@@ -21,6 +21,7 @@
   const natural = n => Number.isSafeInteger(n) && n >= 0;
   const nullable = (value, valid) => value === null || valid(value);
   const identifier = value => typeof value === 'string' && value.trim() && value.length <= 512;
+  const digest = value => typeof value === 'string' && value.length === 64 && /^[a-f0-9]+$/.test(value);
 
   // 長いサンプル列や表示に使用しない拡張項目を画面の状態に保持しない。
   function summarize(r, name) {
@@ -66,6 +67,11 @@
     // 間引きのある報告では保存列より小さい空きを観測している場合がある。
     const observedPeak = start == null ? null : Math.max(0, start - minimum);
     const neverRan = r.status === 'blocked' || r.reason === 'incomplete' || r.reason === 'spawn_error';
+    const proxy = r.proxy_profile;
+    if (proxy !== undefined && (!proxy || ![5, 20].includes(proxy.workers)
+      || !digest(proxy.profile_sha256) || !digest(proxy.benchmark_sha256))) {
+      throw new Error('プロキシ設定の項目または値を確認してください。');
+    }
     if ((neverRan && (r.net_bytes !== null || r.peak_bytes !== null || r.exit_code != null || total > 1 || [...categories.values()].some(n => n !== null)))
       || (!neverRan && r.samples.length < 2)
       || (r.status === 'completed' && (r.reason != null || (r.exit_code ?? 0) !== 0))
@@ -89,6 +95,10 @@
       available: natural(r.preflight.free_bytes) ? r.preflight.free_bytes : null,
       basis: r.preflight.basis == null ? '未記録' : Object.hasOwn(bases, r.preflight.basis) ? bases[r.preflight.basis] : '不明な算出方法',
       osReserve: r.preflight.os_reserve_bytes, otherReserved: r.preflight.other_reserved_bytes, expected: r.preflight.expected_peak_bytes,
+      proxy: proxy ? {
+        workers: proxy.workers, profileHash: proxy.profile_sha256, benchmarkHash: proxy.benchmark_sha256,
+        state: r.reason === 'incomplete' ? '起動未確認' : neverRan ? '未実行' : '',
+      } : null,
     };
   }
 
@@ -134,7 +144,11 @@
       + comparison([
         ['判定に使った空き', r => bytes(r.available)], ['空きの算出方法', r => r.basis], ['OS用の余裕', r => bytes(r.osReserve)],
         ['他ジョブの予約', r => bytes(r.otherReserved)], ['予想最大消費量', r => bytes(r.expected)],
-      ]) : '';
+      ]) + (reports.some(r => r.proxy) ? UI.section('計測済みプロキシ設定') + comparison([
+        ['プロキシ並列数', r => r.proxy ? r.proxy.workers + (r.proxy.state ? '（' + r.proxy.state + '）' : '') : '記録なし'],
+        ['設定ファイルの SHA-256', r => r.proxy?.profileHash ?? '記録なし'],
+        ['計測ファイルの SHA-256', r => r.proxy?.benchmarkHash ?? '記録なし'],
+      ]) : '') : '';
 
     page(UI.head({ icon: 'resources', title: 'ジョブ容量', desc: '初回と再実行のレポートを選ぶと、同じ項目を並べて比較できます。' })
       + '<div class="review-input"><label for="storageFile">計測レポートを追加（JSON・最大4件、各8 MiB）</label>'

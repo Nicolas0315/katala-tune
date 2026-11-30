@@ -65,6 +65,17 @@ test('blocked and compacted reports preserve status and missing counts', async (
   assert.match(v.html, /9 回（欠測 2 回、保存 3 点）/);
 });
 
+test('shows the measured proxy worker count and evidence without changing old receipts', async () => {
+  const v = open();
+  const proxy_profile = { workers: 5, profile_sha256: 'a'.repeat(64), benchmark_sha256: 'b'.repeat(64) };
+  await v.select(file(cold), file({ ...cold, proxy_profile }, 'proxy.json'), file({ ...blocked, proxy_profile }, 'hold.json'));
+  assert.match(row(v.html, 'プロキシ並列数'), /記録なし.*5.*5.*未実行/);
+  assert.match(row(v.html, '設定ファイルの SHA-256'), /a{64}/);
+  assert.match(row(v.html, '計測ファイルの SHA-256'), /b{64}/);
+  await v.select(file({ ...cold, proxy_profile: { ...proxy_profile, workers: '5' } }, 'bad.json'));
+  assert.match(v.html, /bad\.json.*プロキシ設定/);
+});
+
 test('guest-only and failed-to-spawn jobs show the initial sample only', async () => {
   const v = open();
   await v.select(file({ ...blocked, reason: 'guest_capacity_only' }),

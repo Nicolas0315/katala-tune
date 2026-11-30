@@ -1,5 +1,6 @@
 //! Local operator-invoked wrapper. No GUI command execution or remote shells.
 mod options;
+mod proxy_profile;
 mod receipt;
 mod volume;
 
@@ -116,6 +117,9 @@ fn run(o: Options<'_>) -> Result<ExitCode, String> {
         "peak_bytes":null,"net_bytes":null,"unattributed_net_bytes":null,"residual_bytes":null,
         "categories":[],"preflight":{"os_reserve_bytes":o.os,"other_reserved_bytes":o.other,"expected_peak_bytes":o.expected,"free_bytes":null}
     });
+    if let Some(profile) = &o.proxy_profile {
+        report["proxy_profile"] = profile.receipt();
+    }
     let claim = ReportClaim::acquire(&o.report, &report).map_err(|e| format!("cannot reserve report ({e})"))?;
     let category_sizes = || {
         o.categories
@@ -153,7 +157,12 @@ fn run(o: Options<'_>) -> Result<ExitCode, String> {
     let (status, reason, code) = if let Some(reason) = admission {
         ("blocked", Some(reason), None)
     } else {
-        match Command::new(&o.command[0]).args(&o.command[1..]).spawn() {
+        let mut command = Command::new(&o.command[0]);
+        command.args(&o.command[1..]);
+        if let Some(profile) = &o.proxy_profile {
+            command.env("KATALA_TUNE_PROXY_WORKERS", profile.workers.to_string());
+        }
+        match command.spawn() {
             Err(_) => ("failed", Some("spawn_error"), None),
             Ok(mut child) => {
                 ran = true;

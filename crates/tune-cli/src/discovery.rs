@@ -37,6 +37,7 @@ const COMMANDS: &[Command] = &[
             "--other-reserved-bytes <n>",
             "[--interval-ms <ms>]",
             "[--category <kind=relative-dir>]...",
+            "[--proxy-profile <profile.json> --proxy-benchmark <benchmark.json>]",
             "--",
             "<program>",
             "[args ...]",

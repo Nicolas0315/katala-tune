@@ -12,6 +12,18 @@ tune storage-run --job-id build-cold --target . --report cold.json --expected-pe
 
 `--category` は `original`（原本）、`artifact`（成果）、`intermediate`（中間物）、`log`（記録）から選び、対象ディレクトリからの相対パスを指定する。既存の別々のディレクトリを指定し、互いに内包させない。レポートは分類対象外に置く。リンクや別ボリューム、読めないエントリを含む分類値は欠測となる。走査は開始直前と終了時に行うため、書き込みが並行したディレクトリでは瞬間の厳密なスナップショットにはならない。
 
+### 計測済みのプロキシ並列数を渡す
+
+macOSまたはWindowsで、`--proxy-profile` に診断で選んだプロキシ設定、`--proxy-benchmark` に同じOSの計測JSONを指定する。下例の `proxy-batch.py` は、`KATALA_TUNE_PROXY_WORKERS` を読み、計測対象と同じ素材と変換条件で実行する利用者側のジョブ。
+
+~~~sh
+tune storage-run --job-id proxy-edit --target . --report proxy-edit.json --expected-peak-bytes 268435456 --os-reserve-bytes 32212254720 --other-reserved-bytes 0 --proxy-profile proxy-profile.json --proxy-benchmark benchmark.json -- python3 proxy-batch.py
+~~~
+
+このオプションは、同じ40本の出力ハッシュが一致した20、5、5、20並列の比較に対応する。計測ファイルのSHA-256、入力素材のハッシュ一覧、前景の先頭フレーム取得時間のp95、2組で一致した選択を照合する。組合せが無効なら終了コード2を返し、子プロセスを起動する前に止まる。照合後は通常の容量判定を行い、起動する子プロセスにだけ並列数を環境変数で渡す。子プロセス側で対象素材と変換条件を確認し、その数を適用する。
+
+レポートの `proxy_profile` に渡す並列数と両JSONのSHA-256を記録する。「ジョブ容量」に取り込むと計測を比較でき、容量保留や起動失敗は未実行と表示する。
+
 ### WSLでホストとゲストの両方を確かめる例
 
 Windows PowerShellで対象ディストリビューションの実VHDXの親ディレクトリを取得する。下例はUbuntuの専用出力先を `/work/run-out`、必要な追加量を1 GiBとする。VHDXがあるWindows側にはOS用に30 GiB、ext4側にも2 GiBを残す例で、既存ジョブの予約があればそれぞれの必要量に加える。Windows側のレポート保存先には未使用のファイル名を選ぶ。

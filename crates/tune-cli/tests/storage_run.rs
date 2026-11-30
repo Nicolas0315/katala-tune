@@ -1,4 +1,6 @@
 use serde_json::Value;
+#[cfg(any(windows, target_os = "macos"))]
+use serde_json::json;
 use std::{
     fs,
     io::{self, BufRead, Read, Write},
@@ -73,6 +75,7 @@ fn admission_and_failed_commands_leave_distinct_private_evidence() {
     let (status, r) = execute("ok.json", "1", exe, &["--version"]);
     assert!(status.success());
     assert_eq!(r["status"], "completed");
+    assert!(r.get("proxy_profile").is_none());
     assert!(r["samples"].as_array().unwrap().len() >= 2);
     assert_eq!(r["categories"][0]["logical_delta_bytes"], 0);
     assert!(r["residual_bytes"].is_null());
@@ -82,6 +85,91 @@ fn admission_and_failed_commands_leave_distinct_private_evidence() {
 
 fn environment_held(r: &Value) -> bool {
     r["status"] == "blocked" && matches!(r["reason"].as_str(), Some("guest_capacity_only" | "environment_unknown"))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn write_proxy_inputs(dir: &Path, p95: [u32; 4], selected: u32) -> (String, String) {
+    let platform = if cfg!(windows) { "Windows" } else { "Darwin" };
+    let sources = json!({"one.mov":"a".repeat(64), "two.mov":"b".repeat(64)});
+    let hashes = vec!["c".repeat(64); 40];
+    let trials: Vec<_> = [20, 5, 5, 20]
+        .into_iter()
+        .zip(p95)
+        .map(|(workers, ms)| {
+            json!({
+                "workers":workers, "output_sha256":hashes, "foreground_ms":{"count":2,"p95":ms}, "foreground_samples_ms":[ms,ms]
+            })
+        })
+        .collect();
+    let benchmark = serde_json::to_vec(&json!({"platform":platform,"sources":sources,"jobs_each":40,"trials":trials})).unwrap();
+    let benchmark_sha256 = tune_core::db::sha256_hex(&benchmark);
+    let profile = serde_json::to_vec(&json!({
+        "scope":"interactive background media proxy lab", "sources":sources,"jobs_each":40,
+        "rule":"select the lower first-frame p95 only when both paired comparisons agree",
+        "platforms":{(platform):{"interactive_workers":selected,"bench_sha256":benchmark_sha256,"observed":{
+            "5":{"foreground_trial_p95_ms":[p95[1],p95[2]],"foreground_sample_counts":[2,2]},
+            "20":{"foreground_trial_p95_ms":[p95[0],p95[3]],"foreground_sample_counts":[2,2]}
+        }}}
+    }))
+    .unwrap();
+    let profile_sha256 = tune_core::db::sha256_hex(&profile);
+    fs::write(dir.join("profile.json"), profile).unwrap();
+    fs::write(dir.join("benchmark.json"), benchmark).unwrap();
+    (profile_sha256, benchmark_sha256)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn proxy_job(dir: &Path, flags: &[&str]) -> std::process::Output {
+    wrapper(dir, "sample.json", "0")
+        .args(flags)
+        .arg("--")
+        .arg(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "storage_fixture"])
+        .env("STORAGE_FIXTURE_ACTION", "record-workers")
+        .env("KATALA_TUNE_PROXY_WORKERS", "20")
+        .output()
+        .unwrap()
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn measured_proxy_profile_reaches_child_and_receipt() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("out")).unwrap();
+    let (profile, benchmark) = write_proxy_inputs(root.path(), [40, 10, 11, 41], 5);
+    let outcome = proxy_job(root.path(), &["--proxy-profile", "profile.json", "--proxy-benchmark", "benchmark.json"]);
+    assert!(outcome.status.success(), "{}", String::from_utf8_lossy(&outcome.stderr));
+    assert_eq!(fs::read_to_string(root.path().join("workers.txt")).unwrap(), "5");
+    let r: Value = serde_json::from_slice(&fs::read(root.path().join("sample.json")).unwrap()).unwrap();
+    assert_eq!(r["proxy_profile"], json!({"workers":5,"profile_sha256":profile,"benchmark_sha256":benchmark}));
+}
+
+#[test]
+#[cfg(any(windows, target_os = "macos"))]
+fn invalid_proxy_profile_is_rejected_before_start() {
+    let flags = ["--proxy-profile", "profile.json", "--proxy-benchmark", "benchmark.json"];
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path();
+    fs::create_dir(path.join("out")).unwrap();
+    write_proxy_inputs(path, [40, 10, 51, 41], 5);
+    let outcome = proxy_job(path, &flags);
+    assert_eq!(outcome.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&outcome.stderr).contains("paired proxy trials do not select"));
+    assert!(!path.join("workers.txt").exists());
+    assert!(!path.join("sample.json").exists());
+    write_proxy_inputs(path, [40, 10, 11, 41], 5);
+    let benchmark = path.join("benchmark.json");
+    let mut data = fs::read(&benchmark).unwrap();
+    data.push(b' ');
+    fs::write(benchmark, data).unwrap();
+    let outcome = proxy_job(path, &flags);
+    assert_eq!(outcome.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&outcome.stderr).contains("SHA-256 does not match"));
+    let outcome = proxy_job(path, &flags[..2]);
+    assert_eq!(outcome.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&outcome.stderr).contains("must be used together"));
+    assert!(!path.join("workers.txt").exists());
+    assert!(!path.join("sample.json").exists());
 }
 
 fn held_in(dir: &Path) -> bool {
@@ -100,6 +188,7 @@ fn fixture(dir: &Path, action: &str) -> Command {
 fn storage_fixture() {
     let Ok(action) = std::env::var("STORAGE_FIXTURE_ACTION") else { return };
     match action.as_str() {
+        "record-workers" => fs::write("workers.txt", std::env::var("KATALA_TUNE_PROXY_WORKERS").unwrap()).unwrap(),
         "replace-result" => {
             fs::write("sample.new", b"result from child").unwrap();
             fs::rename("sample.new", "sample.json").unwrap();

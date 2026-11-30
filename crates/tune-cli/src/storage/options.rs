@@ -1,4 +1,7 @@
-use super::volume;
+use super::{
+    proxy_profile::{self, ProxyProfile},
+    volume,
+};
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
@@ -17,6 +20,7 @@ pub(super) struct Options<'a> {
     pub interval: u64,
     pub categories: BTreeMap<String, PathBuf>,
     pub command: &'a [OsString],
+    pub proxy_profile: Option<ProxyProfile>,
 }
 fn within(child: &Path, parent: &Path) -> bool {
     // canonicalize resolves aliases. Fold case for the supported case-insensitive filesystems.
@@ -52,7 +56,15 @@ pub(super) fn parse(args: &[OsString]) -> Result<Options<'_>, String> {
                     return Err("invalid or duplicate category".into());
                 }
             }
-            "--job-id" | "--target" | "--report" | "--expected-peak-bytes" | "--os-reserve-bytes" | "--other-reserved-bytes" | "--interval-ms" => {
+            "--job-id"
+            | "--target"
+            | "--report"
+            | "--expected-peak-bytes"
+            | "--os-reserve-bytes"
+            | "--other-reserved-bytes"
+            | "--interval-ms"
+            | "--proxy-profile"
+            | "--proxy-benchmark" => {
                 if v.is_empty() || values.insert(k, v.as_os_str()).is_some() {
                     return Err(format!("empty or duplicate {k}"));
                 }
@@ -106,5 +118,10 @@ pub(super) fn parse(args: &[OsString]) -> Result<Options<'_>, String> {
         }
         roots.push(root.clone());
     }
-    Ok(Options { job: job.into(), target, report, os, other, expected, required: required_bytes, interval, categories, command })
+    let proxy_profile = match (values.get("--proxy-profile"), values.get("--proxy-benchmark")) {
+        (Some(profile), Some(benchmark)) => Some(proxy_profile::load(Path::new(profile), Path::new(benchmark))?),
+        (None, None) => None,
+        _ => return Err("--proxy-profile and --proxy-benchmark must be used together".into()),
+    };
+    Ok(Options { job: job.into(), target, report, os, other, expected, required: required_bytes, interval, categories, command, proxy_profile })
 }
