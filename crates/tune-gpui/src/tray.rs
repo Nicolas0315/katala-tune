@@ -41,7 +41,10 @@ impl Tray {
         let icon = Icon::from_rgba(rgba, 20, 20).map_err(|e| e.to_string())?;
         let builder = TrayIconBuilder::new().with_id("katala-gpui-preview").with_menu(Box::new(menu));
         // macOS draws the menu-bar icon as a template image; other platforms use it as-is.
-        let builder = if cfg!(target_os = "macos") { builder.with_icon_templated(icon) } else { builder.with_icon(icon) };
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_icon_templated(icon);
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_icon(icon);
         let _icon = builder
             .with_tooltip("Katala Tune GPUI Preview")
             .with_menu_on_left_click(cfg!(target_os = "macos"))
