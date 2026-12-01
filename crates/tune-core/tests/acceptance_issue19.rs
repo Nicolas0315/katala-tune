@@ -255,7 +255,13 @@ async fn cmd_shell_confirmed_action_is_refused_without_history_or_execution() {
 async fn cmd_shell_action_outcome_distinguishes_refusal_from_other_exit_nine_results() {
     let mut target = node_json("w");
     target["ssh_shell"] = json!("cmd");
-    let ssh = MockSsh { script: HashMap::from([("mock-w".into(), res(Some(9), "", "other failure"))]), calls: Mutex::new(Vec::new()) };
+    let ssh = MockSsh {
+        script: HashMap::from([
+            ("mock-w".into(), res(Some(9), "", "other failure")),
+            ("mock-bash".into(), res(Some(9), "", "remote output mentions cmd-non-neutral-command")),
+        ]),
+        calls: Mutex::new(Vec::new()),
+    };
     let refused = actions::execute_with(&ssh, &Node::from_value(&target, "not-this-host"), &disable(), Some(&[])).await.unwrap();
     assert_eq!(refused.code, Some(9));
     assert!(!refused.ok);
@@ -265,6 +271,9 @@ async fn cmd_shell_action_outcome_distinguishes_refusal_from_other_exit_nine_res
     assert_eq!(other.code, Some(9));
     assert_eq!(other.outcome, "GPU の活動を確認できた、または取得できないため中止した");
     assert_eq!(refused.outcome, "拒否（reason=cmd-non-neutral-command）");
+    let bash = actions::execute_with(&ssh, &node("bash"), &disable(), Some(&[])).await.unwrap();
+    assert_eq!(bash.code, Some(9));
+    assert_eq!(bash.outcome, other.outcome);
 }
 
 // ---- 条件2: 承認なしでは変更コマンドを実行しない ----

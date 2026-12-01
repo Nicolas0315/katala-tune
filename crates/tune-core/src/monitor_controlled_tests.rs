@@ -337,21 +337,26 @@ async fn controlled_disabled_hub_pull_keeps_page_bound_and_cursor() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[tokio::test]
-async fn cmd_shell_hub_change_refuses_the_second_page_of_a_controlled_pull() {
+async fn pull_after_hub_shell_edit(controlled: bool, os: &str, before: Option<Value>, after: Option<Value>) -> (Result<Value, String>, usize, Value) {
     let (engine, _, dir) = fixture();
     let ledger = dir.join("nodes.json");
-    let bash = r#"{"nodes":[{"id":"a","alias":"fixture.invalid","os":"windows","ssh_shell":"bash"}]}"#;
-    std::fs::write(&ledger, bash).unwrap();
+    let ledger_contents = |shell| {
+        let mut node = json!({"id":"a","alias":"fixture.invalid","os":os});
+        if let Some(shell) = shell {
+            node["ssh_shell"] = shell;
+        }
+        json!({"nodes":[node]}).to_string()
+    };
+    std::fs::write(&ledger, ledger_contents(before)).unwrap();
     hub(&engine);
     let gate = Arc::new(tokio::sync::Notify::new());
     let runner = HubRunner { calls: AtomicUsize::new(0), fresh: true.into(), gate: Some(gate.clone()), more: true };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
-        tokio::join!(pull_with(&engine, &runner, true), async {
+        tokio::join!(pull_with(&engine, &runner, controlled), async {
             while runner.calls.load(Ordering::SeqCst) == 0 {
                 tokio::task::yield_now().await;
             }
-            std::fs::write(&ledger, bash.replace("\"bash\"", "\"cmd\"")).unwrap();
+            std::fs::write(&ledger, ledger_contents(after)).unwrap();
             gate.notify_one();
         })
     })
@@ -360,10 +365,38 @@ async fn cmd_shell_hub_change_refuses_the_second_page_of_a_controlled_pull() {
     let receipt = engine.with_db(|d| d.get_meta("hubPull")).unwrap().unwrap();
     drop(engine);
     std::fs::remove_dir_all(dir).unwrap();
-    assert_eq!(runner.calls.load(Ordering::SeqCst), 1);
+    (result, runner.calls.load(Ordering::SeqCst), receipt)
+}
+
+#[tokio::test]
+async fn cmd_shell_hub_change_refuses_the_second_page_of_a_controlled_pull() {
+    let (result, calls, receipt) = pull_after_hub_shell_edit(true, "windows", Some(json!("bash")), Some(json!("cmd"))).await;
+    assert_eq!(calls, 1);
     assert_eq!(result.unwrap_err(), "ハブ設定または台帳が変更されました。再取得してください");
     assert_eq!(receipt["pages"], 1);
     assert_eq!(receipt["ok"], false);
+}
+
+#[tokio::test]
+async fn cmd_shell_hub_change_refuses_the_second_page_of_an_uncontrolled_pull() {
+    let (result, calls, receipt) = pull_after_hub_shell_edit(false, "windows", Some(json!("bash")), Some(json!("cmd"))).await;
+    assert!(result.unwrap_err().contains("reason=cmd-non-neutral-command"));
+    assert_eq!(calls, 1);
+    assert_eq!(receipt["pages"], 1);
+    assert_eq!(receipt["ok"], false);
+}
+
+#[tokio::test]
+async fn controlled_pull_continues_when_the_effective_hub_shell_is_unchanged() {
+    for (os, before, after) in
+        [("windows", None, Some(json!("bash"))), ("windows", Some(json!("bash")), Some(Value::Null)), ("macos", Some(json!("powershell")), Some(json!("cmd")))]
+    {
+        let (result, calls, receipt) = pull_after_hub_shell_edit(true, os, before, after).await;
+        assert!(result.is_ok(), "{os}: {result:?}");
+        assert_eq!(calls, PULL_MAX_PAGES);
+        assert_eq!(receipt["pages"], PULL_MAX_PAGES);
+        assert_eq!(receipt["ok"], true);
+    }
 }
 
 #[tokio::test]

@@ -604,14 +604,19 @@ mod tests {
         let ledger = dir.join("nodes.json");
         // Without a Python program, routes that pass the shell gate stop at
         // the adapter's own validation before any SSH process can be started.
-        let environments = json!([
-            {"id":"implicit","transport":"ssh"},
-            {"id":"same","transport":"ssh","alias":"fixture.invalid"},
-            {"id":"different","transport":"ssh","alias":"other.invalid"}
-        ]);
         let nodes: Vec<_> = ["cmd", "bash", "powershell"]
             .into_iter()
-            .map(|shell| json!({"id":shell,"alias":"fixture.invalid","os":"windows","ssh_shell":shell,"topology":{"environments":environments}}))
+            .map(|shell| {
+                let alias = format!("{shell}.invalid");
+                let environments = json!([
+                    {"id":"implicit","transport":"ssh"},
+                    {"id":"same","transport":"ssh","alias":alias},
+                    {"id":"different","transport":"ssh","alias":"other.invalid"},
+                    {"id":"to-bash","transport":"ssh","alias":"bash.invalid"},
+                    {"id":"to-cmd","transport":"ssh","alias":"cmd.invalid"}
+                ]);
+                json!({"id":shell,"alias":alias,"os":"windows","ssh_shell":shell,"topology":{"environments":environments}})
+            })
             .collect();
         std::fs::write(&ledger, json!({"topology":{"enabled":true},"nodes":nodes}).to_string()).unwrap();
         let engine = Engine::open(ledger, dir.join("data"), std::sync::Arc::new(crate::engine::NoHost)).unwrap();
@@ -620,9 +625,15 @@ mod tests {
         drop(engine);
         std::fs::remove_dir_all(dir).unwrap();
         let scopes = view["scopes"].as_array().unwrap();
-        for (scope_id, refused) in
-            [("cmd:implicit", true), ("cmd:same", true), ("cmd:different", false), ("bash:implicit", false), ("powershell:implicit", false)]
-        {
+        for (scope_id, refused) in [
+            ("cmd:implicit", true),
+            ("cmd:same", true),
+            ("cmd:different", false),
+            ("cmd:to-bash", false),
+            ("bash:implicit", false),
+            ("bash:to-cmd", true),
+            ("powershell:implicit", false),
+        ] {
             let id = format!("{scope_id}:coverage");
             let scope = scopes.iter().find(|scope| scope["scope_id"] == id).unwrap_or_else(|| panic!("missing {id}: {view}"));
             let failure = &scope["failures"][0];
