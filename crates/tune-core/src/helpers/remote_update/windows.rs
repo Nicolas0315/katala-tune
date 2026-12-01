@@ -1,5 +1,6 @@
 //! Fixed PS5.1 byte-stream bootstrap. No environment-selected destination.
 use super::*;
+use crate::collect;
 pub(super) const GLUE: &[u8] = include_bytes!("windows_glue.ps1");
 pub(super) const GLUE_LENGTH: usize = 46274;
 pub(super) const GLUE_HASH: &str = "bd323c84bc63aae055136278fdf558dfc7d75dda4819aa5956b6e192f5c2fb9b";
@@ -13,6 +14,9 @@ pub(super) fn preflight(node: &Node, payload: RemoteUpdatePayload<'_>) -> Result
         || payload.request.target.architecture != RemoteArchitecture::X64
         || payload.build_target() != "x86_64-pc-windows-msvc"
     {
+        return Err(Refusal::Target);
+    }
+    if collect::remote_command_refusal(node, &launcher()).is_some() {
         return Err(Refusal::Target);
     }
     observation::remaining(payload.request)?;

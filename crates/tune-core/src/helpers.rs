@@ -199,6 +199,9 @@ async fn push_agent_with(node: &Node, bytes: &[u8], runner: &dyn collect::Runner
          && {mode}{{ [ ! -e {name} ] || mv -f {name} {name}.old-{stamp}; }} && mv -f {name}.new {name} \
          && {{ rm -f {name}.old-* 2>/dev/null; true; }} && echo pushed-{hash}"
     );
+    if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
+        return Err(format!("台帳の SSH シェルが cmd のため、サンプラーの送信を拒否しました（reason={}）", refusal.token()));
+    }
     let r = runner.run("ssh", &collect::node_ssh_args(node, &remote), Some(bytes), Duration::from_secs(120)).await;
     if r.out.contains(&format!("pushed-{hash}")) {
         Ok(hash)

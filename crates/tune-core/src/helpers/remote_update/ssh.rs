@@ -98,6 +98,17 @@ impl OwnedSshUpdateTransport {
         let Some((prefix, header)) = image.header().filter(|_| valid_alias(&node.alias)) else {
             return empty();
         };
+        let refusal = match self.native {
+            Some(NativeBackend::Windows) => collect::remote_command_refusal(node, &super::windows::launcher()),
+            Some(NativeBackend::Mac) => collect::remote_command_refusal(node, &super::macos::launcher()),
+            None => None,
+        };
+        if refusal.is_some() {
+            let mut reply = unknown();
+            reply.local_settled = false;
+            reply.before_start_refusal = Some(super::Refusal::Target);
+            return ExchangeResult { reply, observed: None, failure: None };
+        }
         let Ok(mut command) = (self.command)(node) else {
             return empty();
         };

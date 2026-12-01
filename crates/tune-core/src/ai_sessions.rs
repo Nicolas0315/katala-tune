@@ -193,7 +193,12 @@ pub async fn run_python(node: &Node, src: &str, timeout: Duration) -> RunResult 
         }
         last
     } else {
-        collect::run("ssh", &node_ssh_args(node, &windows_remote()), input, timeout).await
+        let remote = windows_remote();
+        if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
+            let err = format!("台帳の SSH シェルが cmd のため、AI セッションを取得できません（reason={}）", refusal.token());
+            return RunResult { code: Some(9), out: String::new(), err };
+        }
+        collect::run("ssh", &node_ssh_args(node, &remote), input, timeout).await
     }
 }
 

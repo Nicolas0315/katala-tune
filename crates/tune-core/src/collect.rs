@@ -465,6 +465,10 @@ async fn probe_exchange_system(node: &Node, helper_sha256: &str, benchmark: bool
         u8::from(network),
         u8::from(observe_wsl)
     );
+    if let Some(refusal) = remote_command_refusal(node, &remote) {
+        let err = format!("Windows probe reason={}: {}; collection refused", refusal.token(), refusal.describe());
+        return RunResult { code: Some(9), out: String::new(), err };
+    }
     let mut command = command("ssh");
     command.args(node_ssh_args(node, &remote));
     probe_exchange_command(command, &[]).await
@@ -578,6 +582,10 @@ async fn action_exchange_system(node: &Node, helper_sha256: &str, body: &[u8], t
         return RunResult { code: Some(9), out: String::new(), err: "Windows action receiver is unavailable on this platform".into() };
     }
     let remote_command = format!(r#"exec "$HOME/.katala-tune/bin/tune.exe" windows-action-receiver-v2 --helper-sha256 {helper_sha256} --budget-ms 25000"#);
+    if let Some(refusal) = remote_command_refusal(node, &remote_command) {
+        let err = format!("KT2 action reason={}: {}; operation refused", refusal.token(), refusal.describe());
+        return RunResult { code: Some(9), out: String::new(), err };
+    }
     let mut c = command("ssh");
     c.args(node_ssh_args(node, &remote_command));
     action_exchange_command(c, body, timeout).await
@@ -955,6 +963,34 @@ pub fn remote_shell(node: &Node) -> RemoteShell {
     }
 }
 
+fn is_shell_neutral_command(remote: &str) -> bool {
+    remote.bytes().all(|b| b.is_ascii_alphanumeric() || b" .-_=+/".contains(&b))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteCommandRefusal {
+    CmdNonNeutralCommand,
+}
+
+impl RemoteCommandRefusal {
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::CmdNonNeutralCommand => "cmd-non-neutral-command",
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::CmdNonNeutralCommand => "the node's configured shell is cmd, which cannot deliver non-neutral commands",
+        }
+    }
+}
+
+/// Call at remote execution boundaries with the original, unwrapped command.
+pub fn remote_command_refusal(node: &Node, remote: &str) -> Option<RemoteCommandRefusal> {
+    (remote_shell(node) == RemoteShell::Cmd && !is_shell_neutral_command(remote)).then_some(RemoteCommandRefusal::CmdNonNeutralCommand)
+}
+
 const GIT_BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
 
 /// 送るコマンドは Git Bash の構文で書いている。既定シェルが PowerShell / cmd の Windows 機では、
@@ -963,7 +999,7 @@ const GIT_BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
 /// どのシェルでも同じ意味になる文字だけのコマンド（`powershell.exe … -EncodedCommand …` など）は包まない
 pub fn remote_command(node: &Node, remote: &str) -> String {
     let shell = remote_shell(node);
-    if shell == RemoteShell::Bash || remote.bytes().all(|b| b.is_ascii_alphanumeric() || b" .-_=+/".contains(&b)) {
+    if shell == RemoteShell::Bash || is_shell_neutral_command(remote) {
         return remote.to_string();
     }
     let b64 = crate::logs::base64(remote.as_bytes());
@@ -1123,7 +1159,14 @@ pub async fn exec_on_with(runner: &dyn Runner, node: &Node, script: &str, timeou
     if let Some(err) = node.refusal() {
         return RunResult { code: None, out: String::new(), err };
     }
-    if node.local { runner.local_script(script, timeout).await } else { runner.run("ssh", &node_ssh_args(node, script), None, timeout).await }
+    if node.local {
+        return runner.local_script(script, timeout).await;
+    }
+    if let Some(refusal) = remote_command_refusal(node, script) {
+        let err = format!("台帳の SSH シェルが cmd のため、コマンドの実行を拒否しました（reason={}）", refusal.token());
+        return RunResult { code: Some(9), out: String::new(), err };
+    }
+    runner.run("ssh", &node_ssh_args(node, script), None, timeout).await
 }
 
 /// `exec_on_with` の stdin 付き版。ローカル action が本文を黙って落とすことは許可しない。
@@ -1133,6 +1176,10 @@ pub async fn exec_on_with_input(runner: &dyn Runner, node: &Node, script: &str, 
     }
     if node.local {
         return RunResult { code: None, out: String::new(), err: "ローカル action に stdin を渡す経路は未対応のため実行しない".into() };
+    }
+    if let Some(refusal) = remote_command_refusal(node, script) {
+        let err = format!("台帳の SSH シェルが cmd のため、コマンドの実行を拒否しました（reason={}）", refusal.token());
+        return RunResult { code: Some(9), out: String::new(), err };
     }
     runner.run("ssh", &node_ssh_args(node, script), Some(input), timeout).await
 }
@@ -1775,6 +1822,40 @@ sys.stderr.write('z');sys.stderr.flush();time.sleep(3)"#,
         let result = action_exchange_system(&node, &"a".repeat(64), b"x", Duration::from_secs(5)).await;
         assert_eq!(result.code, Some(9));
         assert!(result.err.contains("cmd-non-neutral-command"), "{}", result.err);
+    }
+
+    #[test]
+    fn remote_command_refusal_allows_neutral_cmd_command() {
+        let node = shell_node("windows", Some("cmd"));
+        let remote = "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand Q+/A_B==";
+        assert_eq!(remote_command_refusal(&node, remote), None);
+    }
+
+    #[test]
+    fn remote_command_refusal_rejects_non_neutral_cmd_command() {
+        let node = shell_node("windows", Some("cmd"));
+        let refusal = remote_command_refusal(&node, "exec \"$HOME/tune.exe\"").unwrap();
+        assert_eq!(refusal, RemoteCommandRefusal::CmdNonNeutralCommand);
+        assert_eq!(refusal.token(), "cmd-non-neutral-command");
+    }
+
+    #[test]
+    fn remote_command_refusal_allows_non_neutral_powershell_command() {
+        let node = shell_node("windows", Some("powershell"));
+        assert_eq!(remote_command_refusal(&node, "exec \"$HOME/tune.exe\""), None);
+    }
+
+    #[test]
+    fn remote_command_refusal_allows_non_neutral_bash_and_default_commands() {
+        for shell in [Some("bash"), None] {
+            assert_eq!(remote_command_refusal(&shell_node("windows", shell), "exec \"$HOME/tune.exe\""), None);
+        }
+    }
+
+    #[test]
+    fn remote_command_refusal_allows_non_neutral_macos_command() {
+        let node = shell_node("macos", Some("cmd"));
+        assert_eq!(remote_command_refusal(&node, "exec \"$HOME/tune\""), None);
     }
 
     #[test]

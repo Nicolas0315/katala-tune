@@ -310,6 +310,8 @@ mod tests {
     #[test]
     fn windows_remote_command_is_shell_agnostic() {
         let (remote, input) = windows_remote_command();
+        let cmd = Node::from_value(&json!({"id":"fixture","alias":"fixture.invalid","os":"windows","ssh_shell":"cmd"}), "other-host");
+        assert_eq!(collect::remote_command_refusal(&cmd, &remote), None);
         let (head, encoded) = remote.rsplit_once(' ').expect("encoded command");
         assert_eq!(head, "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand");
         // bash / cmd / PowerShell のどれが既定でも同じ意味になるよう、メタ文字を含まない。
