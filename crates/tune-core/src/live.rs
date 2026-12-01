@@ -2599,6 +2599,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_retention_stops_streams_when_only_os_or_local_changes() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let target = |id, os, local_hostname| {
+            Node::from_value(&json!({ "id": id, "alias": id, "os": os, "ssh_shell": "bash", "local_hostname": local_hostname }), "this-host")
+        };
+        let initial = [target("os-change", "windows", "other-host"), target("local-change", "windows", "other-host")];
+        assert_eq!(live.start(&initial, &[])["started"], json!(["os-change", "local-change"]));
+        until("both old routes open", || route.0.load(Ordering::SeqCst) == 2).await;
+
+        let updated = [target("os-change", "macos", "other-host"), target("local-change", "windows", "this-host")];
+        live.retain_active(&updated);
+        let active = live.active();
+        live.shutdown(Duration::from_secs(1)).await;
+        assert!(active.is_empty(), "stale streams are still active: {active:?}");
+        for id in ["os-change", "local-change"] {
+            assert_eq!(state(&live, id), ("stopped".into(), "excluded".into()));
+        }
+        assert_eq!(route.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn live_renewal_keeps_the_stream_when_its_destination_is_unchanged() {
         let route = Arc::new(InMemoryRoute::default());
         let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
