@@ -1,8 +1,8 @@
 //! Fixed PS5.1 byte-stream bootstrap. No environment-selected destination.
 use super::*;
 pub(super) const GLUE: &[u8] = include_bytes!("windows_glue.ps1");
-pub(super) const GLUE_LENGTH: usize = 45288;
-pub(super) const GLUE_HASH: &str = "b85bb375c1c7dc5d5df17203d7b776acab6774fa7c655848fa910243555af22d";
+pub(super) const GLUE_LENGTH: usize = 45285;
+pub(super) const GLUE_HASH: &str = "e0cec829fc21c8d4eba225261149d806ccf3b0b381e091fbcedeea3ec23f4ac4";
 pub(super) fn supported() -> bool {
     cfg!(all(target_os = "windows", target_arch = "x86_64"))
 }

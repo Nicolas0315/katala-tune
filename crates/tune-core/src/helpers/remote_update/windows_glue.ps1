@@ -340,15 +340,15 @@ public static class Ktu2 {
             c.Ops.Hit("before_commit",c);Need(currentAccount().Key==account.Key);c.Verify();Need(c.ParentRecord==expected.Parents && Same(ReadLeaf(c,Target),old,false) && Same(ReadLeaf(c,stage),stageState,false));
             if(old!=null){Rename(c,Target,backup,old);backed=true;backupState=ReadLeaf(c,backup);retained=Same(backupState,old,true);Need(retained);wire.Placement("BackedUp",true,false);c.Ops.Hit("after_backup",c);}
             Rename(c,stage,Target,stageState);final=true;c.Ops.Hit("after_final_rename",c);c.Verify();Need(OwnedName(c,Target,stageState));finalState=ReadLeaf(c,Target);Need(Same(finalState,stageState,true));
-            if(old!=null){c.Ops.Hit("before_backup_verify",c);retained=false;retained=Same(ReadLeaf(c,backup),backupState,false);Need(retained);}
+            if(old!=null){c.Ops.Hit("before_backup_verify",c);retained=false;retained=Same(ReadLeaf(c,backup),backupState,true);Need(retained);}
             c.Ops.Hit("final_verify",c);c.Verify();Need(OwnedName(c,Target,stageState) && Same(ReadLeaf(c,Target),finalState,false));
-            if(old!=null){c.Ops.Hit("before_backup_verify",c);retained=false;retained=Same(ReadLeaf(c,backup),backupState,false);Need(retained);}
+            if(old!=null){c.Ops.Hit("before_backup_verify",c);retained=false;retained=Same(ReadLeaf(c,backup),backupState,true);Need(retained);}
             Finish(c,ref lockHandle,lockState);wire.Placement("Placed",backed,false);return 0;
         } catch {
             if(stageHandle!=null && stageHandle.Value!=IntPtr.Zero)try{stageHandle.Close("stage");}catch{}
             if(!c.Ops.Uncertain && c.Bin.Value!=IntPtr.Zero)try {
                 c.Verify();
-                if(backed){retained=false;retained=backupState!=null && Same(ReadLeaf(c,backup),backupState,false);Need(retained);
+                if(backed){retained=false;retained=backupState!=null && Same(ReadLeaf(c,backup),backupState,true);Need(retained);
                     State occupying=Named(c,Target,false);if(occupying!=null){Need(final && OwnedName(c,Target,stageState));State own=ReadLeaf(c,Target);Need(Same(own,stageState,true));Remove(c,Target,own);}
                     c.Ops.Hit("before_rollback",c);Rename(c,backup,Target,backupState);backed=false;retained=false;Need(Same(ReadLeaf(c,Target),old,true));c.Ops.Hit("after_rollback",c);rollback=true;
                 }else if(final && old==null){Need(OwnedName(c,Target,stageState));State own=ReadLeaf(c,Target);Need(Same(own,stageState,true));Remove(c,Target,own);Need(Named(c,Target,false)==null);rollback=true;}
