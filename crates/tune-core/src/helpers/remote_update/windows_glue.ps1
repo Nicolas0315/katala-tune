@@ -192,7 +192,7 @@ public static class Ktu2 {
         } finally {if(sidPin.IsAllocated)sidPin.Free();if(sd!=IntPtr.Zero)Marshal.FreeHGlobal(sd);Marshal.FreeHGlobal(unicode);Marshal.FreeHGlobal(text);}
     }
     internal class Manifest {
-        internal string Root,RootIdentity;internal int RootIndex;internal string[] Identities,Security;internal byte[] Sid;
+        internal string Root=null,RootIdentity=null;internal int RootIndex=0;internal string[] Identities=null,Security=null;internal byte[] Sid=null;
     }
     internal class Chain {
         internal List<Owned> Handles=new List<Owned>();internal List<string> Names=new List<string>(),Parents=new List<string>();internal Account Account;internal Ops Ops;internal Manifest Manifest;

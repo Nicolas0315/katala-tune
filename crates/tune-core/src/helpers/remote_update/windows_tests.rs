@@ -321,7 +321,7 @@ mod native {
                 r#"
 public static class Ktu2Fixture {{
     sealed class FixtureOps:Ktu2.Ops {{
-        internal string Root={root}; internal int Count; internal bool Armed;
+        internal string Root={root}; internal int Count=0; internal bool Armed=false;
         [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int kind);
         internal List<Ktu2.Owned> Extras=new List<Ktu2.Owned>();
         internal override void Hit(string label,Ktu2.Chain chain) {{
