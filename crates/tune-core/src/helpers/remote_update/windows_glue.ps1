@@ -243,6 +243,18 @@ public static class Ktu2 {
         } catch {if(h.Value!=IntPtr.Zero)try{h.Close("read");}catch{}throw;}
     }
     internal static bool Same(State a,State b,bool rename) {return a==null ? b==null : a.Same(b,rename);}
+    internal static void PinBackup(Chain c,string name,State state) {
+        Owned h=Open(c.Bin,name,0x100|Attr|Control,7,1,false,false,null,c.Ops);Need(h!=null);
+        try {
+            byte[] basic=new byte[40];
+            if(!GetFileInformationByHandleEx(h.Value,0,basic,(uint)basic.Length))throw new Failure("Io");
+            long current=BitConverter.ToInt64(basic,24);Need(current==state.ChangeTime);
+            long sentinel=current==long.MinValue?current+1:current-1;
+            byte[] patch=BitConverter.GetBytes(sentinel);for(int i=0;i<8;i++)basic[24+i]=patch[i];
+            if(!SetFileInformationByHandle(h.Value,0,basic,(uint)basic.Length))throw new Failure("Io");
+            state.ChangeTime=sentinel;
+        } finally {h.Close("pin");}
+    }
     internal static string Leaf(State s) {return s==null?"M":s.Leaf;}
     internal class Observation {
         internal string Record,AccountKey,Parents;internal Lease Lease;internal State Before;
@@ -338,7 +350,7 @@ public static class Ktu2 {
             Body(c,input,h,stageHandle);if(!FlushFileBuffers(stageHandle.Value))throw new Failure("Io");c.Ops.Hit("flush",c);stageHandle.Close("stage");
             State staged=ReadLeaf(c,stage);Need(staged!=null && staged.Identity==stageState.Identity && staged.Sec==stageState.Sec && staged.Size==h.Size && staged.Hash==h.SourceHash);stageState=staged;wire.Placement("Staged",false,false);
             c.Ops.Hit("before_commit",c);Need(currentAccount().Key==account.Key);c.Verify();Need(c.ParentRecord==expected.Parents && Same(ReadLeaf(c,Target),old,false) && Same(ReadLeaf(c,stage),stageState,false));
-            if(old!=null){Rename(c,Target,backup,old);backed=true;backupState=ReadLeaf(c,backup);retained=Same(backupState,old,true);Need(retained);wire.Placement("BackedUp",true,false);c.Ops.Hit("after_backup",c);}
+            if(old!=null){Rename(c,Target,backup,old);backed=true;backupState=ReadLeaf(c,backup);retained=Same(backupState,old,true);Need(retained);PinBackup(c,backup,backupState);wire.Placement("BackedUp",true,false);c.Ops.Hit("after_backup",c);}
             Rename(c,stage,Target,stageState);final=true;c.Ops.Hit("after_final_rename",c);c.Verify();Need(OwnedName(c,Target,stageState));finalState=ReadLeaf(c,Target);Need(Same(finalState,stageState,true));
             if(old!=null){c.Ops.Hit("before_backup_verify",c);retained=false;retained=Same(ReadLeaf(c,backup),backupState,false);Need(retained);}
             c.Ops.Hit("final_verify",c);c.Verify();Need(OwnedName(c,Target,stageState) && Same(ReadLeaf(c,Target),finalState,false));
@@ -418,6 +430,7 @@ public static class Ktu2 {
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] internal static extern bool WriteFile(IntPtr h,byte[] buffer,uint length,out uint written,IntPtr overlapped);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] internal static extern bool FlushFileBuffers(IntPtr h);
     [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] internal static extern bool SetFileInformationByHandle(IntPtr h,int kind,ref DISPOSITION info,uint length);
+    [DllImport("kernel32.dll",SetLastError=true)] [return:MarshalAs(UnmanagedType.Bool)] internal static extern bool SetFileInformationByHandle(IntPtr h,int kind,byte[] info,uint length);
 }
 "@
 function Reject-Ktu2Unsupported($stream, $header, $body) {
