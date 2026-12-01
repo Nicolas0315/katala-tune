@@ -609,7 +609,7 @@ mod tests {
         let ledger = dir.join("nodes.json");
         // Without a Python program, routes that pass the shell gate stop at
         // the adapter's own validation before any SSH process can be started.
-        let nodes: Vec<_> = ["cmd", "bash", "powershell"]
+        let mut nodes: Vec<_> = ["cmd", "bash", "powershell"]
             .into_iter()
             .map(|shell| {
                 let alias = format!("{shell}.invalid");
@@ -623,9 +623,13 @@ mod tests {
                 json!({"id":shell,"alias":alias,"os":"windows","ssh_shell":shell,"topology":{"environments":environments}})
             })
             .collect();
+        nodes.extend([
+            json!({"id":"shared-bash","alias":"shared.invalid","os":"windows","ssh_shell":"bash","topology":{"environments":[{"id":"implicit","transport":"ssh"}]}}),
+            json!({"id":"shared-cmd","alias":"shared.invalid","os":"windows","ssh_shell":"cmd"}),
+        ]);
         std::fs::write(&ledger, json!({"topology":{"enabled":true},"nodes":nodes}).to_string()).unwrap();
         let engine = Engine::open(ledger, dir.join("data"), std::sync::Arc::new(crate::engine::NoHost)).unwrap();
-        engine.topology_refresh_nodes("test", &["cmd".into(), "bash".into(), "powershell".into()]).await;
+        engine.topology_refresh_nodes("test", &["cmd".into(), "bash".into(), "powershell".into(), "shared-bash".into()]).await;
         let view = engine.topology_view().unwrap();
         drop(engine);
         std::fs::remove_dir_all(dir).unwrap();
@@ -638,6 +642,7 @@ mod tests {
             ("bash:implicit", false),
             ("bash:to-cmd", true),
             ("powershell:implicit", false),
+            ("shared-bash:implicit", true),
         ] {
             let id = format!("{scope_id}:coverage");
             let scope = scopes.iter().find(|scope| scope["scope_id"] == id).unwrap_or_else(|| panic!("missing {id}: {view}"));
