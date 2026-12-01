@@ -793,7 +793,7 @@ public class F {
             let r = transport.execute_image(&n, &img).await;
             assert_eq!(r.reply.before_start_refusal, Some(super::Refusal::Target));
             assert_eq!(r.reply.code, None);
-            assert!(!r.reply.local_settled);
+            assert!(r.reply.local_settled);
             assert!(!r.reply.response_complete);
             assert!(r.reply.facts.is_none());
         }

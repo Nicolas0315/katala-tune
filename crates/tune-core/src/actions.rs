@@ -13,7 +13,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::collect::{Runner, System, exec_on_with};
+use crate::collect::{RemoteCommandRefusal, RunResult, Runner, System, exec_on_with};
 use crate::js;
 use crate::nodes::Node;
 use crate::rules::no_kill;
@@ -564,12 +564,19 @@ pub async fn execute_with(runner: &dyn Runner, node: &Node, action: &Value, prot
         res = crate::collect::RunResult { code: Some(7), out: "task outcome unverified".into(), err: String::new() };
     }
     let ok = res.code == Some(0);
-    let outcome = res
-        .code
-        .filter(|_| p.has_exits || res.code == Some(9))
-        .and_then(exit_text)
-        .map(str::to_string)
-        .unwrap_or_else(|| if ok { "完了".into() } else { format!("失敗（exit {}）", res.code_str()) });
+    let outcome = outcome_text(&res, p.has_exits);
     let output = js::slice16_tail(js::trim(&(res.out.clone() + &res.err)), 1500);
     Ok(Outcome { ok, code: res.code, outcome, output, undo: if ok || (res.code == Some(7) && ty != "set-gpu-power-limit") { undo } else { None } })
+}
+
+fn outcome_text(res: &RunResult, has_exits: bool) -> String {
+    let token = RemoteCommandRefusal::CmdNonNeutralCommand.token();
+    if res.code == Some(9) && res.err.contains(token) {
+        return format!("拒否（reason={token}）");
+    }
+    res.code
+        .filter(|_| has_exits || res.code == Some(9))
+        .and_then(exit_text)
+        .map(str::to_string)
+        .unwrap_or_else(|| if res.code == Some(0) { "完了".into() } else { format!("失敗（exit {}）", res.code_str()) })
 }

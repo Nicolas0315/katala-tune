@@ -1312,6 +1312,13 @@ impl Live {
                 refused.push(json!({ "id": n.id, "reason": "excluded", "detail": detail }));
                 continue;
             }
+            if !n.local
+                && let Some(refusal) = collect::fixed_command_refusal(n)
+            {
+                let detail = format!("台帳の SSH シェルが cmd のため、ライブ表示を開始できません（reason={}）", refusal.token());
+                refused.push(json!({ "id": n.id, "reason": "unsupported", "detail": detail }));
+                continue;
+            }
             if st.closed {
                 refused.push(json!({ "id": n.id, "reason": Stop::AppExit.code(), "detail": Stop::AppExit.detail(&self.opts) }));
                 continue;
@@ -1419,10 +1426,15 @@ impl Live {
         v
     }
 
-    /// 最新の全件台帳から外れた既存ストリームも止める（常時監視・画面の合図で再確認）
+    /// 最新の全件台帳で収集対象外になった既存ストリームを止める（常時監視・画面の合図で再確認）
     pub fn retain_active(&self, nodes: &[Node]) {
         let mut st = self.lock();
-        let excluded: Vec<String> = st.streams.keys().filter(|id| !nodes.iter().any(|n| n.id == **id && n.is_active())).cloned().collect();
+        let excluded: Vec<String> = st
+            .streams
+            .keys()
+            .filter(|id| !nodes.iter().any(|n| n.id == **id && n.is_active() && (n.local || collect::fixed_command_refusal(n).is_none())))
+            .cloned()
+            .collect();
         Self::stop_locked(&mut st, Some(&excluded), Stop::Excluded);
     }
 

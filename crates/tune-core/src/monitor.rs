@@ -326,7 +326,9 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
         while pages < PULL_MAX_PAGES {
             if controlled {
                 let (current, settings) = controlled_inputs(engine)?;
-                if settings.hub.as_deref() != Some(&hub_id) || current.node(&hub_id).map(Node::public) != Some(hub.public()) {
+                if settings.hub.as_deref() != Some(&hub_id)
+                    || current.node(&hub_id).is_none_or(|n| n.public() != hub.public() || n.get("ssh_shell") != hub.get("ssh_shell"))
+                {
                     return Err("ハブ設定または台帳が変更されました。再取得してください".into());
                 }
             }

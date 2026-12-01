@@ -117,6 +117,9 @@ impl OwnedSshUpdateTransport {
         if Instant::now() >= request.expires {
             return Err(error(InspectFailure::Expired));
         }
+        if result.reply.before_start_refusal.is_some() {
+            return Err(error(InspectFailure::Unsupported));
+        }
         if !result.reply.local_settled || !result.reply.response_complete || result.reply.code != Some(0) {
             return Err(error(result.failure.unwrap_or(InspectFailure::Io)));
         }

@@ -991,6 +991,13 @@ pub fn remote_command_refusal(node: &Node, remote: &str) -> Option<RemoteCommand
     (remote_shell(node) == RemoteShell::Cmd && !is_shell_neutral_command(remote)).then_some(RemoteCommandRefusal::CmdNonNeutralCommand)
 }
 
+/// For call sites whose remote command is non-neutral by construction
+/// (fixed templates): the refusal remote_command_refusal would return
+/// for any such command on this node.
+pub fn fixed_command_refusal(node: &Node) -> Option<RemoteCommandRefusal> {
+    (remote_shell(node) == RemoteShell::Cmd).then_some(RemoteCommandRefusal::CmdNonNeutralCommand)
+}
+
 const GIT_BASH: &str = r"C:\Program Files\Git\bin\bash.exe";
 
 /// 送るコマンドは Git Bash の構文で書いている。既定シェルが PowerShell / cmd の Windows 機では、

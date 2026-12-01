@@ -105,7 +105,6 @@ impl OwnedSshUpdateTransport {
         };
         if refusal.is_some() {
             let mut reply = unknown();
-            reply.local_settled = false;
             reply.before_start_refusal = Some(super::Refusal::Target);
             return ExchangeResult { reply, observed: None, failure: None };
         }

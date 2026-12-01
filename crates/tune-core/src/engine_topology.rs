@@ -5,8 +5,10 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::collect::{self, RemoteCommandRefusal};
 use crate::db::now_ms;
 use crate::engine::Engine;
+use crate::nodes::Node;
 use crate::topology::{
     Failure, FailureCode, ScopeStatus, TopologySnapshot,
     adapters::{
@@ -18,6 +20,10 @@ use crate::topology::{
 };
 
 static NEXT_TOPOLOGY_RUN: AtomicU64 = AtomicU64::new(1);
+
+fn topology_ssh_refusal(node: &Node, env_alias: Option<&str>) -> Option<RemoteCommandRefusal> {
+    if env_alias.is_none_or(|alias| alias == node.alias) { collect::fixed_command_refusal(node) } else { None }
+}
 
 fn remote_generation(request: &RemoteRequest) -> String {
     crate::db::sha256_hex(
@@ -204,7 +210,8 @@ impl Engine {
                     }
                     snapshots
                 } else if transport == "ssh" {
-                    let alias = env.get("alias").and_then(Value::as_str).unwrap_or(&node.alias).to_owned();
+                    let env_alias = env.get("alias").and_then(Value::as_str);
+                    let alias = env_alias.unwrap_or(&node.alias).to_owned();
                     let platform = match env.get("platform").and_then(Value::as_str) {
                         Some("windows") => Some(RemotePlatform::Windows),
                         Some("posix") | None => Some(RemotePlatform::Posix),
@@ -250,20 +257,31 @@ impl Engine {
                                     && value.get("engine_fingerprint").and_then(Value::as_str) == Some(remote_generation.as_str())
                             });
                             request.cursor = stored_remote_progress.filter(|value| value.get("complete").and_then(Value::as_bool) != Some(true));
-                            let mut collection = std::pin::pin!(collect_remote(&request));
-                            let heartbeat_every = std::time::Duration::from_millis((lease_ttl_ms / 3).clamp(1_000, 30_000) as u64);
+                            let failed_capture = |failure| crate::topology::RawCapture {
+                                scope_id: scope_id.clone(),
+                                adapter: "remote".into(),
+                                target_identity: None,
+                                observed_at_ms: now_ms(),
+                                limits: config.topology.limits.clone(),
+                                repositories: vec![],
+                                failures: vec![failure],
+                                counters: Default::default(),
+                                progress: None,
+                            };
                             let mut lease_lost = false;
-                            let capture = loop {
-                                tokio::select! {
-                                    capture = &mut collection => break capture,
-                                    _ = tokio::time::sleep(heartbeat_every) => {
-                                        if !self.with_db(|db| db.heartbeat_topology_lease(&lease, now_ms(), lease_ttl_ms)).unwrap_or(false) {
-                                            lease_lost = true;
-                                            break crate::topology::RawCapture {
-                                                scope_id: scope_id.clone(), adapter: "remote".into(), target_identity: None,
-                                                observed_at_ms: now_ms(), limits: config.topology.limits.clone(), repositories: vec![],
-                                                failures: vec![Failure::new(FailureCode::Internal, "topology lease lost")], counters: Default::default(), progress: None,
-                                            };
+                            let capture = if let Some(refusal) = topology_ssh_refusal(&node, env_alias) {
+                                failed_capture(Failure::new(FailureCode::Unsupported, format!("topology SSH refused (reason={})", refusal.token())))
+                            } else {
+                                let mut collection = std::pin::pin!(collect_remote(&request));
+                                let heartbeat_every = std::time::Duration::from_millis((lease_ttl_ms / 3).clamp(1_000, 30_000) as u64);
+                                loop {
+                                    tokio::select! {
+                                        capture = &mut collection => break capture,
+                                        _ = tokio::time::sleep(heartbeat_every) => {
+                                            if !self.with_db(|db| db.heartbeat_topology_lease(&lease, now_ms(), lease_ttl_ms)).unwrap_or(false) {
+                                                lease_lost = true;
+                                                break failed_capture(Failure::new(FailureCode::Internal, "topology lease lost"));
+                                            }
                                         }
                                     }
                                 }
