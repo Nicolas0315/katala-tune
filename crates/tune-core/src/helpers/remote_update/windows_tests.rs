@@ -95,6 +95,11 @@ fn windows_bootstrap_uses_independently_fixed_glue_and_all_existing_shell_wrappe
     assert!(!windows::GLUE[3..].windows(3).any(|b| b == b"\xef\xbb\xbf"));
     let bootstrap = windows::bootstrap();
     assert!(bootstrap.is_ascii() && !bootstrap.contains('\''));
+    assert!(bootstrap.contains("function Read-Ktu2("));
+    assert!(bootstrap.contains("=Read-Ktu2 $h"));
+    assert!(bootstrap.contains("=Read-Ktu2 $g"));
+    assert!(!bootstrap.contains("function R("));
+    assert!(!bootstrap.contains("=R $"));
     assert!(bootstrap.contains(windows::GLUE_HASH) && bootstrap.contains(&format!("$g-ne{}", windows::GLUE_LENGTH)));
     let launcher = windows::launcher();
     let encoded = launcher.rsplit(' ').next().unwrap();
