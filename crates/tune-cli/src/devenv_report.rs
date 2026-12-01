@@ -5,14 +5,15 @@ use std::{
     fs::{self, OpenOptions},
     io::Read,
     path::Path,
-    time::{Duration, SystemTime},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const MAX_BYTES: u64 = 256 * 1024;
-const MAX_FILE_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+const MAX_FRESHNESS_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 const INVALID_REPORT: &str = "Doctor v1 レポートが読み取れないか、形式が不正です";
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -78,6 +79,7 @@ struct Check {
 #[serde(deny_unknown_fields)]
 struct Report {
     schema_version: u32,
+    observed_at: Option<String>,
     options: Options,
     exit_code: u32,
     counts: Counts,
@@ -131,19 +133,39 @@ fn read_report(path: &Path) -> Option<(Report, Option<SystemTime>)> {
     report.is_valid().then(|| (report, metadata.modified().ok()))
 }
 
-pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
-    let (report, modified) = read_report(path).ok_or(INVALID_REPORT)?;
-    let freshness = match modified.and_then(|time| time.elapsed().ok()) {
-        Some(age) if age <= MAX_FILE_AGE => "RECENT",
+fn parse_observation(value: &str) -> Option<SystemTime> {
+    // Doctor emits UTC to whole seconds as YYYY-MM-DDTHH:MM:SSZ.
+    if value.len() != 20 || value.as_bytes()[10] != b'T' || !value.ends_with('Z') {
+        return None;
+    }
+    let parsed = DateTime::parse_from_rfc3339(value).ok()?;
+    if parsed.timestamp_subsec_nanos() != 0 {
+        return None;
+    }
+    let seconds = parsed.timestamp();
+    let offset = Duration::from_secs(seconds.unsigned_abs());
+    if seconds < 0 { UNIX_EPOCH.checked_sub(offset) } else { UNIX_EPOCH.checked_add(offset) }
+}
+
+fn freshness(time: Option<SystemTime>, now: SystemTime) -> &'static str {
+    match time.and_then(|time| now.duration_since(time).ok()) {
+        Some(age) if age <= MAX_FRESHNESS_AGE => "RECENT",
         Some(_) => "STALE",
         None => "UNKNOWN",
-    };
+    }
+}
+
+pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
+    let (report, modified) = read_report(path).ok_or(INVALID_REPORT)?;
+    let observed = report.observed_at.as_deref().and_then(parse_observation);
+    let now = SystemTime::now();
     Ok(json!({
         "schema_version": report.schema_version,
         "options": report.options,
         "exit_code": report.exit_code,
         "counts": report.counts,
         "check_count": report.checks.len(),
-        "file_mtime_freshness": freshness,
+        "file_mtime_freshness": freshness(modified, now),
+        "observation_freshness": freshness(observed, now),
     }))
 }

@@ -25,7 +25,11 @@ macOSでは `~/.katala-tune/bin/tune versions` のように実行する。各JSO
 
 `tune status --devenv-report FILE` は Doctor の機械向け v1 JSON を明示的に読み込み、通常の状態 JSON に `devenv_report` を追加する。実行例は `devenv-doctor --offline --json > doctor.json` と `tune status --devenv-report doctor.json`。入力は 256 KiB 以下の通常ファイルで、検査 ID の重複、件数の不一致、`FAIL` と終了コード 0 の併記があるレポートは拒否する。入力が不正または読み取れない場合は DB を開く前に終了コード 1 を返す。
 
-`devenv_report` は schema 版、診断オプション、Doctor の終了コード、状態別件数、検査 ID の数、ファイルの鮮度を含む。`file_mtime_freshness` はファイル更新時刻から 24 時間以内を `RECENT`、それより古いものを `STALE`、時刻を取得できないか未来の場合を `UNKNOWN` とする。更新時刻は実際の診断時刻の証跡にならない。元の `UNKNOWN` や非ゼロの終了コードは保持され、`tune status` の終了コード 0 は読み込みと表示の成功を表す。出力には入力ファイル名、検査 ID、説明を含めない。
+`devenv_report` は schema 版、診断オプション、Doctor の終了コード、状態別件数、検査 ID の数、観測とファイルの鮮度を含む。
+
+`file_mtime_freshness` はファイル更新時刻から 24 時間以内を `RECENT`、それより古いものを `STALE`、時刻を取得できないか未来の場合を `UNKNOWN` とする。`observation_freshness` は Doctor の観測時刻 `observed_at` から同じ基準で判定する。受け付ける時刻の表記は UTC の `YYYY-MM-DDTHH:MM:SSZ`（秒は 00〜59）。旧レポートで時刻がない場合、値が `null`、未来、日時や書式が不正、またはオフセット付きの場合は `UNKNOWN` とする。文字列と `null` 以外の値はレポートの形式エラーとする。コピーや復元で変わるファイル更新時刻を観測時刻の代わりに使うことはない。
+
+元の `UNKNOWN` や非ゼロの終了コードは保持され、`tune status` の終了コード 0 は読み込みと表示の成功を表す。出力には入力ファイル名、元の時刻文字列、検査 ID、説明を含めない。
 
 レポートの内容は保存済みの状態、DB、イベントには反映しない。通常どおり Engine 初期化に伴う書き込みがあり得る。`--recompute` を併用した場合は従来どおり Katala Tune の機能チェックを再計算して保存する。
 
