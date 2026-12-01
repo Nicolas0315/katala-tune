@@ -332,7 +332,7 @@ public static class Ktu2Fixture {{
     }}
     public static int Run(Stream input,byte[] bytes,long body,long q,long freq) {{
         string root={root};Ktu2.Need(Directory.Exists(root));
-        SecurityIdentifier sid;using(WindowsIdentity identity=WindowsIdentity.GetCurrent()){sid=identity.User;}byte[] raw=new byte[sid.BinaryLength];sid.GetBinaryForm(raw,0);
+        SecurityIdentifier sid;using(WindowsIdentity identity=WindowsIdentity.GetCurrent()){{sid=identity.User;}}byte[] raw=new byte[sid.BinaryLength];sid.GetBinaryForm(raw,0);
         Ktu2.Manifest manifest=new Ktu2.Manifest();manifest.Root=root;manifest.RootIdentity={rootid};manifest.RootIndex=Ktu2.Components(root).Length;manifest.Sid=raw;manifest.Identities=new string[]{{{ids}}};manifest.Security=new string[]{{{sec}}};
         if(manifest.Identities.Length==0){{
             DirectorySecurity security=new DirectorySecurity();security.SetOwner(sid);security.SetAccessRuleProtection(true,false);
@@ -391,6 +391,12 @@ public static class Ktu2Fixture {{
             assert_eq!(identity(&self.root), self.id, "only the original exclusively created root may be cleaned after awaited child/pipes");
             std::fs::remove_dir_all(self.root).unwrap();
         }
+    }
+    #[test]
+    fn fixture_source_preserves_csharp_sid_block() {
+        let root = PathBuf::from("fixture");
+        let mut f = Fixture { home: root.join("home"), root, id: String::new(), parents: vec![], sid: String::new(), boot: String::new(), serial: 0 };
+        assert!(f.source("", "").contains("GetCurrent()){sid=identity.User;}byte[] raw="));
     }
     #[tokio::test]
     async fn same_functions_inspect_missing_present_and_place_exact_bytes_retained_backup_and_unchanged() {
@@ -589,6 +595,7 @@ public static class Ktu2Fixture {{
         f.cleanup();
     }
     #[tokio::test]
+    #[allow(clippy::permissions_set_readonly_false)] // Windows cleanup only clears the DOS readonly bit.
     async fn same_functions_reject_hardlinks_same_hash_new_id_attributes_and_unowned_collisions() {
         for case in ["hardlink", "new-id", "readonly", "lock", "stage", "backup"] {
             let mut f = Fixture::new().await;
