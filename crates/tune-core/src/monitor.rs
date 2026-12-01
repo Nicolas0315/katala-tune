@@ -338,7 +338,7 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
             if let Some(refusal) = current
                 .node(&hub_id)
                 .and_then(collect::fixed_command_refusal)
-                .or_else(|| current.nodes.iter().filter(|node| node.alias == hub.alias).find_map(collect::fixed_command_refusal))
+                .or_else(|| current.nodes.iter().filter(|node| node.alias.eq_ignore_ascii_case(&hub.alias)).find_map(collect::fixed_command_refusal))
                 .or_else(|| collect::fixed_command_refusal(&hub))
             {
                 return Err(format!("ハブの SSH シェルが cmd のため、写しを取得できません（reason={}）", refusal.token()));

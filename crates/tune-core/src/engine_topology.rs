@@ -21,9 +21,9 @@ use crate::topology::{
 
 static NEXT_TOPOLOGY_RUN: AtomicU64 = AtomicU64::new(1);
 
-fn topology_ssh_refusal(node: &Node, env_alias: Option<&str>, refusals_by_alias: &HashMap<&str, RemoteCommandRefusal>) -> Option<RemoteCommandRefusal> {
+fn topology_ssh_refusal(node: &Node, env_alias: Option<&str>, refusals_by_alias: &HashMap<String, RemoteCommandRefusal>) -> Option<RemoteCommandRefusal> {
     let dialed = env_alias.unwrap_or(&node.alias);
-    refusals_by_alias.get(dialed).copied().or_else(|| if dialed == node.alias { collect::fixed_command_refusal(node) } else { None })
+    refusals_by_alias.get(&dialed.to_lowercase()).copied().or_else(|| if dialed == node.alias { collect::fixed_command_refusal(node) } else { None })
 }
 
 fn remote_generation(request: &RemoteRequest) -> String {
@@ -103,7 +103,7 @@ impl Engine {
         let mut edges = 0usize;
         let mut changes = 0usize;
         let refusals_by_alias: HashMap<_, _> =
-            config.nodes.iter().filter_map(|node| collect::fixed_command_refusal(node).map(|refusal| (node.alias.as_str(), refusal))).collect();
+            config.nodes.iter().filter_map(|node| collect::fixed_command_refusal(node).map(|refusal| (node.alias.to_lowercase(), refusal))).collect();
         for node in config.nodes.iter().filter(|node| node.is_active() && (selected.is_empty() || selected.contains(&node.id))) {
             let environments = node.topology().get("environments").and_then(Value::as_array).cloned().unwrap_or_default();
             for env in environments {
