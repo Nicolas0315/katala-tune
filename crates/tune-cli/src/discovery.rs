@@ -176,11 +176,11 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         name: "status",
-        arguments: &["[--recompute]"],
+        arguments: &["[--recompute]", "[--devenv-report <file>]"],
         summary: "保存済み状態または再計算した状態を表示",
         format: "json",
         effects: ENGINE,
-        notes: "--recompute は計算結果を保存する。省略しても Engine 初期化による書込があり得る。",
+        notes: "--recompute は計算結果を保存する。省略しても Engine 初期化による書込があり得る。--devenv-report は Doctor v1 の集計だけを読み取り、出力に添える。",
     },
     Command {
         name: "analyze",

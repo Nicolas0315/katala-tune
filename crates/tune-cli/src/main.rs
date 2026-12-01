@@ -13,7 +13,7 @@
 //!   tune specs [機体 ...]            仕様を収集・保存して比較用 JSON を表示
 //!   tune maintenance-plan [機体 ...] 読取更新と実行不可の保守計画
 //!   tune network [--probe] [機体 ...] 軽量な接続診断（省略はこの機体。--probeだけHTTPS到達性・時間も測る）
-//!   tune status [--recompute]        DB の状態（機能チェック）を JSON で。--recompute で計算し直して保存する
+//!   tune status [--recompute] [--devenv-report <file>]  DB の状態を JSON で。環境診断の集計は明示指定で添える
 //!   tune analyze <snapshot.json>     snapshot（probe の data）から所見を作る
 //!   tune inventory [機体 ...]        道具の棚卸しを DB に保存し、結果を JSON で（DB は KATALA_TUNE_DATA_DIR で写しを指す）
 //!   tune ai [機体 ...]               AI エージェントのセッションを取り込み、結果を JSON で（同上。続きは DB が覚える）
@@ -51,6 +51,7 @@
 //! 変更操作（actions）はここからは実行しない（確認ダイアログを通すため、アプリからだけ）。
 
 mod agent;
+mod devenv_report;
 mod discovery;
 mod e2e;
 mod specs;
@@ -60,6 +61,7 @@ mod topology_reader;
 mod windows_action;
 mod windows_probe;
 
+use std::ffi::{OsStr, OsString};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
@@ -371,10 +373,26 @@ fn main() -> ExitCode {
     let started = std::time::Instant::now();
     // Keep child command arguments in their native encoding.
     let mut native = std::env::args_os().skip(1);
-    if native.next().as_deref() == Some(std::ffi::OsStr::new("storage-run")) {
+    let command = native.next();
+    if command.as_deref() == Some(OsStr::new("storage-run")) {
         let rest: Vec<_> = native.collect();
         if !(rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h")) {
             return storage::main(&rest);
+        }
+    }
+    if command.as_deref() == Some(OsStr::new("status")) {
+        let rest: Vec<_> = std::env::args_os().skip(2).collect();
+        if !matches!(rest.as_slice(), [option] if option == "--help" || option == "-h") {
+            return match status(&rest) {
+                Ok(value) => {
+                    print(&value);
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::from(1)
+                }
+            };
         }
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -397,6 +415,31 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime.block_on(async_main(args)),
         Err(_) => ExitCode::from(1),
     }
+}
+
+fn status(args: &[OsString]) -> Result<Value, String> {
+    let mut report = None;
+    let mut args = args.iter();
+    let mut recompute = false;
+    while let Some(arg) = args.next() {
+        if arg == "--recompute" {
+            recompute = true;
+        } else if arg == "--devenv-report" {
+            let path = args
+                .next()
+                .filter(|path| !path.is_empty() && !path.to_string_lossy().starts_with("--"))
+                .filter(|_| report.is_none())
+                .ok_or("--devenv-report にはファイルを1つ指定してください")?;
+            report = Some(devenv_report::read(path.as_ref())?);
+        }
+    }
+
+    let engine = Engine::open(nodes::user_config_path(), nodes::data_dir(), Arc::new(NoHost))?;
+    let mut result = if recompute { engine.status()? } else { engine.status_snapshot()? };
+    if let Some(report) = report {
+        result["devenv_report"] = report;
+    }
+    Ok(result)
 }
 
 async fn async_main(args: Vec<String>) -> ExitCode {
@@ -572,18 +615,7 @@ async fn async_main(args: Vec<String>) -> ExitCode {
             Err(e) => Err(e),
         },
         "ledger" => ledger().map(|v| if rest.iter().any(|a| a == "--json") { print(&v) } else { print!("{}", ledger_table(&v)) }),
-        "last" | "status" => match Engine::open(nodes::user_config_path(), nodes::data_dir(), Arc::new(NoHost)) {
-            Ok(e) => {
-                if cmd == "last" {
-                    e.last().map(|v| print(&Value::Array(v)))
-                } else if rest.iter().any(|a| a == "--recompute") {
-                    e.status().map(|v| print(&v))
-                } else {
-                    e.status_snapshot().map(|v| print(&v))
-                }
-            }
-            Err(e) => Err(e),
-        },
+        "last" => Engine::open(nodes::user_config_path(), nodes::data_dir(), Arc::new(NoHost)).and_then(|e| e.last()).map(|v| print(&Value::Array(v))),
         "inventory" | "ai" | "ai-summary" => match Engine::open(nodes::user_config_path(), nodes::data_dir(), Arc::new(NoHost)) {
             Ok(e) => {
                 let ids = (!rest.is_empty() && cmd != "ai-summary").then(|| rest.to_vec());

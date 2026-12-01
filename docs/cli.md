@@ -23,6 +23,12 @@ macOSでは `~/.katala-tune/bin/tune versions` のように実行する。各JSO
 
 `tune specs [機体ID ...]` は収集・保存、`tune specs-local` は台帳・DB不要の単体収集。[機体仕様の詳細](machine-specs.md)を参照。指定したIDとオプションはDB初期化前に検証する。その他の従来コマンドのJSON出力形式は変更していない。
 
+`tune status --devenv-report FILE` は Doctor の機械向け v1 JSON を明示的に読み込み、通常の状態 JSON に `devenv_report` を追加する。実行例は `devenv-doctor --offline --json > doctor.json` と `tune status --devenv-report doctor.json`。入力は 256 KiB 以下の通常ファイルで、検査 ID の重複や件数の不一致を検証する。入力が不正または読み取れない場合は DB を開く前に終了コード 1 を返す。
+
+`devenv_report` は schema 版、診断オプション、Doctor の終了コード、状態別件数、検査 ID の数、ファイルの鮮度を含む。鮮度はファイル更新時刻から 24 時間以内を `RECENT`、それより古いものを `STALE`、時刻を取得できないか未来の場合を `UNKNOWN` とする。更新時刻は実際の診断時刻の証跡にならない。元の `UNKNOWN` や非ゼロの終了コードは保持され、`tune status` の終了コード 0 は読み込みと表示の成功を表す。出力には入力ファイル名、検査 ID、説明を含めない。
+
+レポートの内容は保存済みの状態、DB、イベントには反映しない。通常どおり Engine 初期化に伴う書き込みがあり得る。`--recompute` を併用した場合は従来どおり Katala Tune の機能チェックを再計算して保存する。
+
 `tune ssh [--probe] [機体ID ...]` は、この機体の SSH クライアントから台帳の機体へ向けた設定・鍵・known_hosts を読み取り専用で点検する。引数省略時は運用対象のうちこの機体以外が対象。秘密鍵は開かず、出力に接続先の名前・ユーザー名・鍵のパス・指紋・コメントを含めない。DB・設定・known_hosts は変更しない。`--probe` を付けたときだけ BatchMode で接続し、所要時間と失敗の種類（`unreachable`・`auth`・`timeout`・`error`）を返す。所見の種類は [roadmap.md](roadmap.md) の「SSH」を参照。
 
 ### SSH 点検の範囲
