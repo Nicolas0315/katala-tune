@@ -737,9 +737,11 @@ public class F {
         let body: Vec<u8> = (0..65537).map(|i| [0, 10, 13, 255][i % 4]).collect();
         let hash = crate::db::sha256_hex(&body);
         let record = record("M");
-        for shell in ["bash", "powershell", "cmd"] {
-            let bootstrap = windows::fixture_bootstrap(source, "[F]::Run($s,$hb,$b)");
-            let launcher = windows::fixture_launcher(&bootstrap);
+        let bootstrap = windows::fixture_bootstrap(source, "[F]::Run($s,$hb,$b)");
+        let launcher = windows::fixture_launcher(&bootstrap);
+        let mut img = image(&body, &hash);
+        img.observation = &record;
+        for shell in ["bash", "powershell"] {
             let n = Node::from_value(&serde_json::json!({"id":"fixture","alias":"synthetic-host","os":"windows","ssh_shell":shell}), "synthetic-host");
             let remote = crate::collect::remote_command(&n, &launcher);
             assert!(remote.is_ascii() && remote.len() <= 7900, "native fixture wrapper {shell}: {}", remote.len());
@@ -755,21 +757,27 @@ public class F {
                         c.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &remote]);
                         c
                     }
-                    _ => {
-                        let mut c = crate::collect::command("cmd.exe");
-                        c.args(["/d", "/s", "/c", &remote]);
-                        c
-                    }
+                    _ => unreachable!(),
                 };
                 c.stdin(std::process::Stdio::piped());
                 Ok(c)
             });
-            let mut img = image(&body, &hash);
-            img.observation = &record;
             let r = transport.execute_image(&n, &img).await;
             assert!(r.reply.local_settled && r.reply.response_complete, "binary EOF/hash under {shell}");
             assert_eq!(r.reply.code, Some(2));
             assert_eq!(r.reply.facts.unwrap().disposition, PlacementDisposition::Failed);
+        }
+        {
+            let n = Node::from_value(&serde_json::json!({"id":"fixture","alias":"synthetic-host","os":"windows","ssh_shell":"cmd"}), "synthetic-host");
+            let remote = crate::collect::remote_command(&n, &launcher);
+            assert!(remote.is_ascii() && remote.len() <= 7900, "native fixture wrapper cmd: {}", remote.len());
+            let transport = ssh::windows_factory(|_| panic!("cmd delivery must be refused before any command is built or spawned"));
+            let r = transport.execute_image(&n, &img).await;
+            assert_eq!(r.reply.before_start_refusal, Some(super::Refusal::Target));
+            assert_eq!(r.reply.code, None);
+            assert!(!r.reply.local_settled);
+            assert!(!r.reply.response_complete);
+            assert!(r.reply.facts.is_none());
         }
         let bootstrap = windows::fixture_bootstrap("THIS IS DELIBERATELY INVALID CSHARP", "0");
         let encoded = crate::logs::base64(&bootstrap.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());

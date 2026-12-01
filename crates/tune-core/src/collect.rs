@@ -1761,6 +1761,22 @@ sys.stderr.write('z');sys.stderr.flush();time.sleep(3)"#,
         Node::from_value(&v, "other-host")
     }
 
+    #[tokio::test]
+    async fn probe_exchange_refuses_cmd_non_neutral_command() {
+        let node = Node::from_value(&json!({"id": "fixture", "alias": "fixture.invalid", "os": "windows", "ssh_shell": "cmd"}), "other-host");
+        let result = probe_exchange_system(&node, &"a".repeat(64), false, false, false).await;
+        assert_eq!(result.code, Some(9));
+        assert!(result.err.contains("cmd-non-neutral-command"), "{}", result.err);
+    }
+
+    #[tokio::test]
+    async fn action_exchange_refuses_cmd_non_neutral_command() {
+        let node = Node::from_value(&json!({"id": "fixture", "alias": "fixture.invalid", "os": "windows", "ssh_shell": "cmd"}), "other-host");
+        let result = action_exchange_system(&node, &"a".repeat(64), b"x", Duration::from_secs(5)).await;
+        assert_eq!(result.code, Some(9));
+        assert!(result.err.contains("cmd-non-neutral-command"), "{}", result.err);
+    }
+
     #[test]
     fn remote_command_keeps_bash_nodes_unchanged() {
         let script = "mkdir -p ~/.katala-tune && cat > x";
