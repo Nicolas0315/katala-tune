@@ -338,6 +338,35 @@ async fn controlled_disabled_hub_pull_keeps_page_bound_and_cursor() {
 }
 
 #[tokio::test]
+async fn cmd_shell_hub_change_refuses_the_second_page_of_a_controlled_pull() {
+    let (engine, _, dir) = fixture();
+    let ledger = dir.join("nodes.json");
+    let bash = r#"{"nodes":[{"id":"a","alias":"fixture.invalid","os":"windows","ssh_shell":"bash"}]}"#;
+    std::fs::write(&ledger, bash).unwrap();
+    hub(&engine);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let runner = HubRunner { calls: AtomicUsize::new(0), fresh: true.into(), gate: Some(gate.clone()), more: true };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(pull_with(&engine, &runner, true), async {
+            while runner.calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            std::fs::write(&ledger, bash.replace("\"bash\"", "\"cmd\"")).unwrap();
+            gate.notify_one();
+        })
+    })
+    .await
+    .unwrap();
+    let receipt = engine.with_db(|d| d.get_meta("hubPull")).unwrap().unwrap();
+    drop(engine);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(runner.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(result.unwrap_err(), "ハブ設定または台帳が変更されました。再取得してください");
+    assert_eq!(receipt["pages"], 1);
+    assert_eq!(receipt["ok"], false);
+}
+
+#[tokio::test]
 async fn controlled_hub_change_wakes_pull_and_uses_new_hub_freshness() {
     let (engine, live, dir) = fixture();
     hub(&engine);

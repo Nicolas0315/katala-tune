@@ -579,6 +579,40 @@ impl Engine {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn cmd_shell_topology_refuses_only_the_nodes_own_ssh_route() {
+        let dir = std::env::temp_dir().join(format!("kt-topology-cmd-shell-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let ledger = dir.join("nodes.json");
+        // Without a Python program, routes that pass the shell gate stop at
+        // the adapter's own validation before any SSH process can be started.
+        let environments = json!([
+            {"id":"implicit","transport":"ssh"},
+            {"id":"same","transport":"ssh","alias":"fixture.invalid"},
+            {"id":"different","transport":"ssh","alias":"other.invalid"}
+        ]);
+        let nodes: Vec<_> = ["cmd", "bash", "powershell"]
+            .into_iter()
+            .map(|shell| json!({"id":shell,"alias":"fixture.invalid","os":"windows","ssh_shell":shell,"topology":{"environments":environments}}))
+            .collect();
+        std::fs::write(&ledger, json!({"topology":{"enabled":true},"nodes":nodes}).to_string()).unwrap();
+        let engine = Engine::open(ledger, dir.join("data"), std::sync::Arc::new(crate::engine::NoHost)).unwrap();
+        engine.topology_refresh_nodes("test", &["cmd".into(), "bash".into(), "powershell".into()]).await;
+        let view = engine.topology_view().unwrap();
+        drop(engine);
+        std::fs::remove_dir_all(dir).unwrap();
+        let scopes = view["scopes"].as_array().unwrap();
+        for (scope_id, refused) in
+            [("cmd:implicit", true), ("cmd:same", true), ("cmd:different", false), ("bash:implicit", false), ("powershell:implicit", false)]
+        {
+            let id = format!("{scope_id}:coverage");
+            let scope = scopes.iter().find(|scope| scope["scope_id"] == id).unwrap_or_else(|| panic!("missing {id}: {view}"));
+            let failure = &scope["failures"][0];
+            assert_eq!(failure["code"], "unsupported");
+            assert_eq!(failure["message"].as_str().unwrap().contains("cmd-non-neutral-command"), refused, "{scope_id}: {failure}");
+        }
+    }
+
     #[test]
     fn remote_generation_fences_transport_identity_and_reader_programs() {
         let request = |alias: &str, identity: &str, python: &str, git: &str| RemoteRequest {

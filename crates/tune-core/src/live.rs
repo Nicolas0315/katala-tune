@@ -2447,6 +2447,64 @@ mod tests {
         (s[id]["state"].as_str().unwrap_or("").into(), s[id]["reason"].as_str().unwrap_or("").into())
     }
 
+    #[derive(Default)]
+    struct InMemoryRoute(AtomicUsize);
+
+    impl Route for InMemoryRoute {
+        fn open(&self, _: &Node, _: &Opts) -> Result<Source, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let (lines, received) = mpsc::channel(2);
+            lines.try_send(r#"{"type":"hello"}"#.into()).unwrap();
+            lines.try_send(r#"{"type":"s","seq":1}"#.into()).unwrap();
+            let (stop, stopped) = oneshot::channel();
+            let (done, ended) = oneshot::channel();
+            tokio::spawn(async move {
+                let _ = stopped.await;
+                drop(lines);
+                let _ = done.send(Ended::default());
+            });
+            Ok(Source::new(received, stop, ended))
+        }
+    }
+
+    #[tokio::test]
+    async fn cmd_shell_live_admission_refuses_without_consuming_a_slot() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), Opts { max_streams: 1, ..quick() }, Box::new(|_| {}));
+        let mut cmd = node("fixture", "windows");
+        cmd.raw["ssh_shell"] = json!("cmd");
+        let result = live.start(&[cmd], &[]);
+        tokio::task::yield_now().await;
+        let active = live.active();
+        let opened = route.0.load(Ordering::SeqCst);
+        let bash = live.start(&[node("other", "windows")], &[]);
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(result["started"], json!([]));
+        assert!(active.is_empty());
+        assert_eq!(result["refused"][0]["id"], "fixture");
+        assert_eq!(result["refused"][0]["reason"], "unsupported");
+        assert!(result["refused"][0]["detail"].as_str().unwrap().contains("reason=cmd-non-neutral-command"));
+        assert_eq!(bash["started"], json!(["other"]));
+        assert_eq!(opened, 0);
+    }
+
+    #[tokio::test]
+    async fn cmd_shell_live_retention_stops_the_existing_bash_stream() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let mut target = node("fixture", "windows");
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["fixture"]));
+        until("initial sample", || !live.samples("fixture").is_empty()).await;
+        target.raw["ssh_shell"] = json!("cmd");
+        live.retain_active(&[target]);
+        let active = live.active();
+        live.shutdown(Duration::from_secs(1)).await;
+        assert!(active.is_empty(), "stale stream is still active: {active:?}");
+        assert_eq!(state(&live, "fixture"), ("stopped".into(), "excluded".into()));
+        assert_eq!(route.0.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn owned_release_preserves_the_other_owner_and_stops_the_last() {
         if cfg!(windows) {

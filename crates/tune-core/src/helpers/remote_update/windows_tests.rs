@@ -189,6 +189,24 @@ fn unsupported_local_windows_constructor_refuses_without_io() {
     assert!(matches!(OwnedSshUpdateTransport::windows(), Err(Refusal::Target)));
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::test]
+async fn cmd_shell_native_inspect_reports_unsupported_before_opening_ssh() {
+    let root = std::env::current_dir().unwrap().join(format!("ktu2-inspect-cmd-fixture-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let ledger = root.join("nodes.json");
+    std::fs::write(&ledger, r#"{"nodes":[{"id":"fixture","alias":"synthetic-host","os":"windows","ssh_shell":"cmd"}]}"#).unwrap();
+    let engine = Engine::open(ledger, root.join("data"), Arc::new(crate::engine::NoHost)).unwrap();
+    let target = RemoteTargetSnapshot::checked(&engine, "fixture", Some(RemoteArchitecture::X64)).unwrap();
+    let request = RemoteUpdateRequest::new(1, 0, Instant::now() + Duration::from_secs(120), target, tests::prepared(&root, crate::helpers::VERSION)).unwrap();
+    let transport = ssh::windows_factory(|_| panic!("native inspect must refuse before constructing an SSH command"));
+    let error = transport.inspect(&engine, &request).await.unwrap_err();
+    drop((request, engine));
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(error.reason, InspectFailure::Unsupported);
+    assert!(error.local_completion);
+}
+
 #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "windows", target_arch = "x86_64")))]
 #[tokio::test]
 async fn native_windows_preflight_refuses_unbound_unsupported_and_changed_bindings_before_factory() {
