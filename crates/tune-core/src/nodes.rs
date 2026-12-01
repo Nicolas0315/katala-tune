@@ -327,6 +327,46 @@ pub fn ensure_config(file: &Path) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::{RemoteShell, remote_shell};
+
+    fn parsed_shells(rows: &[(&str, &str)]) -> Vec<RemoteShell> {
+        let nodes: Vec<_> = rows.iter().enumerate().map(|(id, (alias, shell))| json!({"id":id,"alias":alias,"os":"windows","ssh_shell":shell})).collect();
+        let config = parse_config(&json!({"nodes":nodes}).to_string(), Path::new("nodes.json"), "other-host").unwrap();
+        config.nodes.iter().map(remote_shell).collect()
+    }
+
+    #[test]
+    fn parse_config_applies_cmd_to_every_row_for_an_alias() {
+        assert_eq!(parsed_shells(&[("fixture.invalid", "bash"), ("fixture.invalid", "cmd")]), [RemoteShell::Cmd, RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn parse_config_groups_aliases_case_insensitively() {
+        assert_eq!(parsed_shells(&[("FIXTURE.invalid", "bash"), ("fixture.invalid", "cmd")]), [RemoteShell::Cmd, RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn parse_config_preserves_other_aliases_shells() {
+        assert_eq!(
+            parsed_shells(&[("bash.invalid", "bash"), ("powershell.invalid", "powershell"), ("cmd.invalid", "cmd")]),
+            [RemoteShell::Bash, RemoteShell::PowerShell, RemoteShell::Cmd]
+        );
+    }
+
+    #[test]
+    fn parse_config_applies_cmd_to_powershell_for_the_same_alias() {
+        assert_eq!(parsed_shells(&[("fixture.invalid", "cmd"), ("fixture.invalid", "powershell")]), [RemoteShell::Cmd, RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn parse_config_preserves_a_single_cmd_node() {
+        assert_eq!(parsed_shells(&[("fixture.invalid", "cmd")]), [RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn parse_config_does_not_group_empty_aliases() {
+        assert_eq!(parsed_shells(&[("", "bash"), ("", "cmd")]), [RemoteShell::Bash, RemoteShell::Cmd]);
+    }
 
     #[test]
     fn example_ledger_parses_and_is_example() {

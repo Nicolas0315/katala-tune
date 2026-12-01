@@ -622,7 +622,10 @@ mod tests {
             })
             .collect();
         nodes.extend([
-            json!({"id":"shared-bash","alias":"shared.invalid","os":"windows","ssh_shell":"bash","topology":{"environments":[{"id":"implicit","transport":"ssh"}]}}),
+            json!({"id":"shared-bash","alias":"shared.invalid","os":"windows","ssh_shell":"bash","topology":{"environments":[
+                {"id":"implicit","transport":"ssh"},
+                {"id":"case-variant","transport":"ssh","alias":"SHARED.invalid"}
+            ]}}),
             json!({"id":"shared-cmd","alias":"shared.invalid","os":"windows","ssh_shell":"cmd"}),
         ]);
         std::fs::write(&ledger, json!({"topology":{"enabled":true},"nodes":nodes}).to_string()).unwrap();
@@ -641,6 +644,7 @@ mod tests {
             ("bash:to-cmd", true),
             ("powershell:implicit", false),
             ("shared-bash:implicit", true),
+            ("shared-bash:case-variant", true),
         ] {
             let id = format!("{scope_id}:coverage");
             let scope = scopes.iter().find(|scope| scope["scope_id"] == id).unwrap_or_else(|| panic!("missing {id}: {view}"));

@@ -2518,6 +2518,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn live_renewal_replaces_the_stream_when_its_alias_changes() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), Opts { max_streams: 1, ..quick() }, Box::new(|_| {}));
+        let mut target = node("a", "windows");
+        target.alias = "old".into();
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        until("old route open", || route.0.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(live.active(), ["a"]);
+        let old_stop = live.lock().streams["a"].stop.subscribe();
+
+        target.alias = "new".into();
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        assert!(matches!(*old_stop.borrow(), Some(Stop::Excluded)));
+        until("replacement route open", || route.0.load(Ordering::SeqCst) == 2).await;
+        // The replacement must be retained against the new alias recorded at admission.
+        live.retain_active(&[target]);
+        assert_eq!(live.active(), ["a"]);
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(route.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn live_renewal_stops_the_old_stream_before_refusing_cmd() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let mut target = node("a", "windows");
+        target.alias = "old".into();
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        until("old route open", || route.0.load(Ordering::SeqCst) == 1).await;
+
+        target.raw["ssh_shell"] = json!("cmd");
+        let result = live.start(&[target], &[]);
+        assert_eq!(result["started"], json!([]));
+        assert_eq!(result["refused"][0]["reason"], "unsupported");
+        assert!(live.active().is_empty());
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(state(&live, "a"), ("stopped".into(), "excluded".into()));
+        assert_eq!(route.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn live_retention_stops_the_stream_when_its_alias_changes() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let mut target = node("a", "windows");
+        target.alias = "old".into();
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        until("old route open", || route.0.load(Ordering::SeqCst) == 1).await;
+
+        target.alias = "new".into();
+        live.retain_active(&[target]);
+        assert!(live.active().is_empty());
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(state(&live, "a"), ("stopped".into(), "excluded".into()));
+        assert_eq!(route.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn live_renewal_keeps_the_stream_when_its_destination_is_unchanged() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let mut target = node("a", "windows");
+        target.alias = "old".into();
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        until("initial route open", || route.0.load(Ordering::SeqCst) == 1).await;
+
+        let result = live.start(&[target], &[]);
+        assert_eq!(result["running"], json!(["a"]));
+        assert_eq!(result["started"], json!([]));
+        assert_eq!(live.active(), ["a"]);
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(route.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn owned_release_preserves_the_other_owner_and_stops_the_last() {
         if cfg!(windows) {
             return;
