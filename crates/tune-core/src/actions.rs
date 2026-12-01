@@ -13,7 +13,7 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::collect::{RemoteCommandRefusal, RunResult, Runner, System, exec_on_with};
+use crate::collect::{RemoteCommandRefusal, RunResult, Runner, System, exec_on_with, fixed_command_refusal};
 use crate::js;
 use crate::nodes::Node;
 use crate::rules::no_kill;
@@ -564,15 +564,22 @@ pub async fn execute_with(runner: &dyn Runner, node: &Node, action: &Value, prot
         res = crate::collect::RunResult { code: Some(7), out: "task outcome unverified".into(), err: String::new() };
     }
     let ok = res.code == Some(0);
-    let outcome = outcome_text(&res, p.has_exits);
+    let outcome = outcome_text(&res, p.has_exits, node);
     let output = js::slice16_tail(js::trim(&(res.out.clone() + &res.err)), 1500);
     Ok(Outcome { ok, code: res.code, outcome, output, undo: if ok || (res.code == Some(7) && ty != "set-gpu-power-limit") { undo } else { None } })
 }
 
-fn outcome_text(res: &RunResult, has_exits: bool) -> String {
-    let token = RemoteCommandRefusal::CmdNonNeutralCommand.token();
-    if res.code == Some(9) && res.err.contains(token) {
-        return format!("拒否（reason={token}）");
+fn outcome_text(res: &RunResult, has_exits: bool, node: &Node) -> String {
+    if res.code == Some(9) {
+        let refusal = RemoteCommandRefusal::CmdNonNeutralCommand;
+        let token = refusal.token();
+        if res.err.starts_with(&format!("KT2 action reason={token}:"))
+            || (!node.local
+                && fixed_command_refusal(node) == Some(refusal)
+                && res.err == format!("台帳の SSH シェルが cmd のため、コマンドの実行を拒否しました（reason={token}）"))
+        {
+            return format!("拒否（reason={token}）");
+        }
     }
     res.code
         .filter(|_| has_exits || res.code == Some(9))

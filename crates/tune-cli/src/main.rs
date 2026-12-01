@@ -307,7 +307,7 @@ async fn live(rest: &[String]) -> Result<(), String> {
     if ids.is_empty() {
         return Err("流す機体を指定してください（全機体には流さない）".into());
     }
-    let t = targets(&ids)?;
+    let mut t = targets(&ids)?;
     if t.is_empty() {
         return Err("台帳に無い機体".into());
     }
@@ -333,6 +333,12 @@ async fn live(rest: &[String]) -> Result<(), String> {
         // 画面と同じく 30 秒ごとに合図を送る
         if t0.elapsed().as_secs() / 30 > last_hb {
             last_hb = t0.elapsed().as_secs() / 30;
+            if let Ok(fresh) = targets(&ids)
+                && !fresh.is_empty()
+            {
+                live.retain_active(&fresh);
+                t = fresh;
+            }
             live.start(&t, &[]);
         }
     }

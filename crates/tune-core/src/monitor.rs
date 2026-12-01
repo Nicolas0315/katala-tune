@@ -324,21 +324,24 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
         }
         let mut last = Value::Null;
         while pages < PULL_MAX_PAGES {
-            if controlled {
+            let current = if controlled {
                 let (current, settings) = controlled_inputs(engine)?;
                 if settings.hub.as_deref() != Some(&hub_id)
-                    || current.node(&hub_id).is_none_or(|n| n.public() != hub.public() || n.get("ssh_shell") != hub.get("ssh_shell"))
+                    || current.node(&hub_id).is_none_or(|n| n.public() != hub.public() || collect::remote_shell(n) != collect::remote_shell(&hub))
                 {
                     return Err("ハブ設定または台帳が変更されました。再取得してください".into());
                 }
+                current
+            } else {
+                engine.reload_config()
+            };
+            if let Some(refusal) = current.node(&hub_id).and_then(collect::fixed_command_refusal).or_else(|| collect::fixed_command_refusal(&hub)) {
+                return Err(format!("ハブの SSH シェルが cmd のため、写しを取得できません（reason={}）", refusal.token()));
             }
             let cursor = engine.with_db(|d| d.get_meta("hubCursor"))?.and_then(|v| v.as_i64()).unwrap_or(0);
             // 前回の終わりより 2 分前から（その後に書かれた分の集計を取りこぼさない。置き換えなので重なってよい）
             let since = cursor.saturating_sub(2 * MINUTE).max(0);
             let remote = hub_command(&hub, since);
-            if let Some(refusal) = collect::remote_command_refusal(&hub, &remote) {
-                return Err(format!("ハブの SSH シェルが cmd のため、写しを取得できません（reason={}）", refusal.token()));
-            }
             let r = runner.run("ssh", &collect::node_ssh_args(&hub, &remote), None, Duration::from_secs(60)).await;
             let line = r.out.lines().rev().find(|l| l.trim_start().starts_with('{')).ok_or_else(|| {
                 let e = r.err.trim();

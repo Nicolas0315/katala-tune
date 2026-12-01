@@ -21,8 +21,11 @@ use crate::topology::{
 
 static NEXT_TOPOLOGY_RUN: AtomicU64 = AtomicU64::new(1);
 
-fn topology_ssh_refusal(node: &Node, env_alias: Option<&str>) -> Option<RemoteCommandRefusal> {
-    if env_alias.is_none_or(|alias| alias == node.alias) { collect::fixed_command_refusal(node) } else { None }
+fn topology_ssh_refusal(node: &Node, env_alias: Option<&str>, refusals_by_alias: &HashMap<&str, RemoteCommandRefusal>) -> Option<RemoteCommandRefusal> {
+    match env_alias {
+        Some(alias) if alias != node.alias => refusals_by_alias.get(alias).copied(),
+        _ => collect::fixed_command_refusal(node),
+    }
 }
 
 fn remote_generation(request: &RemoteRequest) -> String {
@@ -101,7 +104,9 @@ impl Engine {
         let mut entities = 0usize;
         let mut edges = 0usize;
         let mut changes = 0usize;
-        for node in config.nodes.into_iter().filter(|node| node.is_active() && (selected.is_empty() || selected.contains(&node.id))) {
+        let refusals_by_alias: HashMap<_, _> =
+            config.nodes.iter().filter_map(|node| collect::fixed_command_refusal(node).map(|refusal| (node.alias.as_str(), refusal))).collect();
+        for node in config.nodes.iter().filter(|node| node.is_active() && (selected.is_empty() || selected.contains(&node.id))) {
             let environments = node.topology().get("environments").and_then(Value::as_array).cloned().unwrap_or_default();
             for env in environments {
                 let id = env.get("id").and_then(Value::as_str).unwrap_or("environment");
@@ -269,7 +274,7 @@ impl Engine {
                                 progress: None,
                             };
                             let mut lease_lost = false;
-                            let capture = if let Some(refusal) = topology_ssh_refusal(&node, env_alias) {
+                            let capture = if let Some(refusal) = topology_ssh_refusal(node, env_alias, &refusals_by_alias) {
                                 failed_capture(Failure::new(FailureCode::Unsupported, format!("topology SSH refused (reason={})", refusal.token())))
                             } else {
                                 let mut collection = std::pin::pin!(collect_remote(&request));
