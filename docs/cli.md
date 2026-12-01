@@ -23,9 +23,9 @@ macOSでは `~/.katala-tune/bin/tune versions` のように実行する。各JSO
 
 `tune specs [機体ID ...]` は収集・保存、`tune specs-local` は台帳・DB不要の単体収集。[機体仕様の詳細](machine-specs.md)を参照。指定したIDとオプションはDB初期化前に検証する。その他の従来コマンドのJSON出力形式は変更していない。
 
-`tune status --devenv-report FILE` は Doctor の機械向け v1 JSON を明示的に読み込み、通常の状態 JSON に `devenv_report` を追加する。実行例は `devenv-doctor --offline --json > doctor.json` と `tune status --devenv-report doctor.json`。入力は 256 KiB 以下の通常ファイルで、検査 ID の重複や件数の不一致を検証する。入力が不正または読み取れない場合は DB を開く前に終了コード 1 を返す。
+`tune status --devenv-report FILE` は Doctor の機械向け v1 JSON を明示的に読み込み、通常の状態 JSON に `devenv_report` を追加する。実行例は `devenv-doctor --offline --json > doctor.json` と `tune status --devenv-report doctor.json`。入力は 256 KiB 以下の通常ファイルで、検査 ID の重複、件数の不一致、`FAIL` と終了コード 0 の併記があるレポートは拒否する。入力が不正または読み取れない場合は DB を開く前に終了コード 1 を返す。
 
-`devenv_report` は schema 版、診断オプション、Doctor の終了コード、状態別件数、検査 ID の数、ファイルの鮮度を含む。鮮度はファイル更新時刻から 24 時間以内を `RECENT`、それより古いものを `STALE`、時刻を取得できないか未来の場合を `UNKNOWN` とする。更新時刻は実際の診断時刻の証跡にならない。元の `UNKNOWN` や非ゼロの終了コードは保持され、`tune status` の終了コード 0 は読み込みと表示の成功を表す。出力には入力ファイル名、検査 ID、説明を含めない。
+`devenv_report` は schema 版、診断オプション、Doctor の終了コード、状態別件数、検査 ID の数、ファイルの鮮度を含む。`file_mtime_freshness` はファイル更新時刻から 24 時間以内を `RECENT`、それより古いものを `STALE`、時刻を取得できないか未来の場合を `UNKNOWN` とする。更新時刻は実際の診断時刻の証跡にならない。元の `UNKNOWN` や非ゼロの終了コードは保持され、`tune status` の終了コード 0 は読み込みと表示の成功を表す。出力には入力ファイル名、検査 ID、説明を含めない。
 
 レポートの内容は保存済みの状態、DB、イベントには反映しない。通常どおり Engine 初期化に伴う書き込みがあり得る。`--recompute` を併用した場合は従来どおり Katala Tune の機能チェックを再計算して保存する。
 

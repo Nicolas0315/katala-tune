@@ -36,6 +36,7 @@ impl Counts {
     }
 
     fn worst(self) -> Option<Status> {
+        // The Doctor v1 producer in env/scripts/doctor.sh ranks grouped findings in this order.
         [
             (self.fail, Status::Fail),
             (self.warn, Status::Warn),
@@ -85,7 +86,8 @@ struct Report {
 
 impl Report {
     fn is_valid(&self) -> bool {
-        if self.schema_version != 1 || self.checks.is_empty() {
+        // WARN and UNKNOWN can accompany a zero Doctor exit code. FAIL cannot.
+        if self.schema_version != 1 || self.checks.is_empty() || (self.counts.fail > 0 && self.exit_code == 0) {
             return false;
         }
         let mut ids = HashSet::new();
@@ -142,6 +144,6 @@ pub(super) fn read(path: &Path) -> Result<Value, &'static str> {
         "exit_code": report.exit_code,
         "counts": report.counts,
         "check_count": report.checks.len(),
-        "freshness": freshness,
+        "file_mtime_freshness": freshness,
     }))
 }

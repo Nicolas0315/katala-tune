@@ -371,29 +371,31 @@ async fn live(rest: &[String]) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let started = std::time::Instant::now();
-    // Keep child command arguments in their native encoding.
+    // Keep child command arguments and the report path in their native encoding.
     let mut native = std::env::args_os().skip(1);
-    let command = native.next();
-    if command.as_deref() == Some(OsStr::new("storage-run")) {
-        let rest: Vec<_> = native.collect();
-        if !(rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h")) {
-            return storage::main(&rest);
+    match native.next().as_deref().and_then(OsStr::to_str) {
+        Some("storage-run") => {
+            let rest: Vec<_> = native.collect();
+            if !(rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h")) {
+                return storage::main(&rest);
+            }
         }
-    }
-    if command.as_deref() == Some(OsStr::new("status")) {
-        let rest: Vec<_> = std::env::args_os().skip(2).collect();
-        if !matches!(rest.as_slice(), [option] if option == "--help" || option == "-h") {
-            return match status(&rest) {
-                Ok(value) => {
-                    print(&value);
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    eprintln!("{error}");
-                    ExitCode::from(1)
-                }
-            };
+        Some("status") => {
+            let rest: Vec<_> = native.collect();
+            if rest.iter().any(|arg| arg == "--devenv-report") {
+                return match status_with_devenv_report(&rest) {
+                    Ok(value) => {
+                        print(&value);
+                        ExitCode::SUCCESS
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
         }
+        _ => {}
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = discovery::run(&args) {
@@ -417,7 +419,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn status(args: &[OsString]) -> Result<Value, String> {
+fn status_snapshot(recompute: bool) -> Result<Value, String> {
+    let engine = Engine::open(nodes::user_config_path(), nodes::data_dir(), Arc::new(NoHost))?;
+    if recompute { engine.status() } else { engine.status_snapshot() }
+}
+
+fn status_with_devenv_report(args: &[OsString]) -> Result<Value, String> {
     let mut report = None;
     let mut args = args.iter();
     let mut recompute = false;
@@ -434,11 +441,10 @@ fn status(args: &[OsString]) -> Result<Value, String> {
         }
     }
 
-    let engine = Engine::open(nodes::user_config_path(), nodes::data_dir(), Arc::new(NoHost))?;
-    let mut result = if recompute { engine.status()? } else { engine.status_snapshot()? };
-    if let Some(report) = report {
-        result["devenv_report"] = report;
-    }
+    let report = report.ok_or("--devenv-report にはファイルを1つ指定してください")?;
+    let mut result = status_snapshot(recompute)?;
+    let object = result.as_object_mut().ok_or("Katala Tune の状態を JSON オブジェクトとして取得できません")?;
+    object.insert("devenv_report".into(), report);
     Ok(result)
 }
 
@@ -616,6 +622,7 @@ async fn async_main(args: Vec<String>) -> ExitCode {
         },
         "ledger" => ledger().map(|v| if rest.iter().any(|a| a == "--json") { print(&v) } else { print!("{}", ledger_table(&v)) }),
         "last" => Engine::open(nodes::user_config_path(), nodes::data_dir(), Arc::new(NoHost)).and_then(|e| e.last()).map(|v| print(&Value::Array(v))),
+        "status" => status_snapshot(rest.iter().any(|arg| arg == "--recompute")).map(|v| print(&v)),
         "inventory" | "ai" | "ai-summary" => match Engine::open(nodes::user_config_path(), nodes::data_dir(), Arc::new(NoHost)) {
             Ok(e) => {
                 let ids = (!rest.is_empty() && cmd != "ai-summary").then(|| rest.to_vec());

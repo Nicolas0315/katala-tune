@@ -99,17 +99,26 @@ fn status_appends_only_doctor_summary_and_distinguishes_file_age() {
             "exit_code": 1,
             "counts": source["counts"],
             "check_count": 2,
-            "freshness": "RECENT"
+            "file_mtime_freshness": "RECENT"
         })
     );
+
+    let mut source_with_zero = source;
+    source_with_zero["exit_code"] = json!(0);
+    let mut boundary = source_with_zero.to_string();
+    boundary.extend(std::iter::repeat_n(' ', 256 * 1024 - boundary.len()));
+    fs::write(&report, &boundary).unwrap();
+    let summary = read_status();
+    assert_eq!(summary["devenv_report"]["exit_code"], 0);
+    assert_eq!(summary["devenv_report"]["counts"]["UNKNOWN"], 1);
 
     let file = fs::OpenOptions::new().write(true).open(&report).unwrap();
     let day = Duration::from_secs(24 * 60 * 60);
     file.set_modified(SystemTime::now() - day * 2).unwrap();
-    assert_eq!(read_status()["devenv_report"]["freshness"], "STALE");
+    assert_eq!(read_status()["devenv_report"]["file_mtime_freshness"], "STALE");
     file.set_modified(SystemTime::now() + day).unwrap();
-    assert_eq!(read_status()["devenv_report"]["freshness"], "UNKNOWN");
-    assert_eq!(fs::read_to_string(&report).unwrap(), source.to_string());
+    assert_eq!(read_status()["devenv_report"]["file_mtime_freshness"], "UNKNOWN");
+    assert_eq!(fs::read_to_string(&report).unwrap(), boundary);
 }
 
 #[test]
@@ -140,6 +149,7 @@ fn status_rejects_incomplete_or_unsupported_doctor_files_before_db_open() {
         ("/checks/0/id", json!("repo-scan")),
         ("/checks/0/status", json!("PASS")),
         ("/checks/0/status", json!("NEW_STATUS")),
+        ("/checks/0/counts", json!({"PASS": 0, "WARN": 0, "FAIL": 0, "UNKNOWN": 0, "NOT_APPLICABLE": 0})),
         ("/options", json!({"offline": true})),
         ("/options", json!({"offline": true, "skip_repos": true, "detail": "private-fixture-marker"})),
     ] {
@@ -148,6 +158,14 @@ fn status_rejects_incomplete_or_unsupported_doctor_files_before_db_open() {
         fs::write(&report, source.to_string()).unwrap();
         assert_rejected(&report);
     }
+
+    let mut contradictory = doctor_report();
+    contradictory["exit_code"] = json!(0);
+    contradictory["counts"]["FAIL"] = json!(1);
+    contradictory["checks"][0]["counts"]["FAIL"] = json!(1);
+    contradictory["checks"][0]["status"] = json!("FAIL");
+    fs::write(&report, contradictory.to_string()).unwrap();
+    assert_rejected(&report);
 
     let mut bytes = doctor_report().to_string().into_bytes();
     bytes.resize(256 * 1024 + 1, b' ');
