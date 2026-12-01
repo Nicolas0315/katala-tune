@@ -10,6 +10,8 @@ Tauri版に[Mac / Windowsのスペック比較](docs/machine-specs.md)を追加�
 - 配布物の作成: `npm run package`。版・署名・更新の手順は [リリース手順](docs/release.md)（main で版を上げれば自動で公開され、動いているアプリが自動で更新する）
 - 端末から: `cargo run -p tune-cli -- --help`。従来の JS 検証用 CLI は `npm run probe` / `npm run logs`
 
+ジョブごとの出力ボリュームの空き・途中の最大消費と終了時の純増を測るには、[容量計測CLI](docs/job-storage.md)を使います。
+
 ## 初めて使うとき
 
 1. [Releases](https://github.com/katalalab/katala-tune/releases) から、Mac は `universal.dmg`、Windows x64 は `x64-setup.exe` を取得する
@@ -27,6 +29,7 @@ Tauri版に[Mac / Windowsのスペック比較](docs/machine-specs.md)を追加�
 - **概要**: 機体ごとのスコア・CPU・メモリ・ディスク、優先して見るもの。分析の新鮮／古い・時刻不明／取得失敗／未分析／対象外を区別し、機体名・役割・OS・要対応で絞り込む。平均と所見件数は分析間隔の3倍以内の対象結果だけで集計する
 - **状態**: アプリ自身の機能（台帳・DB・自動スキャン・連携）と、機体ごとの機能（分析・ログ取り込み・定期処理・期待するサービス／ジョブ／プロセス・ディスク・メモリ・安定性・Defender・エラーの繰り返し）を 正常／注意／異常／不明 で表示する。各項目は根拠と「いつからその状態か」を持ち、変わったときだけ履歴に残る。異常になったとき・異常から戻ったときに通知する
 - **リソース**: 全機体の CPU・メモリ・swap/コミット・ディスク・GPU・稼働日数・計測を1表で。Tauri 版は「ライブ」で 1 秒ごとの値を流せる（見ているあいだだけ。docs/architecture.md の「ライブ表示」）
+- **ジョブ容量**: 計測レポート（job-storage v1 JSON）を最大4件選び、観測した最大消費量、終了時の純増、分類別の論理サイズ、欠測と開始時の予約量を比較する。表示をクリアするか、別の画面へ移ると読み込んだ内容を破棄する。
 - **プロセス**: 全機体の CPU・メモリ上位を横断して検索・並べ替え・終了（確認と直前の同一性チェックつき）
 - **スケジュール**: launchd（ユーザーの LaunchAgents）とタスクスケジューラ（Windows 標準以外）を横断して、予定・状態・前回の結果・次回を表示。無効化／有効化／今すぐ実行（元に戻せるものは戻せる）
 - **機体**: 所見と提案、プロセス、定期処理、ログ、履歴（計測とスコアの推移）、機体情報。Tauri 版は所見ごとに Claude Code・Codex の CLI へ渡すボタンと、プロンプトのコピーがある（docs/safety.md の「AI エージェントへ渡す」）
@@ -99,6 +102,24 @@ macOS ではサイドバーが半透明（vibrancy）、Windows 11 では Mica�
 - `fleet`（任意）: 作者のフリートで使っている常時監視（katala-fleet、非公開）の概況を `op-agent` 経由で表示する連携。設定しなければ使わない
 
 対象台帳（対象・除外・未観測とその理由）は、画面の「状態」の「対象台帳」と `tune ledger`（`--json` で JSON）で見られる。対象は `online` で最後の分析が成功した機体、未観測は `online` なのに観測できていない機体（到達不能・まだ分析していない。理由つき）、除外は `online` 以外の機体（理由と判断日つき）。読み取りだけで、機体へ接続せず台帳も書き換えない。
+
+## CPU を同じ処理で比べる
+
+「状態」の CPU 使用率に加え、同じ機体で同じ処理を行ったときの基準との差を確認できます。Node.js 24 で、リポジトリの `scripts/cpu-reference.js` を使います。別の機体にはこの1ファイルだけをコピーできます。リリース版は、機能を含むタグの Releases にある Source code (.zip) から同じファイルを取り出せます。追加パッケージは不要です。
+
+同じ入力の処理を別ターミナルで繰り返し、実行中の区間で次の計測を行います。最初の行は基準日の実行、2行目は調査したい実行で使います。引数は処理名、電源条件、1秒ごとの窓数（1～300）。処理名と電源条件は操作者が確認して付けるラベルです。
+
+```sh
+node scripts/cpu-reference.js sample fixed-job ac-balanced 10 > baseline.json
+node scripts/cpu-reference.js sample fixed-job ac-balanced 10 > current.json
+node scripts/cpu-reference.js compare baseline.json current.json
+```
+
+単体ファイルの利用時はパスを `cpu-reference.js` に変えます。リポジトリでは `npm run --silent cpu-reference --` に続けて同じ引数を渡せます。JSON にホスト名が含まれるため測定ファイルは機体内に保存してください。
+
+比較結果の `baseline.cpu_pct`、`observation.cpu_pct` は全論理CPUの累積時間から求めた各区間の使用率、`delta_percentage_points` はその差です。基準と対象で機体・OS・CPU・Node版・ラベルが異なる場合、時刻の順に重複がある場合、欠測がある場合は理由を示して終了コード1を返します。ホスト名の再利用やラベルに含めなかった条件までは識別できません。
+
+同時に、1回あたりの処理時間をワークロード側で記録してください。たとえば固定入力のビルドなら、別ターミナルで同じビルドを実行し、macOSでは `time`、PowerShellでは `Measure-Command` の経過時間を比較します。1コアに競合が集中すると、全機CPUの平均がほぼ同じでも処理は遅くなります。このコマンドは全機CPUの差を提示し、設定変更や異常判定は行いません。
 
 ## 開発
 
