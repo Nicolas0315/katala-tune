@@ -2,12 +2,13 @@
 //! 台帳は個人の情報なのでリポジトリに置かず `~/.config/katala-tune/nodes.json` を使う（見本は config/nodes.example.json）。
 //! 保存先（DB）は Electron 版の userData と同じ `<appData>/Katala Tune/data`。どちらのアプリからも同じ台帳・同じ DB を読む。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use crate::js;
 use crate::topology::config::TopologyConfig;
+use crate::{collect, js};
 
 pub const EXAMPLE: &str = include_str!("../../../config/nodes.example.json");
 /// Electron の productName。userData（`app.getPath('userData')`）はこの名前のフォルダ
@@ -66,7 +67,7 @@ pub struct Node {
     pub os: String,
     pub shared: bool,
     pub local: bool,
-    /// 台帳に書かれたそのまま（`local` を足したもの）
+    /// 台帳の値に `local` と SSH シェルの正規化を反映したもの
     pub raw: Value,
 }
 
@@ -302,8 +303,21 @@ pub fn parse_config(text: &str, file: &Path, host: &str) -> Result<Config, Strin
         .get("fleet")
         .filter(|f| js::truthy(js::get(Some(f), "repo")))
         .map(|f| Fleet { repo: expand(&js::string(f.get("repo"))), env_file: js::string(f.get("env_file")) });
+    let mut nodes: Vec<_> = nodes.iter().map(|n| Node::from_value(n, host)).collect();
+    // The same SSH alias dials the same destination, so the strictest configured shell is
+    // effective for every row. Execution gates inherit it through each node's ssh_shell.
+    let cmd_aliases: HashSet<_> = nodes
+        .iter()
+        .filter(|node| !node.alias.is_empty() && collect::remote_shell(node) == collect::RemoteShell::Cmd)
+        .map(|node| node.alias.to_lowercase())
+        .collect();
+    for node in &mut nodes {
+        if cmd_aliases.contains(&node.alias.to_lowercase()) {
+            node.raw["ssh_shell"] = json!("cmd");
+        }
+    }
     Ok(Config {
-        nodes: nodes.iter().map(|n| Node::from_value(n, host)).collect(),
+        nodes,
         protect,
         fleet,
         schedule: v.get("schedule").cloned(),
@@ -327,6 +341,46 @@ pub fn ensure_config(file: &Path) -> std::io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::{RemoteShell, remote_shell};
+
+    fn parsed_shells(rows: &[(&str, &str)]) -> Vec<RemoteShell> {
+        let nodes: Vec<_> = rows.iter().enumerate().map(|(id, (alias, shell))| json!({"id":id,"alias":alias,"os":"windows","ssh_shell":shell})).collect();
+        let config = parse_config(&json!({"nodes":nodes}).to_string(), Path::new("nodes.json"), "other-host").unwrap();
+        config.nodes.iter().map(remote_shell).collect()
+    }
+
+    #[test]
+    fn parse_config_applies_cmd_to_every_row_for_an_alias() {
+        assert_eq!(parsed_shells(&[("fixture.invalid", "bash"), ("fixture.invalid", "cmd")]), [RemoteShell::Cmd, RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn parse_config_groups_aliases_case_insensitively() {
+        assert_eq!(parsed_shells(&[("FIXTURE.invalid", "bash"), ("fixture.invalid", "cmd")]), [RemoteShell::Cmd, RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn parse_config_preserves_other_aliases_shells() {
+        assert_eq!(
+            parsed_shells(&[("bash.invalid", "bash"), ("powershell.invalid", "powershell"), ("cmd.invalid", "cmd")]),
+            [RemoteShell::Bash, RemoteShell::PowerShell, RemoteShell::Cmd]
+        );
+    }
+
+    #[test]
+    fn parse_config_applies_cmd_to_powershell_for_the_same_alias() {
+        assert_eq!(parsed_shells(&[("fixture.invalid", "cmd"), ("fixture.invalid", "powershell")]), [RemoteShell::Cmd, RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn parse_config_preserves_a_single_cmd_node() {
+        assert_eq!(parsed_shells(&[("fixture.invalid", "cmd")]), [RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn parse_config_does_not_group_empty_aliases() {
+        assert_eq!(parsed_shells(&[("", "bash"), ("", "cmd")]), [RemoteShell::Bash, RemoteShell::Cmd]);
+    }
 
     #[test]
     fn example_ledger_parses_and_is_example() {
