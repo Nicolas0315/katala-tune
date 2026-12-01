@@ -335,7 +335,12 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
             } else {
                 engine.reload_config()
             };
-            if let Some(refusal) = current.node(&hub_id).and_then(collect::fixed_command_refusal).or_else(|| collect::fixed_command_refusal(&hub)) {
+            if let Some(refusal) = current
+                .node(&hub_id)
+                .and_then(collect::fixed_command_refusal)
+                .or_else(|| current.nodes.iter().filter(|node| node.alias == hub.alias).find_map(collect::fixed_command_refusal))
+                .or_else(|| collect::fixed_command_refusal(&hub))
+            {
                 return Err(format!("ハブの SSH シェルが cmd のため、写しを取得できません（reason={}）", refusal.token()));
             }
             let cursor = engine.with_db(|d| d.get_meta("hubCursor"))?.and_then(|v| v.as_i64()).unwrap_or(0);

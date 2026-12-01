@@ -333,9 +333,7 @@ async fn live(rest: &[String]) -> Result<(), String> {
         // 画面と同じく 30 秒ごとに合図を送る
         if t0.elapsed().as_secs() / 30 > last_hb {
             last_hb = t0.elapsed().as_secs() / 30;
-            if let Ok(fresh) = targets(&ids)
-                && !fresh.is_empty()
-            {
+            if let Ok(fresh) = targets(&ids) {
                 live.retain_active(&fresh);
                 t = fresh;
             }

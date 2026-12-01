@@ -22,10 +22,8 @@ use crate::topology::{
 static NEXT_TOPOLOGY_RUN: AtomicU64 = AtomicU64::new(1);
 
 fn topology_ssh_refusal(node: &Node, env_alias: Option<&str>, refusals_by_alias: &HashMap<&str, RemoteCommandRefusal>) -> Option<RemoteCommandRefusal> {
-    match env_alias {
-        Some(alias) if alias != node.alias => refusals_by_alias.get(alias).copied(),
-        _ => collect::fixed_command_refusal(node),
-    }
+    let dialed = env_alias.unwrap_or(&node.alias);
+    refusals_by_alias.get(dialed).copied().or_else(|| if dialed == node.alias { collect::fixed_command_refusal(node) } else { None })
 }
 
 fn remote_generation(request: &RemoteRequest) -> String {
