@@ -54,6 +54,7 @@ mod agent;
 mod discovery;
 mod e2e;
 mod specs;
+mod storage;
 mod topology_native;
 mod topology_reader;
 mod windows_action;
@@ -306,7 +307,7 @@ async fn live(rest: &[String]) -> Result<(), String> {
     if ids.is_empty() {
         return Err("流す機体を指定してください（全機体には流さない）".into());
     }
-    let t = targets(&ids)?;
+    let mut t = targets(&ids)?;
     if t.is_empty() {
         return Err("台帳に無い機体".into());
     }
@@ -332,6 +333,10 @@ async fn live(rest: &[String]) -> Result<(), String> {
         // 画面と同じく 30 秒ごとに合図を送る
         if t0.elapsed().as_secs() / 30 > last_hb {
             last_hb = t0.elapsed().as_secs() / 30;
+            if let Ok(fresh) = targets(&ids) {
+                live.retain_active(&fresh);
+                t = fresh;
+            }
             live.start(&t, &[]);
         }
     }
@@ -368,6 +373,14 @@ async fn live(rest: &[String]) -> Result<(), String> {
 
 fn main() -> ExitCode {
     let started = std::time::Instant::now();
+    // Keep child command arguments in their native encoding.
+    let mut native = std::env::args_os().skip(1);
+    if native.next().as_deref() == Some(std::ffi::OsStr::new("storage-run")) {
+        let rest: Vec<_> = native.collect();
+        if !(rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h")) {
+            return storage::main(&rest);
+        }
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = discovery::run(&args) {
         return code;
