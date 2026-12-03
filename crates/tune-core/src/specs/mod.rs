@@ -265,6 +265,10 @@ pub async fn collect_node(node: &Node) -> Value {
         } else {
             "if [ -x \"$HOME/.katala-tune/bin/tune.exe\" ]; then exec \"$HOME/.katala-tune/bin/tune.exe\" specs-local; else exec tune.exe specs-local; fi"
         };
+        if let Some(refusal) = collect::remote_command_refusal(node, remote) {
+            let error = format!("台帳の SSH シェルが cmd のため、機体仕様を取得できません（reason={}）", refusal.token());
+            return json!({"node_id":node.id,"ok":false,"at":at,"error":error});
+        }
         let mut args = collect::node_ssh_args(node, remote);
         args.splice(
             0..0,

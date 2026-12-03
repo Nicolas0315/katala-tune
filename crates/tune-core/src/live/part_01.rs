@@ -734,6 +734,9 @@ pub fn launch(node: &Node, o: &Opts) -> Result<Launch, String> {
             "if [ -x {NATIVE_REMOTE} ]; then exec {NATIVE_REMOTE} {}; else exec powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}; fi",
             native.join(" ")
         );
+        if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
+            return Err(format!("台帳の SSH シェルが cmd のため、ライブ表示を開始できません（reason={}）", refusal.token()));
+        }
         return Ok(Launch { program: "ssh".into(), args: live_ssh_args(node, &remote), stdin, keep_stdin: true, cleanup: None });
     }
     Err(format!("この OS（{}）はライブ表示に対応していない", node.os))

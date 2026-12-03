@@ -230,6 +230,52 @@ fn actions_of(e: &Engine) -> Vec<Value> {
     e.with_db(|d| d.actions(100)).unwrap()
 }
 
+#[tokio::test]
+async fn cmd_shell_confirmed_action_is_refused_without_history_or_execution() {
+    let mut target = node_json("w");
+    target["ssh_shell"] = json!("cmd");
+    let s = setup(&[target], &[]);
+    let approved = Arc::new(AtomicBool::new(false));
+    let flag = approved.clone();
+    let before = actions_of(&s.engine);
+    let r =
+        s.engine.confirm_and_run_with(s.host.as_ref(), "w", &disable(), "t", None, approve(true, move || flag.store(true, Ordering::SeqCst))).await.unwrap();
+    let after = actions_of(&s.engine);
+    let calls = s.host.calls.load(Ordering::SeqCst);
+    drop((s.engine, s.host));
+    std::fs::remove_dir_all(s.dir).unwrap();
+    assert!(approved.load(Ordering::SeqCst));
+    assert_eq!(calls, 0);
+    assert_eq!(after, before, "a pre-execution refusal must leave action history unchanged");
+    assert_eq!(r["ok"], false);
+    assert!(r["refused"].as_str().is_some_and(|msg| msg.contains("reason=cmd-non-neutral-command")), "{r}");
+}
+
+#[tokio::test]
+async fn cmd_shell_action_outcome_distinguishes_refusal_from_other_exit_nine_results() {
+    let mut target = node_json("w");
+    target["ssh_shell"] = json!("cmd");
+    let ssh = MockSsh {
+        script: HashMap::from([
+            ("mock-w".into(), res(Some(9), "", "other failure")),
+            ("mock-bash".into(), res(Some(9), "", "remote output mentions cmd-non-neutral-command")),
+        ]),
+        calls: Mutex::new(Vec::new()),
+    };
+    let refused = actions::execute_with(&ssh, &Node::from_value(&target, "not-this-host"), &disable(), Some(&[])).await.unwrap();
+    assert_eq!(refused.code, Some(9));
+    assert!(!refused.ok);
+    assert!(refused.output.contains("reason=cmd-non-neutral-command"));
+    assert!(ssh.calls.lock().unwrap().is_empty());
+    let other = actions::execute_with(&ssh, &node("w"), &disable(), Some(&[])).await.unwrap();
+    assert_eq!(other.code, Some(9));
+    assert_eq!(other.outcome, "GPU の活動を確認できた、または取得できないため中止した");
+    assert_eq!(refused.outcome, "拒否（reason=cmd-non-neutral-command）");
+    let bash = actions::execute_with(&ssh, &node("bash"), &disable(), Some(&[])).await.unwrap();
+    assert_eq!(bash.code, Some(9));
+    assert_eq!(bash.outcome, other.outcome);
+}
+
 // ---- 条件2: 承認なしでは変更コマンドを実行しない ----
 #[tokio::test]
 async fn nothing_runs_without_approval() {

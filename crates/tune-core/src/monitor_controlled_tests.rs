@@ -337,6 +337,92 @@ async fn controlled_disabled_hub_pull_keeps_page_bound_and_cursor() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+async fn pull_after_hub_shell_edit(
+    controlled: bool,
+    os: &str,
+    before: Option<Value>,
+    after: Option<Value>,
+    after_target: (&str, &str),
+) -> (Result<Value, String>, usize, Value) {
+    let (engine, _, dir) = fixture();
+    let ledger = dir.join("nodes.json");
+    let ledger_contents = |(id, alias), shell| {
+        let mut node = json!({"id":id,"alias":alias,"os":os});
+        if let Some(shell) = shell {
+            node["ssh_shell"] = shell;
+        }
+        json!({"nodes":[node]}).to_string()
+    };
+    std::fs::write(&ledger, ledger_contents(("a", "fixture.invalid"), before)).unwrap();
+    hub(&engine);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let runner = HubRunner { calls: AtomicUsize::new(0), fresh: true.into(), gate: Some(gate.clone()), more: true };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(pull_with(&engine, &runner, controlled), async {
+            while runner.calls.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+            std::fs::write(&ledger, ledger_contents(after_target, after)).unwrap();
+            gate.notify_one();
+        })
+    })
+    .await
+    .unwrap();
+    let receipt = engine.with_db(|d| d.get_meta("hubPull")).unwrap().unwrap();
+    drop(engine);
+    std::fs::remove_dir_all(dir).unwrap();
+    (result, runner.calls.load(Ordering::SeqCst), receipt)
+}
+
+#[tokio::test]
+async fn cmd_shell_hub_change_refuses_the_second_page_of_a_controlled_pull() {
+    let (result, calls, receipt) = pull_after_hub_shell_edit(true, "windows", Some(json!("bash")), Some(json!("cmd")), ("a", "fixture.invalid")).await;
+    assert_eq!(calls, 1);
+    assert_eq!(result.unwrap_err(), "ハブ設定または台帳が変更されました。再取得してください");
+    assert_eq!(receipt["pages"], 1);
+    assert_eq!(receipt["ok"], false);
+}
+
+#[tokio::test]
+async fn cmd_shell_hub_change_refuses_the_second_page_of_an_uncontrolled_pull() {
+    let (result, calls, receipt) = pull_after_hub_shell_edit(false, "windows", Some(json!("bash")), Some(json!("cmd")), ("a", "fixture.invalid")).await;
+    assert!(result.unwrap_err().contains("reason=cmd-non-neutral-command"));
+    assert_eq!(calls, 1);
+    assert_eq!(receipt["pages"], 1);
+    assert_eq!(receipt["ok"], false);
+}
+
+#[tokio::test]
+async fn cmd_shell_hub_alias_reassignment_refuses_the_second_page_of_an_uncontrolled_pull() {
+    let (result, calls, receipt) = pull_after_hub_shell_edit(false, "windows", Some(json!("bash")), Some(json!("cmd")), ("b", "fixture.invalid")).await;
+    assert!(result.unwrap_err().contains("reason=cmd-non-neutral-command"));
+    assert_eq!(calls, 1);
+    assert_eq!(receipt["pages"], 1);
+    assert_eq!(receipt["ok"], false);
+}
+
+#[tokio::test]
+async fn cmd_shell_hub_alias_case_variant_refuses_the_second_page_of_an_uncontrolled_pull() {
+    let (result, calls, receipt) = pull_after_hub_shell_edit(false, "windows", Some(json!("bash")), Some(json!("cmd")), ("b", "FIXTURE.invalid")).await;
+    assert!(result.unwrap_err().contains("reason=cmd-non-neutral-command"));
+    assert_eq!(calls, 1);
+    assert_eq!(receipt["pages"], 1);
+    assert_eq!(receipt["ok"], false);
+}
+
+#[tokio::test]
+async fn controlled_pull_continues_when_the_effective_hub_shell_is_unchanged() {
+    for (os, before, after) in
+        [("windows", None, Some(json!("bash"))), ("windows", Some(json!("bash")), Some(Value::Null)), ("macos", Some(json!("powershell")), Some(json!("cmd")))]
+    {
+        let (result, calls, receipt) = pull_after_hub_shell_edit(true, os, before, after, ("a", "fixture.invalid")).await;
+        assert!(result.is_ok(), "{os}: {result:?}");
+        assert_eq!(calls, PULL_MAX_PAGES);
+        assert_eq!(receipt["pages"], PULL_MAX_PAGES);
+        assert_eq!(receipt["ok"], true);
+    }
+}
+
 #[tokio::test]
 async fn controlled_hub_change_wakes_pull_and_uses_new_hub_freshness() {
     let (engine, live, dir) = fixture();

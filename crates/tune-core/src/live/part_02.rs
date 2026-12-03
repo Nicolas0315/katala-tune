@@ -278,11 +278,25 @@ impl NodeLive {
 
 pub(super) struct Stream {
     pub(super) epoch: u64,
+    destination: (String, collect::RemoteShell, bool, String),
     owners: u8,
     pub(super) last_hb: Instant,
-    stop: watch::Sender<Option<Stop>>,
+    pub(super) stop: watch::Sender<Option<Stop>>,
     task: Option<JoinHandle<()>>,
     stopping: bool,
+}
+
+impl Stream {
+    fn matches_destination(&self, node: &Node) -> bool {
+        let (alias, shell, local, os) = &self.destination;
+        alias == &node.alias && *shell == collect::remote_shell(node) && *local == node.local && os == &node.os
+    }
+
+    fn request_stop(&mut self, why: Stop) {
+        self.owners = 0;
+        self.stopping = true;
+        let _ = self.stop.send(Some(why));
+    }
 }
 
 #[derive(Default)]
@@ -379,6 +393,17 @@ impl Live {
                 refused.push(json!({ "id": n.id, "reason": "excluded", "detail": detail }));
                 continue;
             }
+            if let Some(s) = st.streams.get_mut(&n.id).filter(|s| !s.stopping && !s.matches_destination(n)) {
+                s.request_stop(Stop::Excluded);
+                active -= 1;
+            }
+            if !n.local
+                && let Some(refusal) = collect::fixed_command_refusal(n)
+            {
+                let detail = format!("台帳の SSH シェルが cmd のため、ライブ表示を開始できません（reason={}）", refusal.token());
+                refused.push(json!({ "id": n.id, "reason": "unsupported", "detail": detail }));
+                continue;
+            }
             if st.closed {
                 refused.push(json!({ "id": n.id, "reason": Stop::AppExit.code(), "detail": Stop::AppExit.detail(&self.opts) }));
                 continue;
@@ -399,7 +424,8 @@ impl Live {
             let epoch = st.epoch;
             let (tx, rx) = watch::channel(None);
             let task = tokio::spawn(run_stream(self.clone(), n.clone(), epoch, rx));
-            st.streams.insert(n.id.clone(), Stream { epoch, owners, last_hb: now, stop: tx, task: Some(task), stopping: false });
+            let destination = (n.alias.clone(), collect::remote_shell(n), n.local, n.os.clone());
+            st.streams.insert(n.id.clone(), Stream { epoch, destination, owners, last_hb: now, stop: tx, task: Some(task), stopping: false });
             let nl = self.node(&mut st, &n.id);
             nl.set(Phase::Connecting, None, None, 0);
             nl.me_prev = None;
@@ -470,9 +496,7 @@ impl Live {
             if s.stopping || ids.is_some_and(|ids| !ids.contains(id)) {
                 continue;
             }
-            s.owners = 0;
-            s.stopping = true;
-            let _ = s.stop.send(Some(why.clone()));
+            s.request_stop(why.clone());
             stopped.push(id.clone());
         }
         stopped.sort();
@@ -486,10 +510,19 @@ impl Live {
         v
     }
 
-    /// 最新の全件台帳から外れた既存ストリームも止める（常時監視・画面の合図で再確認）
+    /// 最新の全件台帳で収集対象外になった既存ストリームを止める（常時監視・画面の合図で再確認）
     pub fn retain_active(&self, nodes: &[Node]) {
         let mut st = self.lock();
-        let excluded: Vec<String> = st.streams.keys().filter(|id| !nodes.iter().any(|n| n.id == **id && n.is_active())).cloned().collect();
+        let excluded: Vec<String> = st
+            .streams
+            .iter()
+            .filter(|(id, stream)| {
+                !nodes
+                    .iter()
+                    .any(|n| n.id == **id && n.is_active() && (n.local || collect::fixed_command_refusal(n).is_none()) && stream.matches_destination(n))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         Self::stop_locked(&mut st, Some(&excluded), Stop::Excluded);
     }
 
