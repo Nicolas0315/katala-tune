@@ -262,7 +262,7 @@ pub(super) mod native {
         let command = HSTRING::from(command);
         let values = unsafe { CommandLineToArgvW(PCWSTR(command.as_ptr()), &mut count) };
         if values.is_null() {
-            return Err(api(windows::core::Error::from_win32()));
+            return Err(api(windows::core::Error::from_thread()));
         }
         let result = (|| {
             if !(1..=8).contains(&count) {
