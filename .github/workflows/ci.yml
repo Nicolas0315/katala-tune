@@ -44,7 +44,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: .\test\win-cpu-sampling-regression.ps1
-      - run: npm run version:check
+      - if: runner.os == 'Linux'
+        run: npm run version:check
       - run: npm run oss-check
 
   # Rust 側（crates/tune-core・crates/tune-cli・src-tauri）。test のジョブ名と必須チェックは変えない
@@ -105,7 +106,8 @@ jobs:
       - name: Tauri Linux compile with patched GLib
         if: runner.os == 'Linux'
         run: cargo check --locked -p katala-tune --all-targets
-      - run: cargo fmt --all --check
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: cargo test
         shell: bash

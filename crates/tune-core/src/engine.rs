@@ -730,6 +730,11 @@ impl Engine {
             if let Err(e) = actions::plan(node, action, Some(&fresh.protect)) {
                 return abort(e);
             }
+            if !node.local
+                && let Some(refusal) = collect::fixed_command_refusal(node)
+            {
+                return refused(format!("台帳の SSH シェルが cmd のため実行しない（reason={}）", refusal.token()));
+            }
             // 未完了の記録を先に書く。書けなければ実行しない
             let id = format!("{}-{}", now_ms(), rand36(5));
             let mut entry = json!({

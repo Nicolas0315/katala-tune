@@ -770,6 +770,9 @@ pub fn launch(node: &Node, o: &Opts) -> Result<Launch, String> {
             "if [ -x {NATIVE_REMOTE} ]; then exec {NATIVE_REMOTE} {}; else exec powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}; fi",
             native.join(" ")
         );
+        if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
+            return Err(format!("台帳の SSH シェルが cmd のため、ライブ表示を開始できません（reason={}）", refusal.token()));
+        }
         return Ok(Launch { program: "ssh".into(), args: live_ssh_args(node, &remote), stdin, keep_stdin: true, cleanup: None });
     }
     Err(format!("この OS（{}）はライブ表示に対応していない", node.os))
@@ -1208,11 +1211,25 @@ impl NodeLive {
 
 struct Stream {
     epoch: u64,
+    destination: (String, collect::RemoteShell, bool, String),
     owners: u8,
     last_hb: Instant,
     stop: watch::Sender<Option<Stop>>,
     task: Option<JoinHandle<()>>,
     stopping: bool,
+}
+
+impl Stream {
+    fn matches_destination(&self, node: &Node) -> bool {
+        let (alias, shell, local, os) = &self.destination;
+        alias == &node.alias && *shell == collect::remote_shell(node) && *local == node.local && os == &node.os
+    }
+
+    fn request_stop(&mut self, why: Stop) {
+        self.owners = 0;
+        self.stopping = true;
+        let _ = self.stop.send(Some(why));
+    }
 }
 
 #[derive(Default)]
@@ -1309,6 +1326,17 @@ impl Live {
                 refused.push(json!({ "id": n.id, "reason": "excluded", "detail": detail }));
                 continue;
             }
+            if let Some(s) = st.streams.get_mut(&n.id).filter(|s| !s.stopping && !s.matches_destination(n)) {
+                s.request_stop(Stop::Excluded);
+                active -= 1;
+            }
+            if !n.local
+                && let Some(refusal) = collect::fixed_command_refusal(n)
+            {
+                let detail = format!("台帳の SSH シェルが cmd のため、ライブ表示を開始できません（reason={}）", refusal.token());
+                refused.push(json!({ "id": n.id, "reason": "unsupported", "detail": detail }));
+                continue;
+            }
             if st.closed {
                 refused.push(json!({ "id": n.id, "reason": Stop::AppExit.code(), "detail": Stop::AppExit.detail(&self.opts) }));
                 continue;
@@ -1329,7 +1357,8 @@ impl Live {
             let epoch = st.epoch;
             let (tx, rx) = watch::channel(None);
             let task = tokio::spawn(run_stream(self.clone(), n.clone(), epoch, rx));
-            st.streams.insert(n.id.clone(), Stream { epoch, owners, last_hb: now, stop: tx, task: Some(task), stopping: false });
+            let destination = (n.alias.clone(), collect::remote_shell(n), n.local, n.os.clone());
+            st.streams.insert(n.id.clone(), Stream { epoch, destination, owners, last_hb: now, stop: tx, task: Some(task), stopping: false });
             let nl = self.node(&mut st, &n.id);
             nl.set(Phase::Connecting, None, None, 0);
             nl.me_prev = None;
@@ -1400,9 +1429,7 @@ impl Live {
             if s.stopping || ids.is_some_and(|ids| !ids.contains(id)) {
                 continue;
             }
-            s.owners = 0;
-            s.stopping = true;
-            let _ = s.stop.send(Some(why.clone()));
+            s.request_stop(why.clone());
             stopped.push(id.clone());
         }
         stopped.sort();
@@ -1416,10 +1443,19 @@ impl Live {
         v
     }
 
-    /// 最新の全件台帳から外れた既存ストリームも止める（常時監視・画面の合図で再確認）
+    /// 最新の全件台帳で収集対象外になった既存ストリームを止める（常時監視・画面の合図で再確認）
     pub fn retain_active(&self, nodes: &[Node]) {
         let mut st = self.lock();
-        let excluded: Vec<String> = st.streams.keys().filter(|id| !nodes.iter().any(|n| n.id == **id && n.is_active())).cloned().collect();
+        let excluded: Vec<String> = st
+            .streams
+            .iter()
+            .filter(|(id, stream)| {
+                !nodes
+                    .iter()
+                    .any(|n| n.id == **id && n.is_active() && (n.local || collect::fixed_command_refusal(n).is_none()) && stream.matches_destination(n))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         Self::stop_locked(&mut st, Some(&excluded), Stop::Excluded);
     }
 
@@ -2442,6 +2478,165 @@ mod tests {
     fn state(l: &Live, id: &str) -> (String, String) {
         let s = l.status();
         (s[id]["state"].as_str().unwrap_or("").into(), s[id]["reason"].as_str().unwrap_or("").into())
+    }
+
+    #[derive(Default)]
+    struct InMemoryRoute(AtomicUsize);
+
+    impl Route for InMemoryRoute {
+        fn open(&self, _: &Node, _: &Opts) -> Result<Source, String> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let (lines, received) = mpsc::channel(2);
+            lines.try_send(r#"{"type":"hello"}"#.into()).unwrap();
+            lines.try_send(r#"{"type":"s","seq":1}"#.into()).unwrap();
+            let (stop, stopped) = oneshot::channel();
+            let (done, ended) = oneshot::channel();
+            tokio::spawn(async move {
+                let _ = stopped.await;
+                drop(lines);
+                let _ = done.send(Ended::default());
+            });
+            Ok(Source::new(received, stop, ended))
+        }
+    }
+
+    #[tokio::test]
+    async fn cmd_shell_live_admission_refuses_without_consuming_a_slot() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), Opts { max_streams: 1, ..quick() }, Box::new(|_| {}));
+        let mut cmd = node("fixture", "windows");
+        cmd.raw["ssh_shell"] = json!("cmd");
+        let result = live.start(&[cmd], &[]);
+        tokio::task::yield_now().await;
+        let active = live.active();
+        let opened = route.0.load(Ordering::SeqCst);
+        let bash = live.start(&[node("other", "windows")], &[]);
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(result["started"], json!([]));
+        assert!(active.is_empty());
+        assert_eq!(result["refused"][0]["id"], "fixture");
+        assert_eq!(result["refused"][0]["reason"], "unsupported");
+        assert!(result["refused"][0]["detail"].as_str().unwrap().contains("reason=cmd-non-neutral-command"));
+        assert_eq!(bash["started"], json!(["other"]));
+        assert_eq!(opened, 0);
+    }
+
+    #[tokio::test]
+    async fn cmd_shell_live_retention_stops_the_existing_bash_stream() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let mut target = node("fixture", "windows");
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["fixture"]));
+        until("initial sample", || !live.samples("fixture").is_empty()).await;
+        target.raw["ssh_shell"] = json!("cmd");
+        live.retain_active(&[target]);
+        let active = live.active();
+        live.shutdown(Duration::from_secs(1)).await;
+        assert!(active.is_empty(), "stale stream is still active: {active:?}");
+        assert_eq!(state(&live, "fixture"), ("stopped".into(), "excluded".into()));
+        assert_eq!(route.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn live_renewal_replaces_the_stream_when_its_alias_changes() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), Opts { max_streams: 1, ..quick() }, Box::new(|_| {}));
+        let mut target = node("a", "windows");
+        target.alias = "old".into();
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        until("old route open", || route.0.load(Ordering::SeqCst) == 1).await;
+        assert_eq!(live.active(), ["a"]);
+        let old_stop = live.lock().streams["a"].stop.subscribe();
+
+        target.alias = "new".into();
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        assert!(matches!(*old_stop.borrow(), Some(Stop::Excluded)));
+        until("replacement route open", || route.0.load(Ordering::SeqCst) == 2).await;
+        // The replacement must be retained against the new alias recorded at admission.
+        live.retain_active(&[target]);
+        assert_eq!(live.active(), ["a"]);
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(route.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn live_renewal_stops_the_old_stream_before_refusing_cmd() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let mut target = node("a", "windows");
+        target.alias = "old".into();
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        until("old route open", || route.0.load(Ordering::SeqCst) == 1).await;
+
+        target.raw["ssh_shell"] = json!("cmd");
+        let result = live.start(&[target], &[]);
+        assert_eq!(result["started"], json!([]));
+        assert_eq!(result["refused"][0]["reason"], "unsupported");
+        assert!(live.active().is_empty());
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(state(&live, "a"), ("stopped".into(), "excluded".into()));
+        assert_eq!(route.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn live_retention_stops_the_stream_when_its_alias_changes() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let mut target = node("a", "windows");
+        target.alias = "old".into();
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        until("old route open", || route.0.load(Ordering::SeqCst) == 1).await;
+
+        target.alias = "new".into();
+        live.retain_active(&[target]);
+        assert!(live.active().is_empty());
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(state(&live, "a"), ("stopped".into(), "excluded".into()));
+        assert_eq!(route.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn live_retention_stops_streams_when_only_os_or_local_changes() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let target = |id, os, local_hostname| {
+            Node::from_value(&json!({ "id": id, "alias": id, "os": os, "ssh_shell": "bash", "local_hostname": local_hostname }), "this-host")
+        };
+        let initial = [target("os-change", "windows", "other-host"), target("local-change", "windows", "other-host")];
+        assert_eq!(live.start(&initial, &[])["started"], json!(["os-change", "local-change"]));
+        until("both old routes open", || route.0.load(Ordering::SeqCst) == 2).await;
+
+        let updated = [target("os-change", "macos", "other-host"), target("local-change", "windows", "this-host")];
+        live.retain_active(&updated);
+        let active = live.active();
+        live.shutdown(Duration::from_secs(1)).await;
+        assert!(active.is_empty(), "stale streams are still active: {active:?}");
+        for id in ["os-change", "local-change"] {
+            assert_eq!(state(&live, id), ("stopped".into(), "excluded".into()));
+        }
+        assert_eq!(route.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn live_renewal_keeps_the_stream_when_its_destination_is_unchanged() {
+        let route = Arc::new(InMemoryRoute::default());
+        let live = Live::new(route.clone(), quick(), Box::new(|_| {}));
+        let mut target = node("a", "windows");
+        target.alias = "old".into();
+        target.raw["ssh_shell"] = json!("bash");
+        assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["a"]));
+        until("initial route open", || route.0.load(Ordering::SeqCst) == 1).await;
+
+        let result = live.start(&[target], &[]);
+        assert_eq!(result["running"], json!(["a"]));
+        assert_eq!(result["started"], json!([]));
+        assert_eq!(live.active(), ["a"]);
+        live.shutdown(Duration::from_secs(1)).await;
+        assert_eq!(route.0.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
