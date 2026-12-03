@@ -76,6 +76,10 @@ async fn inspect(node: Node) -> Value {
         } else {
             "if [ -x \"$HOME/.katala-tune/bin/tune.exe\" ]; then exec \"$HOME/.katala-tune/bin/tune.exe\" version --json; else exec tune.exe version --json; fi"
         };
+        if let Some(refusal) = collect::remote_command_refusal(&node, remote) {
+            let error = format!("台帳の SSH シェルが cmd のため、CLI の版を取得できません（reason={}）", refusal.token());
+            return json!({"node_id":node.id,"ok":false,"refused":true,"error":error,"expected_version":expected});
+        }
         let mut args = collect::node_ssh_args(&node, remote);
         args.splice(
             0..0,
