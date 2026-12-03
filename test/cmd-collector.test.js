@@ -21,7 +21,7 @@ const spawn = test.mock.method(require('node:child_process'), 'spawn', () => {
   });
   return child;
 });
-const { probeAll } = require('../lib/collect');
+const { probeAll, probeExchange, probeNode } = require('../lib/collect');
 const { loadConfig } = require('../lib/nodes');
 const { inventoryNode } = require('../lib/inventory');
 const { auditNode } = require('../lib/hygiene');
@@ -42,6 +42,21 @@ test('remote Windows cmd declaration blocks snapshot collection before SSH is st
   assert.equal(result.ok, false);
   assert.match(result.error, refusal);
   assert.equal(result.data, undefined);
+  const exchange = await probeExchange(cmd, helper.tune_sha256, false, false, false);
+  assert.match(exchange.err, refusal);
+  assert.equal(spawn.mock.callCount(), 0);
+});
+
+test('probe reports cmd refusal before helper validation and after ledger exclusion', async () => {
+  spawn.mock.resetCalls();
+  const noHelper = { ...cmd, action_helper: undefined };
+  const retired = await probeNode({ ...noHelper, status: 'retired' });
+  assert.equal(retired.skipped, true);
+  assert.equal(retired.reason, 'excluded');
+  const result = await probeNode(noHelper);
+  assert.equal(spawn.mock.callCount(), 0);
+  assert.equal(result.ok, false);
+  assert.match(result.error, refusal);
 });
 
 test('selected alias inherits cmd from the full ledger even when OS and alias casing differ', async () => {
