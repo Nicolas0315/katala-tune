@@ -53,11 +53,11 @@ VM ノードは既存の機体（SSH で入れる macOS / Windows）と前提が
 
 ```json
 {"state": "value", "value": 123}
-{"state": "unknown", "reason": "cgroup の制限値はコンテナ内から読めない"}
+{"state": "unknown", "reason": "unavailable_in_container"}
 ```
 
 - 取得できない項目を **0 や正常値に丸めない**。画面・集計側も、未取得を値として扱わないこと。
-- 理由は観測側が具体的に書く（権限なし／2 点計測が必要／記録が無い、等）。「未観測」と「観測したが読めなかった」は理由で区別する。
+- `reason` には `UnknownReason` で定義されたコードだけを指定する。たとえば、コンテナ内から cgroup の制限値を読めない場合は `unavailable_in_container`、2 点計測が必要な場合は `needs_two_samples` を使う。未観測と読み取り失敗は `not_observed` と `read_failed` で区別する。
 
 ### 可視値と割当値の分離
 

@@ -469,14 +469,23 @@ impl CpuTimes {
         self.idle.checked_add(self.iowait)
     }
 
-    /// 前回との差分から使用率（%）。時計が進んでいない・巻き戻った場合は None
+    /// 前回との差分から使用率（%）。差分がゼロ、カウンターが減少、または差分の合計が溢れた場合は None
     pub fn usage_percent_since(&self, prev: &CpuTimes) -> Option<f64> {
-        let total = self.total()?.checked_sub(prev.total()?)?;
+        let delta = CpuTimes {
+            user: self.user.checked_sub(prev.user)?,
+            nice: self.nice.checked_sub(prev.nice)?,
+            system: self.system.checked_sub(prev.system)?,
+            idle: self.idle.checked_sub(prev.idle)?,
+            iowait: self.iowait.checked_sub(prev.iowait)?,
+            irq: self.irq.checked_sub(prev.irq)?,
+            softirq: self.softirq.checked_sub(prev.softirq)?,
+            steal: self.steal.checked_sub(prev.steal)?,
+        };
+        let total = delta.total()?;
         if total == 0 {
             return None;
         }
-        let idle = self.idle_all()?.checked_sub(prev.idle_all()?)?;
-        let busy = total.checked_sub(idle)?;
+        let busy = total.checked_sub(delta.idle_all()?)?;
         Some(busy as f64 * 100.0 / total as f64)
     }
 }
@@ -547,9 +556,14 @@ pub fn oauth_expiry_field(expires_at_ms: Option<i64>) -> Field<i64> {
 /// 呼び出し側（fill_from_proc）が未取得として表す
 #[cfg(target_os = "linux")]
 pub fn read_proc_snapshot() -> ProcSnapshot {
-    let read = |p: &str| std::fs::read_to_string(p).ok();
+    read_proc_snapshot_from(std::path::Path::new("/proc"))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_proc_snapshot_from(proc_root: &std::path::Path) -> ProcSnapshot {
+    let read = |name: &str| std::fs::read_to_string(proc_root.join(name)).ok();
     let rss_sum_kb = (|| {
-        let statuses = std::fs::read_dir("/proc").ok()?.filter_map(|entry| {
+        let statuses = std::fs::read_dir(proc_root).ok()?.filter_map(|entry| {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => return Some(Err(error)),
@@ -557,15 +571,12 @@ pub fn read_proc_snapshot() -> ProcSnapshot {
             if !entry.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
                 return None;
             }
-            // 読み取りの間にプロセスが終わった場合だけ飛ばす
-            match std::fs::read_to_string(entry.path().join("status")) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                status => Some(status),
-            }
+            // 列挙後にプロセスが終了した場合も、合計は未取得とする。
+            Some(std::fs::read_to_string(entry.path().join("status")))
         });
         sum_process_rss(statuses)
     })();
-    ProcSnapshot { meminfo: read("/proc/meminfo"), loadavg: read("/proc/loadavg"), stat: read("/proc/stat"), rss_sum_kb }
+    ProcSnapshot { meminfo: read("meminfo"), loadavg: read("loadavg"), stat: read("stat"), rss_sum_kb }
 }
 
 #[cfg(test)]
@@ -707,11 +718,20 @@ mod tests {
     }
 
     #[test]
+    fn cpu_usage_is_unknown_when_a_counter_decreases() {
+        let previous = CpuTimes { user: 100, idle: 100, ..CpuTimes::default() };
+        let current = CpuTimes { system: 200, idle: 150, ..CpuTimes::default() };
+        assert_eq!(current.usage_percent_since(&previous), None);
+    }
+
+    #[test]
     fn cpu_usage_is_unknown_when_tick_sums_overflow() {
-        let current = CpuTimes { user: u64::MAX, system: 1, ..CpuTimes::default() };
-        let previous = CpuTimes { idle: u64::MAX, iowait: 1, ..CpuTimes::default() };
-        assert_eq!(current.usage_percent_since(&CpuTimes::default()), None);
-        assert_eq!(CpuTimes::default().usage_percent_since(&previous), None);
+        let busy_overflow = CpuTimes { user: u64::MAX, system: 2, ..CpuTimes::default() };
+        let idle_overflow = CpuTimes { idle: u64::MAX, iowait: 2, ..CpuTimes::default() };
+        assert_eq!(busy_overflow.total(), None);
+        assert_eq!(idle_overflow.idle_all(), None);
+        assert_eq!(busy_overflow.usage_percent_since(&CpuTimes::default()), None);
+        assert_eq!(idle_overflow.usage_percent_since(&CpuTimes::default()), None);
     }
 
     #[test]
@@ -751,6 +771,25 @@ mod tests {
         assert_eq!(sum_process_rss([Ok("VmRSS: 0 kB".into())]), Some(0));
         assert_eq!(sum_process_rss([Ok("VmRSS: 2 kB".into()), Err(Error::from(ErrorKind::NotFound))]), None);
         assert_eq!(sum_process_rss([Ok("VmRSS: 2 kB".into()), Err(Error::from(ErrorKind::PermissionDenied))]), None);
+    }
+
+    #[test]
+    fn proc_snapshot_reports_unknown_rss_if_an_enumerated_pid_has_no_status() {
+        use std::fs;
+
+        let proc_root = std::env::temp_dir().join(format!("kt-vm-proc-{}-{}", std::process::id(), crate::db::now_ms()));
+        fs::create_dir(&proc_root).unwrap();
+        fs::create_dir(proc_root.join("101")).unwrap();
+        fs::write(proc_root.join("101/status"), "VmRSS: 2 kB\n").unwrap();
+        let complete = read_proc_snapshot_from(&proc_root);
+        fs::create_dir(proc_root.join("102")).unwrap();
+        let incomplete = read_proc_snapshot_from(&proc_root);
+        fs::remove_dir_all(&proc_root).unwrap();
+
+        assert_eq!(complete.rss_sum_kb, Some(2));
+        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
+        obs.fill_from_proc(&incomplete);
+        assert_eq!(obs.fields().memory.process_rss_sum_kb, Field::unknown(UnknownReason::MissingOrInvalid));
     }
 
     #[test]
