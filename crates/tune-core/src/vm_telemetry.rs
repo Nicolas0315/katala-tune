@@ -14,13 +14,27 @@
 //!
 //! ここは読み取り専用（probe と同じ）。プロセス・設定・ファイルを変更する処理は入れない。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// 観測 JSON のスキーマ名。形を変えたら版を上げる
 pub const SCHEMA: &str = "katala_tune.vm_observation.v1";
+
+/// 未取得の理由。コマンド出力などの自由文は格納しない。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnknownReason {
+    NotObserved,
+    ReadFailed,
+    MissingOrInvalid,
+    NeedsTwoSamples,
+    UnavailableInContainer,
+    CommandUnavailable,
+    MissingExpiry,
+    InvalidCapacity,
+}
 
 /// 1 項目の観測結果。値が取れたか、取れなかった（理由つき）か。
 /// 未取得を値 0 で代用しないことが、この型の存在理由。
@@ -30,14 +44,14 @@ pub enum Field<T> {
     /// 取得できた値
     #[serde(rename = "value")]
     Value { value: T },
-    /// 取得できなかった。理由は観測側が具体的に書く（例: 権限なし、2 点計測が必要）
+    /// 取得できなかった。理由は定義済みのコードで表す
     #[serde(rename = "unknown")]
-    Unknown { reason: String },
+    Unknown { reason: UnknownReason },
 }
 
 impl<T> Field<T> {
-    pub fn unknown(reason: impl Into<String>) -> Self {
-        Field::Unknown { reason: reason.into() }
+    pub fn unknown(reason: UnknownReason) -> Self {
+        Field::Unknown { reason }
     }
 
     pub fn is_unknown(&self) -> bool {
@@ -53,11 +67,8 @@ impl<T> Field<T> {
     }
 }
 
-/// まだ観測していない項目の既定の理由
-const NOT_OBSERVED: &str = "未観測";
-
 fn unobserved<T>() -> Field<T> {
-    Field::unknown(NOT_OBSERVED)
+    Field::unknown(UnknownReason::NotObserved)
 }
 
 /// 機体の素性。台帳（nodes.json）側の宣言と対応する
@@ -110,7 +121,7 @@ pub struct MountObservation {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StorageGroup {
-    pub mounts: Vec<MountObservation>,
+    pub mounts: Field<Vec<MountObservation>>,
 }
 
 /// 認証の状態。終了コードと失効時刻だけを持ち、秘密の値は型に含めない
@@ -143,22 +154,39 @@ pub struct AgentGroup {
     pub cron_last_runs: Field<Vec<CronRunState>>,
 }
 
+/// タスク集計に使う状態ラベル。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Waiting,
+}
+
 /// タスクは状態別の件数だけ（中身は含めない）
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TasksGroup {
-    pub counts_by_state: Field<BTreeMap<String, u64>>,
+    pub counts_by_state: Field<BTreeMap<TaskState, u64>>,
 }
 
-/// VM ノード 1 回分の観測
+/// VM ノード 1 回分の観測。構築・デシリアライズ時に検証されたデータを保持する。
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "ObservationData")]
+pub struct VmObservation(ObservationData);
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct VmObservation {
-    pub schema: String,
-    pub node_id: String,
-    /// 観測時刻（epoch ms）
-    pub observed_at_ms: i64,
-    /// 観測元（収集した実装・経路の識別子。例: "vm-telemetry/local-proc"）
-    pub source: String,
-    pub identity: Identity,
+struct ObservationData {
+    schema: String,
+    node_id: String,
+    observed_at_ms: i64,
+    source: String,
+    identity: Identity,
+    #[serde(flatten)]
+    fields: ObservationFields,
+}
+
+/// 観測項目。まとめて供給する場合は `VmObservation::set_fields` で検証して反映する。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ObservationFields {
     pub cpu: CpuGroup,
     pub memory: MemoryGroup,
     pub storage: StorageGroup,
@@ -168,131 +196,175 @@ pub struct VmObservation {
     pub tasks: TasksGroup,
 }
 
+impl TryFrom<ObservationData> for VmObservation {
+    type Error = String;
+
+    fn try_from(data: ObservationData) -> Result<Self, Self::Error> {
+        let observation = Self(data);
+        observation.validate()?;
+        Ok(observation)
+    }
+}
+
+impl Serialize for VmObservation {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.validate().map_err(serde::ser::Error::custom)?;
+        self.0.serialize(serializer)
+    }
+}
+
+impl ObservationFields {
+    fn validate(&self) -> Result<(), String> {
+        let cpu = &self.cpu;
+        for field in [&cpu.usage_percent, &cpu.load1, &cpu.load5, &cpu.load15, &cpu.allocated_cpus] {
+            if field.as_option().is_some_and(|&value| !nonnegative_finite(value)) {
+                return Err("CPU の観測値は有限の非負値が必要".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 impl VmObservation {
     /// 全項目が未取得の観測を作る。ここから観測できた分だけ埋める（埋まらなかった分は
     /// 未取得のまま残り、0 にはならない）
-    pub fn new(node_id: &str, environment: &str, source: &str, observed_at_ms: i64) -> VmObservation {
-        VmObservation {
+    pub fn new(node_id: &str, environment: &str, source: &str, observed_at_ms: i64) -> Result<Self, String> {
+        Self::try_from(ObservationData {
             schema: SCHEMA.into(),
             node_id: node_id.into(),
             observed_at_ms,
             source: source.into(),
             identity: Identity { node_id: node_id.into(), environment: environment.into(), os: "linux".into() },
-            cpu: CpuGroup {
-                usage_percent: unobserved(),
-                load1: unobserved(),
-                load5: unobserved(),
-                load15: unobserved(),
-                visible_cpus: unobserved(),
-                allocated_cpus: unobserved(),
+            fields: ObservationFields {
+                cpu: CpuGroup {
+                    usage_percent: unobserved(),
+                    load1: unobserved(),
+                    load5: unobserved(),
+                    load15: unobserved(),
+                    visible_cpus: unobserved(),
+                    allocated_cpus: unobserved(),
+                },
+                memory: MemoryGroup {
+                    guest_visible_total_kb: unobserved(),
+                    guest_available_kb: unobserved(),
+                    allocated_kb: unobserved(),
+                    process_rss_sum_kb: unobserved(),
+                    swap_total_kb: unobserved(),
+                    swap_used_kb: unobserved(),
+                    cgroup_limit_kb: unobserved(),
+                },
+                storage: StorageGroup { mounts: unobserved() },
+                auth: AuthGroup { gh_auth_ok: unobserved(), oauth_expires_at_ms: unobserved() },
+                connectivity: ConnectivityGroup { tailscale_reachable: unobserved(), github_reachable: unobserved() },
+                agent: AgentGroup { runtime_alive: unobserved(), active_subagents: unobserved(), cron_last_runs: unobserved() },
+                tasks: TasksGroup { counts_by_state: unobserved() },
             },
-            memory: MemoryGroup {
-                guest_visible_total_kb: unobserved(),
-                guest_available_kb: unobserved(),
-                allocated_kb: unobserved(),
-                process_rss_sum_kb: unobserved(),
-                swap_total_kb: unobserved(),
-                swap_used_kb: unobserved(),
-                cgroup_limit_kb: unobserved(),
-            },
-            storage: StorageGroup { mounts: Vec::new() },
-            auth: AuthGroup { gh_auth_ok: unobserved(), oauth_expires_at_ms: unobserved() },
-            connectivity: ConnectivityGroup { tailscale_reachable: unobserved(), github_reachable: unobserved() },
-            agent: AgentGroup { runtime_alive: unobserved(), active_subagents: unobserved(), cron_last_runs: unobserved() },
-            tasks: TasksGroup { counts_by_state: unobserved() },
-        }
+        })
     }
 
-    /// 観測としての最低条件。時刻が無い・対象が一致しない観測は保存側で弾くための検証
-    pub fn validate(&self) -> Result<(), String> {
-        if self.schema != SCHEMA {
-            return Err(format!("schema が違う（{}）", self.schema));
-        }
-        if self.node_id.is_empty() || self.identity.node_id != self.node_id {
-            return Err("node_id が空、または identity と一致しない".into());
-        }
-        if self.observed_at_ms <= 0 {
-            return Err("observed_at_ms が無い".into());
-        }
-        if self.source.is_empty() {
-            return Err("source が無い".into());
-        }
+    /// 台帳の node_id は identity から参照できる。
+    pub fn identity(&self) -> &Identity {
+        &self.0.identity
+    }
+
+    pub fn source(&self) -> &str {
+        &self.0.source
+    }
+
+    pub fn observed_at_ms(&self) -> i64 {
+        self.0.observed_at_ms
+    }
+
+    pub fn fields(&self) -> &ObservationFields {
+        &self.0.fields
+    }
+
+    pub fn set_fields(&mut self, fields: ObservationFields) -> Result<(), String> {
+        fields.validate()?;
+        self.0.fields = fields;
         Ok(())
     }
 
-    pub fn to_json(&self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Null)
+    pub fn validate(&self) -> Result<(), String> {
+        let data = &self.0;
+        if data.schema != SCHEMA {
+            return Err("schema が違う".into());
+        }
+        if data.node_id.trim().is_empty() || data.identity.node_id != data.node_id {
+            return Err("node_id が空、または identity と一致しない".into());
+        }
+        if data.observed_at_ms <= 0 {
+            return Err("observed_at_ms が無い".into());
+        }
+        if data.source.trim().is_empty() {
+            return Err("source が無い".into());
+        }
+        data.fields.validate()
+    }
+
+    pub fn to_json(&self) -> serde_json::Result<Value> {
+        serde_json::to_value(self)
     }
 
     /// /proc の読み取り結果（文字列）から CPU・メモリを埋める。読めなかった入力は
     /// 対応する項目を未取得（理由つき）にする。cgroup の制限値はここでは埋めない
     /// （コンテナ内から読めない前提で、読めた環境だけが呼び出し側で別途設定する）
     pub fn fill_from_proc(&mut self, snap: &ProcSnapshot) {
-        match &snap.meminfo {
-            Some(text) => {
-                let m = parse_meminfo(text);
-                self.memory.guest_visible_total_kb = field_from(m.total_kb, "MemTotal が無い");
-                self.memory.guest_available_kb = field_from(m.available_kb, "MemAvailable が無い");
-                self.memory.swap_total_kb = field_from(m.swap_total_kb, "SwapTotal が無い");
-                self.memory.swap_used_kb = field_from(m.swap_used_kb(), "SwapTotal/SwapFree が無い");
+        let fields = &mut self.0.fields;
+        let (meminfo, reason) = match &snap.meminfo {
+            Some(text) => (parse_meminfo(text), UnknownReason::MissingOrInvalid),
+            None => (MemInfo::default(), UnknownReason::ReadFailed),
+        };
+        fields.memory.guest_visible_total_kb = field_from(meminfo.total_kb, reason);
+        fields.memory.guest_available_kb = field_from(meminfo.available_kb, reason);
+        fields.memory.swap_total_kb = field_from(meminfo.swap_total_kb, reason);
+        fields.memory.swap_used_kb = field_from(meminfo.swap_used_kb(), reason);
+
+        match snap.loadavg.as_deref().and_then(parse_loadavg) {
+            Some((l1, l5, l15)) => {
+                fields.cpu.load1 = Field::Value { value: l1 };
+                fields.cpu.load5 = Field::Value { value: l5 };
+                fields.cpu.load15 = Field::Value { value: l15 };
             }
             None => {
-                let r = "/proc/meminfo を読めなかった";
-                self.memory.guest_visible_total_kb = Field::unknown(r);
-                self.memory.guest_available_kb = Field::unknown(r);
-                self.memory.swap_total_kb = Field::unknown(r);
-                self.memory.swap_used_kb = Field::unknown(r);
+                let reason = proc_failure_reason(&snap.loadavg);
+                fields.cpu.load1 = Field::unknown(reason);
+                fields.cpu.load5 = Field::unknown(reason);
+                fields.cpu.load15 = Field::unknown(reason);
             }
         }
-        match &snap.loadavg {
-            Some(text) => match parse_loadavg(text) {
-                Some((l1, l5, l15)) => {
-                    self.cpu.load1 = Field::Value { value: l1 };
-                    self.cpu.load5 = Field::Value { value: l5 };
-                    self.cpu.load15 = Field::Value { value: l15 };
-                }
-                None => {
-                    let r = "/proc/loadavg の形が違う";
-                    self.cpu.load1 = Field::unknown(r);
-                    self.cpu.load5 = Field::unknown(r);
-                    self.cpu.load15 = Field::unknown(r);
-                }
-            },
-            None => {
-                let r = "/proc/loadavg を読めなかった";
-                self.cpu.load1 = Field::unknown(r);
-                self.cpu.load5 = Field::unknown(r);
-                self.cpu.load15 = Field::unknown(r);
-            }
-        }
-        match &snap.stat {
-            Some(text) => {
-                let n = count_visible_cpus(text);
-                self.cpu.visible_cpus = if n > 0 { Field::Value { value: n } } else { Field::unknown("/proc/stat に cpu 行が無い") };
-            }
-            None => {
-                self.cpu.visible_cpus = Field::unknown("/proc/stat を読めなかった");
-            }
-        }
-        self.cpu.usage_percent = Field::unknown("使用率は /proc/stat の 2 点差分が必要（単発の観測では出さない）");
-        self.memory.process_rss_sum_kb = field_from(snap.rss_sum_kb, "/proc のプロセス一覧を読めなかった");
-        if self.memory.cgroup_limit_kb.is_unknown() {
-            self.memory.cgroup_limit_kb = Field::unknown("cgroup の制限値はコンテナ内から読めない");
+        fields.cpu.visible_cpus = field_from(snap.stat.as_deref().and_then(count_visible_cpus), proc_failure_reason(&snap.stat));
+        fields.cpu.usage_percent = Field::unknown(UnknownReason::NeedsTwoSamples);
+        fields.memory.process_rss_sum_kb = field_from(snap.rss_sum_kb, UnknownReason::MissingOrInvalid);
+        if fields.memory.cgroup_limit_kb.is_unknown() {
+            fields.memory.cgroup_limit_kb = Field::unknown(UnknownReason::UnavailableInContainer);
         }
     }
 
     /// 容量の読み取り結果（statvfs の生値）から 1 マウントを足す。呼び出し側
     /// （tune-cli の rustix 等）が読んだ値を渡す。読めなかったマウントは未取得で足す
     pub fn push_mount(&mut self, mount: &str, cap: Option<MountCapacity>, note: Option<String>) {
-        let (total, avail) = match cap.and_then(|c| c.bytes()) {
-            Some((t, a)) => (Field::Value { value: t }, Field::Value { value: a }),
-            None => (Field::unknown("容量を読めなかった"), Field::unknown("容量を読めなかった")),
+        let (total_bytes, available_bytes) = match cap.and_then(|c| c.bytes()) {
+            Some((total, available)) => (Field::Value { value: total }, Field::Value { value: available }),
+            None => {
+                let reason = if cap.is_some() { UnknownReason::InvalidCapacity } else { UnknownReason::ReadFailed };
+                (Field::unknown(reason), Field::unknown(reason))
+            }
         };
-        self.storage.mounts.push(MountObservation { mount: mount.into(), total_bytes: total, available_bytes: avail, note });
+        let entry = MountObservation { mount: mount.into(), total_bytes, available_bytes, note };
+        let mounts = &mut self.0.fields.storage.mounts;
+        match mounts {
+            Field::Value { value } => value.push(entry),
+            Field::Unknown { .. } => *mounts = Field::Value { value: vec![entry] },
+        }
     }
 }
 
-fn field_from<T>(v: Option<T>, reason: &str) -> Field<T> {
+fn proc_failure_reason(input: &Option<String>) -> UnknownReason {
+    if input.is_some() { UnknownReason::MissingOrInvalid } else { UnknownReason::ReadFailed }
+}
+
+fn field_from<T>(v: Option<T>, reason: UnknownReason) -> Field<T> {
     match v {
         Some(value) => Field::Value { value },
         None => Field::unknown(reason),
@@ -308,8 +380,11 @@ pub struct MountCapacity {
 }
 
 impl MountCapacity {
-    /// (総量, 利用可能) のバイト数。換算が溢れる場合は None（0 にはしない）
+    /// (総量, 利用可能) のバイト数。フラグメントサイズが 0 または換算が溢れる場合は None
     pub fn bytes(&self) -> Option<(u64, u64)> {
+        if self.fragment_size == 0 {
+            return None;
+        }
         Some((self.blocks.checked_mul(self.fragment_size)?, self.blocks_available.checked_mul(self.fragment_size)?))
     }
 }
@@ -320,7 +395,7 @@ pub struct ProcSnapshot {
     pub meminfo: Option<String>,
     pub loadavg: Option<String>,
     pub stat: Option<String>,
-    /// /proc/*/status の VmRSS 合計（kB）。一覧を読めなかったら None
+    /// /proc/*/status の VmRSS 合計（kB）。完全な合計を得られなければ None
     pub rss_sum_kb: Option<u64>,
 }
 
@@ -340,25 +415,36 @@ impl MemInfo {
 }
 
 pub fn parse_meminfo(text: &str) -> MemInfo {
-    let mut m = MemInfo::default();
-    for line in text.lines() {
-        let Some((key, rest)) = line.split_once(':') else { continue };
-        let kb = rest.split_whitespace().next().and_then(|n| n.parse::<u64>().ok());
-        match key.trim() {
-            "MemTotal" => m.total_kb = kb,
-            "MemAvailable" => m.available_kb = kb,
-            "SwapTotal" => m.swap_total_kb = kb,
-            "SwapFree" => m.swap_free_kb = kb,
-            _ => {}
-        }
+    MemInfo {
+        total_kb: unique_kb(text, "MemTotal"),
+        available_kb: unique_kb(text, "MemAvailable"),
+        swap_total_kb: unique_kb(text, "SwapTotal"),
+        swap_free_kb: unique_kb(text, "SwapFree"),
     }
-    m
+}
+
+fn unique_kb(text: &str, key: &str) -> Option<u64> {
+    let mut records = text.lines().filter_map(|line| {
+        let rest = line.trim_start().strip_prefix(key)?;
+        (rest.is_empty() || rest.starts_with(|c: char| c == ':' || c.is_whitespace())).then_some(rest)
+    });
+    let mut value = records.next()?.trim_start().strip_prefix(':')?.split_whitespace();
+    let kb = value.next()?.parse().ok()?;
+    if value.next() != Some("kB") || value.next().is_some() || records.next().is_some() {
+        return None;
+    }
+    Some(kb)
+}
+
+fn nonnegative_finite(value: f64) -> bool {
+    value.is_finite() && value >= 0.0
 }
 
 /// /proc/loadavg の先頭 3 つ（1・5・15 分）
 pub fn parse_loadavg(text: &str) -> Option<(f64, f64, f64)> {
     let mut it = text.split_whitespace();
-    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+    let (one, five, fifteen) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+    [one, five, fifteen].into_iter().all(nonnegative_finite).then_some((one, five, fifteen))
 }
 
 /// /proc/stat の合計行（"cpu"）の時刻。単位はクロックティックで、差分だけに意味がある
@@ -375,21 +461,21 @@ pub struct CpuTimes {
 }
 
 impl CpuTimes {
-    pub fn total(&self) -> u64 {
-        self.user + self.nice + self.system + self.idle + self.iowait + self.irq + self.softirq + self.steal
+    pub fn total(&self) -> Option<u64> {
+        [self.user, self.nice, self.system, self.idle, self.iowait, self.irq, self.softirq, self.steal].into_iter().try_fold(0, u64::checked_add)
     }
 
-    pub fn idle_all(&self) -> u64 {
-        self.idle + self.iowait
+    pub fn idle_all(&self) -> Option<u64> {
+        self.idle.checked_add(self.iowait)
     }
 
     /// 前回との差分から使用率（%）。時計が進んでいない・巻き戻った場合は None
     pub fn usage_percent_since(&self, prev: &CpuTimes) -> Option<f64> {
-        let total = self.total().checked_sub(prev.total())?;
+        let total = self.total()?.checked_sub(prev.total()?)?;
         if total == 0 {
             return None;
         }
-        let idle = self.idle_all().checked_sub(prev.idle_all())?;
+        let idle = self.idle_all()?.checked_sub(prev.idle_all()?)?;
         let busy = total.checked_sub(idle)?;
         Some(busy as f64 * 100.0 / total as f64)
     }
@@ -412,24 +498,34 @@ pub fn parse_cpu_times(stat_text: &str) -> Option<CpuTimes> {
 }
 
 /// ゲストから見える CPU 数（/proc/stat の cpuN 行の数）
-pub fn count_visible_cpus(stat_text: &str) -> u64 {
-    stat_text
-        .lines()
-        .filter(|l| {
-            let name = l.split_whitespace().next().unwrap_or("");
-            name.len() > 3 && name.starts_with("cpu") && name[3..].chars().all(|c| c.is_ascii_digit())
-        })
-        .count() as u64
+pub fn count_visible_cpus(stat_text: &str) -> Option<u64> {
+    let mut labels = BTreeSet::new();
+    for label in stat_text.lines().filter_map(|line| line.split_whitespace().next()) {
+        let Some(index) = label.strip_prefix("cpu") else { continue };
+        if !index.is_empty() && (!index.bytes().all(|c| c.is_ascii_digit()) || (index.len() > 1 && index.starts_with('0')) || index.parse::<u64>().is_err()) {
+            return None;
+        }
+        if !labels.insert(index) {
+            return None;
+        }
+    }
+    labels.remove("");
+    (!labels.is_empty()).then_some(labels.len() as u64)
 }
 
 /// /proc/<pid>/status の VmRSS（kB）
 pub fn parse_vmrss_kb(status_text: &str) -> Option<u64> {
-    for line in status_text.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
-            return rest.split_whitespace().next().and_then(|n| n.parse::<u64>().ok());
-        }
+    unique_kb(status_text, "VmRSS")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn sum_process_rss(statuses: impl IntoIterator<Item = std::io::Result<String>>) -> Option<u64> {
+    let mut total = None;
+    for status in statuses {
+        let kb = parse_vmrss_kb(&status.ok()?)?;
+        total = Some(total.unwrap_or(0u64).checked_add(kb)?);
     }
-    None
+    total
 }
 
 /// `gh auth status` の終了コードから認証の有無を作る。実行自体ができなかった
@@ -438,13 +534,13 @@ pub fn gh_auth_field(exit_code: Option<i32>) -> Field<bool> {
     match exit_code {
         Some(0) => Field::Value { value: true },
         Some(_) => Field::Value { value: false },
-        None => Field::unknown("gh を実行できなかった"),
+        None => Field::unknown(UnknownReason::CommandUnavailable),
     }
 }
 
 /// OAuth の失効時刻。台帳等に無ければ未取得（推測で埋めない）
 pub fn oauth_expiry_field(expires_at_ms: Option<i64>) -> Field<i64> {
-    field_from(expires_at_ms, "失効時刻の記録が無い")
+    field_from(expires_at_ms, UnknownReason::MissingExpiry)
 }
 
 /// Linux の実読み取り（読み取り専用）。読めなかったファイルは None のまま残し、
@@ -453,29 +549,21 @@ pub fn oauth_expiry_field(expires_at_ms: Option<i64>) -> Field<i64> {
 pub fn read_proc_snapshot() -> ProcSnapshot {
     let read = |p: &str| std::fs::read_to_string(p).ok();
     let rss_sum_kb = (|| {
-        let mut total: u64 = 0;
-        let mut any = false;
-        for entry in std::fs::read_dir("/proc").ok()? {
-            let entry = entry.ok()?;
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
-                continue;
+        let statuses = std::fs::read_dir("/proc").ok()?.filter_map(|entry| {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => return Some(Err(error)),
+            };
+            if !entry.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit) {
+                return None;
             }
+            // 読み取りの間にプロセスが終わった場合だけ飛ばす
             match std::fs::read_to_string(entry.path().join("status")) {
-                Ok(status) => {
-                    if let Some(kb) = parse_vmrss_kb(&status) {
-                        total = total.saturating_add(kb);
-                        any = true;
-                    }
-                }
-                // 読み取りの間にプロセスが終わった場合だけ飛ばす
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                // 権限不足などで読めない PID があれば、小計は不完全なので未取得にする
-                Err(_) => return None,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                status => Some(status),
             }
-        }
-        any.then_some(total)
+        });
+        sum_process_rss(statuses)
     })();
     ProcSnapshot { meminfo: read("/proc/meminfo"), loadavg: read("/proc/loadavg"), stat: read("/proc/stat"), rss_sum_kb }
 }
@@ -504,7 +592,7 @@ mod tests {
     fn loadavg_and_cpu_parsing() {
         assert_eq!(parse_loadavg("0.50 0.30 0.10 1/234 5678"), Some((0.5, 0.3, 0.1)));
         assert_eq!(parse_loadavg("壊れた入力"), None);
-        assert_eq!(count_visible_cpus(STAT), 4);
+        assert_eq!(count_visible_cpus(STAT), Some(4));
         let t1 = parse_cpu_times(STAT).unwrap();
         let mut t2 = t1;
         t2.user += 100;
@@ -527,10 +615,10 @@ mod tests {
 
     #[test]
     fn unknown_serializes_as_unknown_never_zero() {
-        let f: Field<u64> = Field::unknown("読めなかった");
+        let f: Field<u64> = Field::unknown(UnknownReason::ReadFailed);
         let j = serde_json::to_value(&f).unwrap();
         assert_eq!(j["state"], "unknown");
-        assert_eq!(j["reason"], "読めなかった");
+        assert_eq!(j["reason"], "read_failed");
         assert!(j.get("value").is_none(), "未取得に値を持たせない");
         let back: Field<u64> = serde_json::from_value(j).unwrap();
         assert!(back.is_unknown());
@@ -539,45 +627,162 @@ mod tests {
 
     #[test]
     fn fill_from_proc_keeps_visible_and_unobtainable_separate() {
-        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1_700_000_000_000);
+        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1_700_000_000_000).unwrap();
         obs.fill_from_proc(&ProcSnapshot {
             meminfo: Some(MEMINFO.into()),
             loadavg: Some("0.50 0.30 0.10 1/234 5678".into()),
             stat: Some(STAT.into()),
             rss_sum_kb: Some(420_000),
         });
-        assert_eq!(obs.memory.guest_visible_total_kb.as_option(), Some(&8_000_000));
-        assert_eq!(obs.memory.process_rss_sum_kb.as_option(), Some(&420_000));
-        assert_eq!(obs.memory.swap_used_kb.as_option(), Some(&360_000));
-        assert_eq!(obs.cpu.visible_cpus.as_option(), Some(&4));
+        assert_eq!(obs.fields().memory.guest_visible_total_kb.as_option(), Some(&8_000_000));
+        assert_eq!(obs.fields().memory.process_rss_sum_kb.as_option(), Some(&420_000));
+        assert_eq!(obs.fields().memory.swap_used_kb.as_option(), Some(&360_000));
+        assert_eq!(obs.fields().cpu.visible_cpus.as_option(), Some(&4));
         // 割当と cgroup 制限値は /proc からは埋まらない（未取得のまま）
-        assert!(obs.memory.allocated_kb.is_unknown());
-        assert!(obs.memory.cgroup_limit_kb.is_unknown());
+        assert!(obs.fields().memory.allocated_kb.is_unknown());
+        assert!(obs.fields().memory.cgroup_limit_kb.is_unknown());
         // 使用率は 2 点差分が要るので単発では未取得
-        assert!(obs.cpu.usage_percent.is_unknown());
+        assert!(obs.fields().cpu.usage_percent.is_unknown());
         obs.validate().unwrap();
         // JSON を往復しても未取得は未取得のまま
-        let back: VmObservation = serde_json::from_value(obs.to_json()).unwrap();
+        let back: VmObservation = serde_json::from_value(obs.to_json().unwrap()).unwrap();
         assert_eq!(back, obs);
     }
 
     #[test]
     fn fill_from_proc_without_inputs_is_all_unknown() {
-        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1_700_000_000_000);
+        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1_700_000_000_000).unwrap();
         obs.fill_from_proc(&ProcSnapshot::default());
-        assert!(obs.memory.guest_visible_total_kb.is_unknown());
-        assert!(obs.cpu.load1.is_unknown());
-        assert!(obs.cpu.visible_cpus.is_unknown());
-        assert!(obs.memory.process_rss_sum_kb.is_unknown());
+        assert!(obs.fields().memory.guest_visible_total_kb.is_unknown());
+        assert!(obs.fields().cpu.load1.is_unknown());
+        assert!(obs.fields().cpu.visible_cpus.is_unknown());
+        assert!(obs.fields().memory.process_rss_sum_kb.is_unknown());
     }
 
     #[test]
-    fn validate_rejects_missing_time_and_mismatched_node() {
-        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 0);
-        assert!(obs.validate().is_err());
-        obs.observed_at_ms = 1;
-        obs.identity.node_id = "other".into();
-        assert!(obs.validate().is_err());
+    fn constructor_rejects_invalid_observation_metadata() {
+        assert!(VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 0).is_err());
+        assert!(VmObservation::new(" ", "vm-container", "vm-telemetry/test", 1).is_err());
+        assert!(VmObservation::new("vm-fixture", "vm-container", " \t", 1).is_err());
+    }
+
+    #[test]
+    fn invalid_cpu_values_cannot_replace_observed_fields() {
+        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
+        let mut fields = obs.fields().clone();
+        fields.cpu.load1 = Field::Value { value: f64::NAN };
+        assert!(obs.set_fields(fields).is_err());
+        assert!(obs.fields().cpu.load1.is_unknown());
+
+        let mut json = obs.to_json().unwrap();
+        json["cpu"]["load1"] = serde_json::json!({"state": "value", "value": -1.0});
+        assert!(serde_json::from_value::<VmObservation>(json).is_err());
+    }
+
+    #[test]
+    fn serde_rejects_invalid_observation_metadata() {
+        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
+        let valid = serde_json::to_value(&obs).unwrap();
+        for (key, invalid) in [
+            ("schema", serde_json::json!("other-schema")),
+            ("observed_at_ms", serde_json::json!(0)),
+            ("node_id", serde_json::json!("other")),
+            ("source", serde_json::json!(" \t")),
+        ] {
+            let mut json = valid.clone();
+            json[key] = invalid;
+            assert!(serde_json::from_value::<VmObservation>(json).is_err(), "{key}");
+        }
+        obs.0.source = " \t".into();
+        assert!(serde_json::to_value(&obs).is_err());
+        assert!(obs.to_json().is_err());
+    }
+
+    #[test]
+    fn loadavg_rejects_negative_and_nonfinite_values() {
+        assert_eq!(parse_loadavg("0 -1 0"), None);
+        assert_eq!(parse_loadavg("NaN 0 0"), None);
+        assert_eq!(parse_loadavg("0 0 inf"), None);
+        assert_eq!(parse_loadavg("0 0 0"), Some((0.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn cpu_usage_is_unknown_when_tick_sums_overflow() {
+        let current = CpuTimes { user: u64::MAX, system: 1, ..CpuTimes::default() };
+        let previous = CpuTimes { idle: u64::MAX, iowait: 1, ..CpuTimes::default() };
+        assert_eq!(current.usage_percent_since(&CpuTimes::default()), None);
+        assert_eq!(CpuTimes::default().usage_percent_since(&previous), None);
+    }
+
+    #[test]
+    fn meminfo_rejects_wrong_units_and_duplicate_fields() {
+        let m = parse_meminfo("MemTotal: 100 MB\nMemAvailable: 8 kB\nSwapTotal: 10 kB\nSwapFree: bad kB\nSwapFree: 3 kB\n");
+        assert_eq!(m.total_kb, None);
+        assert_eq!(m.available_kb, Some(8));
+        assert_eq!(m.swap_used_kb(), None);
+        assert_eq!(parse_meminfo("MemTotal: 4 kB\nMemTotal: 4 kB\n").total_kb, None);
+    }
+
+    #[test]
+    fn malformed_or_duplicate_cpu_labels_do_not_report_a_count() {
+        for line in ["cpu0 1 0 0 0 0 0 0 0", "cpuX 1 0 0 0 0 0 0 0", "cpu00 1 0 0 0 0 0 0 0"] {
+            let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
+            obs.fill_from_proc(&ProcSnapshot { stat: Some(format!("{STAT}{line}\n")), ..ProcSnapshot::default() });
+            assert!(obs.fields().cpu.visible_cpus.is_unknown(), "{line}");
+        }
+    }
+
+    #[test]
+    fn vmrss_rejects_wrong_units_and_duplicate_fields() {
+        assert_eq!(parse_vmrss_kb("VmRSS: 5 MB\n"), None);
+        assert_eq!(parse_vmrss_kb("VmRSS: 5 kB\nVmRSS: 5 kB\n"), None);
+    }
+
+    #[test]
+    fn process_rss_total_requires_all_entries_and_checked_addition() {
+        let sum = |first: &str, second: &str| sum_process_rss([Ok(first.into()), Ok(second.into())]);
+        assert_eq!(sum("VmRSS: 2 kB", "VmRSS: 3 kB"), Some(5));
+        assert_eq!(sum("VmRSS: 2 kB", "VmRSS: bad kB"), None);
+        assert_eq!(sum("VmRSS: 2 kB", "Name: fixture"), None);
+        assert_eq!(sum(&format!("VmRSS: {} kB", u64::MAX), "VmRSS: 1 kB"), None);
+        assert_eq!(sum_process_rss([]), None);
+
+        use std::io::{Error, ErrorKind};
+        assert_eq!(sum_process_rss([Ok("VmRSS: 0 kB".into())]), Some(0));
+        assert_eq!(sum_process_rss([Ok("VmRSS: 2 kB".into()), Err(Error::from(ErrorKind::NotFound))]), None);
+        assert_eq!(sum_process_rss([Ok("VmRSS: 2 kB".into()), Err(Error::from(ErrorKind::PermissionDenied))]), None);
+    }
+
+    #[test]
+    fn json_rejects_arbitrary_reasons_and_task_labels() {
+        let obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
+        let mut auth = obs.to_json().unwrap();
+        auth["auth"]["gh_auth_ok"]["reason"] = serde_json::json!("fixture-private-text");
+        assert!(serde_json::from_value::<VmObservation>(auth).is_err());
+        let mut tasks = obs.to_json().unwrap();
+        tasks["tasks"]["counts_by_state"] = serde_json::json!({
+            "state": "value", "value": {"running": 1, "fixture-private-text": 2}
+        });
+        assert!(serde_json::from_value::<VmObservation>(tasks).is_err());
+    }
+
+    #[test]
+    fn unobserved_mounts_serialize_with_a_reason() {
+        let obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
+        let json = obs.to_json().unwrap();
+        assert_eq!(json["storage"]["mounts"]["state"], "unknown");
+        assert!(json["storage"]["mounts"]["reason"].is_string());
+    }
+
+    #[test]
+    fn zero_fragment_size_makes_mount_capacity_unknown() {
+        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
+        let cap = MountCapacity { blocks: 1, blocks_available: 0, fragment_size: 0 };
+        obs.push_mount("/tmp", Some(cap), None);
+        assert_eq!(cap.bytes(), None);
+        let mounts = obs.fields().storage.mounts.as_option().unwrap();
+        assert_eq!(mounts[0].total_bytes, Field::unknown(UnknownReason::InvalidCapacity));
+        assert_eq!(mounts[0].available_bytes, Field::unknown(UnknownReason::InvalidCapacity));
     }
 
     #[test]
@@ -595,21 +800,23 @@ mod tests {
         assert_eq!(cap.bytes(), Some((4_096_000, 1_638_400)));
         let huge = MountCapacity { blocks: u64::MAX, blocks_available: 0, fragment_size: 4096 };
         assert_eq!(huge.bytes(), None);
-        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1);
+        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
         obs.push_mount("/home", Some(cap), Some("圧縮で du と df がずれる".into()));
         obs.push_mount("/tmp", None, None);
-        assert_eq!(obs.storage.mounts[0].total_bytes.as_option(), Some(&4_096_000));
-        assert!(obs.storage.mounts[1].total_bytes.is_unknown());
+        let mounts = obs.fields().storage.mounts.as_option().unwrap();
+        assert_eq!(mounts[0].total_bytes.as_option(), Some(&4_096_000));
+        assert_eq!(mounts[0].available_bytes.as_option(), Some(&1_638_400));
+        assert!(mounts[1].total_bytes.is_unknown());
     }
 
     #[test]
     fn tasks_counts_only() {
-        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1);
-        let mut counts = BTreeMap::new();
-        counts.insert("running".to_string(), 2u64);
-        counts.insert("waiting".to_string(), 1u64);
-        obs.tasks.counts_by_state = Field::Value { value: counts };
-        let j = obs.to_json();
-        assert_eq!(j["tasks"]["counts_by_state"]["value"]["running"], 2);
+        let mut obs = VmObservation::new("vm-fixture", "vm-container", "vm-telemetry/test", 1).unwrap();
+        let mut fields = obs.fields().clone();
+        fields.tasks.counts_by_state = Field::Value { value: BTreeMap::from([(TaskState::Running, 2), (TaskState::Waiting, 1)]) };
+        obs.set_fields(fields).unwrap();
+        let j = obs.to_json().unwrap();
+        assert_eq!(j["tasks"]["counts_by_state"]["value"], serde_json::json!({"running": 2, "waiting": 1}));
+        assert_eq!(serde_json::from_value::<VmObservation>(j).unwrap(), obs);
     }
 }

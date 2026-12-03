@@ -420,7 +420,7 @@ mod tests {
     fn linux_vm_node_predicates() {
         let c = parse_config(
             &json!({"nodes":[
-                {"id":"vm-fixture","alias":"vm-fixture","os":"linux","environment":"vm-container"},
+                {"id":"vm-fixture","alias":"vm-fixture","os":"linux","environment":"vm-container","status":"no-ssh"},
                 {"id":"mac-fixture","alias":"mac-fixture","os":"macos"}
             ]})
             .to_string(),
@@ -434,7 +434,10 @@ mod tests {
         assert!(!c.nodes[1].is_linux());
         assert_eq!(c.nodes[1].environment(), "");
         // environment を持たない既存の台帳でも online 判定は変わらない
-        assert!(c.nodes[0].is_active());
+        assert!(c.nodes[1].is_mac());
+        assert!(c.nodes[1].is_active());
+        assert_eq!(c.nodes[1].op_state().state, "online");
+        assert!(!c.nodes[0].is_active());
     }
 
     #[test]
