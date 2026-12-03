@@ -22,9 +22,11 @@ VM ノードは既存の機体（SSH で入れる macOS / Windows）と前提が
   "os": "linux",
   "environment": "vm-container",
   "role": "Muse VM（統合開発基盤）",
-  "status": "online"
+  "status": "no-ssh"
 }
 ```
+
+- `status` は `no-ssh` にする。`online` にするとログ取り込み（`logs::sync_all()`）の対象になり、SSH サーバーの無い VM へ Windows 向けの経路で接続しに行って失敗する。VM 側からの能動的な取り込みが実装されるまではこの値のままにする。
 
 - `Node::is_linux()` と `Node::environment()`（tune-core）がこの宣言を読む。`environment` が無い既存台帳の挙動は変わらない。
 

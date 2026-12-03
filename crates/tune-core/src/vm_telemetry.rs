@@ -401,9 +401,10 @@ pub fn parse_cpu_times(stat_text: &str) -> Option<CpuTimes> {
         if it.next() != Some("cpu") {
             continue;
         }
-        let v: Vec<u64> = it.filter_map(|n| n.parse::<u64>().ok()).collect();
-        if v.len() < 8 {
-            return None;
+        // 先頭 8 列は位置で読む。1 つでも欠けるか数値でなければ、列をずらして読まずに未取得にする
+        let mut v = [0u64; 8];
+        for slot in v.iter_mut() {
+            *slot = it.next()?.parse::<u64>().ok()?;
         }
         return Some(CpuTimes { user: v[0], nice: v[1], system: v[2], idle: v[3], iowait: v[4], irq: v[5], softirq: v[6], steal: v[7] });
     }
@@ -461,11 +462,17 @@ pub fn read_proc_snapshot() -> ProcSnapshot {
             if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
                 continue;
             }
-            if let Ok(status) = std::fs::read_to_string(entry.path().join("status"))
-                && let Some(kb) = parse_vmrss_kb(&status)
-            {
-                total = total.saturating_add(kb);
-                any = true;
+            match std::fs::read_to_string(entry.path().join("status")) {
+                Ok(status) => {
+                    if let Some(kb) = parse_vmrss_kb(&status) {
+                        total = total.saturating_add(kb);
+                        any = true;
+                    }
+                }
+                // 読み取りの間にプロセスが終わった場合だけ飛ばす
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                // 権限不足などで読めない PID があれば、小計は不完全なので未取得にする
+                Err(_) => return None,
             }
         }
         any.then_some(total)
@@ -506,6 +513,10 @@ mod tests {
         assert_eq!(t2.usage_percent_since(&t1), Some(50.0));
         // 進んでいない差分は None
         assert_eq!(t1.usage_percent_since(&t1), None);
+        // 途中に数値でない列があれば、列をずらして読まずに未取得にする
+        assert_eq!(parse_cpu_times("cpu 1000 0 invalid 8000 200 0 50 30 0 0\n"), None);
+        // 列が 8 に満たなくても未取得
+        assert_eq!(parse_cpu_times("cpu 1000 0 500 8000 200 0 50\n"), None);
     }
 
     #[test]
