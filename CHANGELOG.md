@@ -7,6 +7,7 @@
 - 全件台帳に WSL 欄: Windows の対象機体ごとに、最新の記録から WSL の観測状態（観測・一部・一覧取得失敗・WSL なし・未設定など）と件数を出す。画面の台帳と `tune ledger` の両方。保存済みの記録だけを読み、WSL を起動しない。
 - macOS のネイティブのサンプラー（`tune-agent sample`）: live_mac.py と同じ行・同じ値を sysctl・mach・libproc・IOKit で直接読む。Python 版と同時に動かして行の形と値を突き合わせる試験（`crates/tune-agent/tests/live_mac_parity.rs`）と、計算部分を Python の関数と同じ入力で比べる試験を追加。ライブ表示は `~/.katala-tune/bin/tune-agent` があれば先に使い、無い・動かないときは live_mac.py に戻る。
 - サンプラーの配置: Mac の .app に universal の `tune-agent` を同梱し、Mac のハブもほかの Mac の古いサンプラーを入れ替える。違う OS の機体へは新しい `tune agent-push <機体> [--file PATH]` で送る（SHA-256 確認・OS の実行形式の確認つき）。
+- 操作の効果判定の土台（#35 の一部）: 操作前の基準と操作後の複数回の測定（空きメモリ・swap・コミット・CPU、誤差幅つき）から、効果あり・変化なし・悪化・実効待ち・未測定を判定する関数と、成功した操作の実行記録に判定・前後の値・測定時刻を残す列（`tune_actions.effect`、再起動後も保持）。実行記録の画面（Electron・GPUI）に効果を出し、再起動・再読込待ちは「未実効」として成功と別に表示する。操作の実行後に測り直して記録する配線はまだ無い（docs/acceptance/issue-35.md）。
 
 ## 0.7.0-rc.1
 

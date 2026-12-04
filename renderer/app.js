@@ -947,6 +947,10 @@ async function renderLogs() {
 }
 
 // ---- 実行記録 ----
+// 操作の効果（#35）。main 側で lib/action-effect.js の effectLabel / effectSummary から作った表示をそのまま出す
+const EFFECT_TONES = new Set(['green', 'gray', 'red', 'orange']);
+const effectChip = (v) => (v && v.label ? `${UI.chip(v.label, EFFECT_TONES.has(v.tone) ? v.tone : 'gray')}${v.summary ? `<span class="muted">${esc(v.summary)}</span>` : ''}` : '');
+
 async function renderActions() {
   const t = ticket();
   setCrumbs([{ icon: 'actions', label: '実行記録' }]);
@@ -962,7 +966,7 @@ async function renderActions() {
         // 旧記録の本文は保存されたまま、画面では当時確認できた範囲に言い換える。
         const output = requested ? (a.output || '').replace(/^(Codex|Claude Code) を新しいターミナルで開いた/, '$1 用のターミナルの起動を要求した。CLI の起動は未確認') : a.output;
         return `<td class="muted nowrap">${esc(fmtTime(a.at))}</td><td class="nowrap"><b>${esc(a.node_id)}</b></td>`
-          + `<td><div class="act-title">${a.state === 'incomplete' ? UI.chip('未完了', 'orange', { dot: true }) : a.ok ? UI.chip(requested ? '起動要求済み' : '成功', 'green', { dot: true }) : UI.chip('失敗', 'red', { dot: true })}<span>${esc(a.label)}</span></div>${output ? `<div class="act-out">${esc(output)}</div>` : ''}</td>`
+          + `<td><div class="act-title">${a.state === 'incomplete' ? UI.chip('未完了', 'orange', { dot: true }) : a.ok ? UI.chip(requested ? '起動要求済み' : '成功', 'green', { dot: true }) : UI.chip('失敗', 'red', { dot: true })}<span>${esc(a.label)}</span>${effectChip(a.effect_view)}</div>${output ? `<div class="act-out">${esc(output)}</div>` : ''}</td>`
           + `<td class="acts">${a.undo && !log.some((b) => b.undo_of === a.id && b.ok) ? `<button class="btn small" data-undo="${esc(a.id)}">元に戻す</button>` : a.undo ? UI.chip('戻し済み', 'gray') : a.undo_of ? UI.chip('戻し', 'default') : ''}</td>`;
       },
     }) : UI.empty('まだ何も実行していません。所見の提案から実行すると、ここに残ります。')}`);

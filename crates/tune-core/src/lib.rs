@@ -24,6 +24,7 @@
 //! 表の定義は `db/` に機能ごとに置く（inventory は Electron 版と同じ表、ai_sessions は tune-core だけの表）。
 //! 取り込んだ数字の出どころ（取り込みの回・読んだ区間・連鎖）は `db/provenance.rs`、重複を除いた量と費用は `db/ai_usage.rs`。
 
+pub mod action_effect;
 pub mod actions;
 pub mod ai_sessions;
 pub mod baseline_findings;
