@@ -1269,6 +1269,40 @@ mod tests {
         assert!(load(&f.engine, Page::Logs, "\"", LogLevel::All).is_err());
     }
     #[test]
+    fn saved_action_effects_get_their_own_chip_summary_lead_and_label_search() {
+        let f = Fixture::new(json!([]));
+        f.engine
+            .with_db(|d| {
+                for (id, at, label) in [("example-waiting", 1, "waiting action"), ("example-worse", 2, "worse action")] {
+                    d.add_action(&json!({"id":id,"at":at,"node_id":"example-node","type":"example","label":label,"ok":null}))?;
+                    d.finish_action(id, true, "done", None)?;
+                }
+                d.record_effect("example-waiting", &json!({"verdict":"pending","reason":"not_effective","metrics":[]}), 10)?;
+                let metrics = json!([{"key":"swap_used_gb","before":1.0,"after":2.5,"delta":1.5,"change":"worsened"}]);
+                d.record_effect("example-worse", &json!({"verdict":"worsened","reason":null,"metrics":metrics}), 10)?;
+                Ok(())
+            })
+            .unwrap();
+        let panel = load(&f.engine, Page::Actions, "", LogLevel::All).unwrap();
+        let find = |label: &str| panel.rows.iter().find(|r| r.title.ends_with(label)).cloned().unwrap();
+        let waiting = find("waiting action");
+        let worse = find("worse action");
+        // 効果は成否のバッジとは別のチップ（ラベルと色）
+        assert_eq!(waiting.badge, "成功");
+        assert_eq!(waiting.effect, Some(("未実効（再起動・再読込待ち）".to_string(), Tone::Warning)));
+        assert_eq!(worse.effect, Some(("悪化".to_string(), Tone::Error)));
+        // 要約は改善・悪化のときだけ詳細の先頭に出る
+        assert!(worse.detail.starts_with("効果 swap +1.5GB · "), "{}", worse.detail);
+        assert!(!waiting.detail.starts_with("効果 "), "{}", waiting.detail);
+        // ラベルにしかない語でも検索に当たり、もう一方の行は外れる
+        for (query, kept) in [("未実効", "waiting action"), ("悪化", "worse action")] {
+            let p = load(&f.engine, Page::Actions, query, LogLevel::All).unwrap();
+            let titles: Vec<_> = p.rows.iter().filter(|r| r.title.starts_with("操作 ·")).map(|r| r.title.clone()).collect();
+            assert_eq!(titles.len(), 1, "{query}: {titles:?}");
+            assert!(titles[0].ends_with(kept), "{query}: {titles:?}");
+        }
+    }
+    #[test]
     fn failed_and_excluded_snapshots_do_not_show_previous_processes_or_jobs() {
         let f = Fixture::new(json!([
             {"id":"example-failed","alias":"unused","os":"macos"},
