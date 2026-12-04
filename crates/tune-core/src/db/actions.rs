@@ -49,6 +49,22 @@ impl Store {
         Ok(n == 1)
     }
 
+    /// 成功した操作に効果の判定（action_effect::judge_effect の結果）と測定時刻を残す。古い測定で新しいものを上書きしない
+    pub fn record_effect(&self, id: &str, effect: &Value, measured_at: i64) -> Result<bool> {
+        let verdict = effect["verdict"].as_str().filter(|v| crate::action_effect::VERDICTS.contains(v));
+        let Some(verdict) = verdict.filter(|_| (0..=9_007_199_254_740_991).contains(&measured_at)) else {
+            return Err(rusqlite::Error::InvalidParameterName("invalid action effect".into()));
+        };
+        let metrics = effect.get("metrics").filter(|v| v.is_array()).cloned().unwrap_or_else(|| Value::Array(vec![]));
+        let reason = effect.get("reason").cloned().unwrap_or(Value::Null);
+        let text = serde_json::json!({ "verdict": verdict, "reason": reason, "metrics": metrics, "measured_at": measured_at }).to_string();
+        let n = self.conn.execute(
+            "UPDATE tune_actions SET effect = ? WHERE id = ? AND ok = 1 AND (effect IS NULL OR NOT json_valid(effect) OR coalesce(json_extract(effect, '$.measured_at'), 0) <= ?)",
+            params![text, id, measured_at],
+        )?;
+        Ok(n == 1)
+    }
+
     /// 新しい順に n 件。params / undo は JSON を戻し、ok は真偽にする。
     /// state: ok / failed / incomplete。結果を書く前に止まった操作（ok が NULL）は、成功にも失敗にも数えない（ok は false）
     pub fn actions(&self, n: i64) -> Result<Vec<Value>> {
@@ -76,6 +92,10 @@ impl Store {
                     m.insert("undo".into(), u);
                     let target = parse(m.get("target"));
                     m.insert("target".into(), target);
+                    // 読めない効果の記録は「無し」と同じに扱う（実行記録の一覧は壊さない）
+                    let effect = parse(m.get("effect"));
+                    let known = effect["verdict"].as_str().is_some_and(|v| crate::action_effect::VERDICTS.contains(&v));
+                    m.insert("effect".into(), if known { effect } else { Value::Null });
                 }
                 r
             })

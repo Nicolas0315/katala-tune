@@ -1,0 +1,853 @@
+{
+  "cases": [
+    {
+      "name": "memory_freed_is_improved",
+      "before": {
+        "memory": {
+          "available_pct": 40,
+          "swap_used_gb": 2,
+          "commit_pct": 70
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 52,
+            "swap_used_gb": 1,
+            "commit_pct": 60
+          },
+          "cpu_busy": 32
+        },
+        {
+          "memory": {
+            "available_pct": 55,
+            "swap_used_gb": 1,
+            "commit_pct": 62
+          },
+          "cpu_busy": 28
+        },
+        {
+          "memory": {
+            "available_pct": 50,
+            "swap_used_gb": 1,
+            "commit_pct": 61
+          },
+          "cpu_busy": 35
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "improved",
+        "reason": null,
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 52,
+            "samples": 3,
+            "delta": 12,
+            "change": "improved"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 1,
+            "samples": 3,
+            "delta": -1,
+            "change": "improved"
+          },
+          {
+            "key": "commit_pct",
+            "before": 70,
+            "after": 61,
+            "samples": 3,
+            "delta": -9,
+            "change": "improved"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 32,
+            "samples": 3,
+            "delta": 2,
+            "change": "unchanged"
+          }
+        ]
+      },
+      "label": {
+        "label": "効果あり",
+        "tone": "green"
+      },
+      "summary": "空きメモリ +12pt・swap -1GB・コミット -9pt"
+    },
+    {
+      "name": "small_moves_are_unchanged",
+      "before": {
+        "memory": {
+          "available_pct": 40,
+          "swap_used_gb": 2,
+          "commit_pct": 70
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 41,
+            "swap_used_gb": 2.2,
+            "commit_pct": 71
+          },
+          "cpu_busy": 35
+        },
+        {
+          "memory": {
+            "available_pct": 42,
+            "swap_used_gb": 2.1,
+            "commit_pct": 69
+          },
+          "cpu_busy": 25
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "unchanged",
+        "reason": null,
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 41.5,
+            "samples": 2,
+            "delta": 1.5,
+            "change": "unchanged"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 2.1500000000000004,
+            "samples": 2,
+            "delta": 0.15000000000000036,
+            "change": "unchanged"
+          },
+          {
+            "key": "commit_pct",
+            "before": 70,
+            "after": 70,
+            "samples": 2,
+            "delta": 0,
+            "change": "unchanged"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 30,
+            "samples": 2,
+            "delta": 0,
+            "change": "unchanged"
+          }
+        ]
+      },
+      "label": {
+        "label": "変化なし",
+        "tone": "gray"
+      },
+      "summary": ""
+    },
+    {
+      "name": "change_exactly_at_tolerance_is_unchanged",
+      "before": {
+        "memory": {
+          "available_pct": 40,
+          "swap_used_gb": 2,
+          "commit_pct": 70
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 43,
+            "swap_used_gb": 2.5,
+            "commit_pct": 73
+          },
+          "cpu_busy": 40
+        },
+        {
+          "memory": {
+            "available_pct": 43,
+            "swap_used_gb": 2.5,
+            "commit_pct": 73
+          },
+          "cpu_busy": 40
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "unchanged",
+        "reason": null,
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 43,
+            "samples": 2,
+            "delta": 3,
+            "change": "unchanged"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 2.5,
+            "samples": 2,
+            "delta": 0.5,
+            "change": "unchanged"
+          },
+          {
+            "key": "commit_pct",
+            "before": 70,
+            "after": 73,
+            "samples": 2,
+            "delta": 3,
+            "change": "unchanged"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 40,
+            "samples": 2,
+            "delta": 10,
+            "change": "unchanged"
+          }
+        ]
+      },
+      "label": {
+        "label": "変化なし",
+        "tone": "gray"
+      },
+      "summary": ""
+    },
+    {
+      "name": "one_worse_outweighs_one_better",
+      "before": {
+        "memory": {
+          "available_pct": 40,
+          "swap_used_gb": 2,
+          "commit_pct": 70
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 55,
+            "swap_used_gb": 2,
+            "commit_pct": 70
+          },
+          "cpu_busy": 60
+        },
+        {
+          "memory": {
+            "available_pct": 56,
+            "swap_used_gb": 2,
+            "commit_pct": 70
+          },
+          "cpu_busy": 65
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "worsened",
+        "reason": null,
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 55.5,
+            "samples": 2,
+            "delta": 15.5,
+            "change": "improved"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 2,
+            "samples": 2,
+            "delta": 0,
+            "change": "unchanged"
+          },
+          {
+            "key": "commit_pct",
+            "before": 70,
+            "after": 70,
+            "samples": 2,
+            "delta": 0,
+            "change": "unchanged"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 62.5,
+            "samples": 2,
+            "delta": 32.5,
+            "change": "worsened"
+          }
+        ]
+      },
+      "label": {
+        "label": "悪化",
+        "tone": "red"
+      },
+      "summary": "空きメモリ +15.5pt・CPU +32.5pt"
+    },
+    {
+      "name": "not_effective_waits",
+      "before": {
+        "memory": {
+          "available_pct": 40,
+          "swap_used_gb": 2,
+          "commit_pct": 70
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 60,
+            "swap_used_gb": 0,
+            "commit_pct": 50
+          },
+          "cpu_busy": 10
+        },
+        {
+          "memory": {
+            "available_pct": 60,
+            "swap_used_gb": 0,
+            "commit_pct": 50
+          },
+          "cpu_busy": 10
+        }
+      ],
+      "effective": false,
+      "expected": {
+        "verdict": "pending",
+        "reason": "not_effective",
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 60,
+            "samples": 2,
+            "delta": 20,
+            "change": "improved"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 0,
+            "samples": 2,
+            "delta": -2,
+            "change": "improved"
+          },
+          {
+            "key": "commit_pct",
+            "before": 70,
+            "after": 50,
+            "samples": 2,
+            "delta": -20,
+            "change": "improved"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 10,
+            "samples": 2,
+            "delta": -20,
+            "change": "improved"
+          }
+        ]
+      },
+      "label": {
+        "label": "未実効（再起動・再読込待ち）",
+        "tone": "orange"
+      },
+      "summary": ""
+    },
+    {
+      "name": "one_sample_waits_for_settling",
+      "before": {
+        "memory": {
+          "available_pct": 40,
+          "swap_used_gb": 2,
+          "commit_pct": 70
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 60,
+            "swap_used_gb": 0,
+            "commit_pct": 50
+          },
+          "cpu_busy": 10
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "pending",
+        "reason": "settling",
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 60,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 0,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "commit_pct",
+            "before": 70,
+            "after": 50,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 10,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          }
+        ]
+      },
+      "label": {
+        "label": "効果を測定中",
+        "tone": "gray"
+      },
+      "summary": ""
+    },
+    {
+      "name": "nothing_comparable_is_missing",
+      "before": {
+        "memory": {}
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 60
+          }
+        },
+        {
+          "memory": {
+            "available_pct": 61
+          }
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "missing",
+        "reason": "no_comparable_metric",
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": null,
+            "after": 60.5,
+            "samples": 2,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": null,
+            "after": null,
+            "samples": 0,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "commit_pct",
+            "before": null,
+            "after": null,
+            "samples": 0,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "cpu_busy",
+            "before": null,
+            "after": null,
+            "samples": 0,
+            "delta": null,
+            "change": "missing"
+          }
+        ]
+      },
+      "label": {
+        "label": "効果未測定",
+        "tone": "gray"
+      },
+      "summary": ""
+    },
+    {
+      "name": "missing_before_metric_is_skipped",
+      "before": {
+        "memory": {
+          "available_pct": 40
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 50,
+            "swap_used_gb": 1,
+            "commit_pct": 60
+          },
+          "cpu_busy": 31
+        },
+        {
+          "memory": {
+            "available_pct": 50,
+            "swap_used_gb": 1,
+            "commit_pct": 60
+          },
+          "cpu_busy": 29
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "improved",
+        "reason": null,
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 50,
+            "samples": 2,
+            "delta": 10,
+            "change": "improved"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": null,
+            "after": 1,
+            "samples": 2,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "commit_pct",
+            "before": null,
+            "after": 60,
+            "samples": 2,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 30,
+            "samples": 2,
+            "delta": 0,
+            "change": "unchanged"
+          }
+        ]
+      },
+      "label": {
+        "label": "効果あり",
+        "tone": "green"
+      },
+      "summary": "空きメモリ +10pt"
+    },
+    {
+      "name": "malformed_samples_are_ignored",
+      "before": {
+        "memory": {
+          "available_pct": 40,
+          "swap_used_gb": 2,
+          "commit_pct": 70
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        null,
+        "x",
+        7,
+        [
+          {
+            "memory": {
+              "available_pct": 60,
+              "swap_used_gb": 0,
+              "commit_pct": 50
+            },
+            "cpu_busy": 10
+          }
+        ],
+        {
+          "memory": {
+            "available_pct": 52,
+            "swap_used_gb": 2,
+            "commit_pct": 70
+          },
+          "cpu_busy": 30
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "pending",
+        "reason": "settling",
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 52,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 2,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "commit_pct",
+            "before": 70,
+            "after": 70,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 30,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          }
+        ]
+      },
+      "label": {
+        "label": "効果を測定中",
+        "tone": "gray"
+      },
+      "summary": ""
+    },
+    {
+      "name": "non_numeric_values_are_ignored",
+      "before": {
+        "memory": {
+          "available_pct": "40",
+          "swap_used_gb": 2
+        },
+        "cpu_busy": null
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 60,
+            "swap_used_gb": 3
+          }
+        },
+        {
+          "memory": {
+            "available_pct": 61,
+            "swap_used_gb": 3
+          }
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "worsened",
+        "reason": null,
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": null,
+            "after": 60.5,
+            "samples": 2,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 3,
+            "samples": 2,
+            "delta": 1,
+            "change": "worsened"
+          },
+          {
+            "key": "commit_pct",
+            "before": null,
+            "after": null,
+            "samples": 0,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "cpu_busy",
+            "before": null,
+            "after": null,
+            "samples": 0,
+            "delta": null,
+            "change": "missing"
+          }
+        ]
+      },
+      "label": {
+        "label": "悪化",
+        "tone": "red"
+      },
+      "summary": "swap +1GB"
+    },
+    {
+      "name": "metric_with_one_sample_is_missing",
+      "before": {
+        "memory": {
+          "available_pct": 40,
+          "swap_used_gb": 2,
+          "commit_pct": 70
+        },
+        "cpu_busy": 30
+      },
+      "after": [
+        {
+          "memory": {
+            "available_pct": 52,
+            "commit_pct": 70
+          },
+          "cpu_busy": 30
+        },
+        {
+          "memory": {
+            "available_pct": 53,
+            "swap_used_gb": 1,
+            "commit_pct": 70
+          },
+          "cpu_busy": 30
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "improved",
+        "reason": null,
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": 40,
+            "after": 52.5,
+            "samples": 2,
+            "delta": 12.5,
+            "change": "improved"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": 2,
+            "after": 1,
+            "samples": 1,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "commit_pct",
+            "before": 70,
+            "after": 70,
+            "samples": 2,
+            "delta": 0,
+            "change": "unchanged"
+          },
+          {
+            "key": "cpu_busy",
+            "before": 30,
+            "after": 30,
+            "samples": 2,
+            "delta": 0,
+            "change": "unchanged"
+          }
+        ]
+      },
+      "label": {
+        "label": "効果あり",
+        "tone": "green"
+      },
+      "summary": "空きメモリ +12.5pt"
+    },
+    {
+      "name": "non_object_before_is_missing",
+      "before": null,
+      "after": [
+        {
+          "memory": {
+            "available_pct": 52
+          }
+        },
+        {
+          "memory": {
+            "available_pct": 53
+          }
+        }
+      ],
+      "effective": true,
+      "expected": {
+        "verdict": "missing",
+        "reason": "no_comparable_metric",
+        "metrics": [
+          {
+            "key": "mem_available_pct",
+            "before": null,
+            "after": 52.5,
+            "samples": 2,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "swap_used_gb",
+            "before": null,
+            "after": null,
+            "samples": 0,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "commit_pct",
+            "before": null,
+            "after": null,
+            "samples": 0,
+            "delta": null,
+            "change": "missing"
+          },
+          {
+            "key": "cpu_busy",
+            "before": null,
+            "after": null,
+            "samples": 0,
+            "delta": null,
+            "change": "missing"
+          }
+        ]
+      },
+      "label": {
+        "label": "効果未測定",
+        "tone": "gray"
+      },
+      "summary": ""
+    }
+  ]
+}
