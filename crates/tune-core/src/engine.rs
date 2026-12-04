@@ -262,7 +262,7 @@ impl Engine {
         value
     }
 
-    /// snapshot に所見（probe 由来＋ログ由来）と前回比を付ける（main.js の enrich）
+    /// snapshot に所見（probe 由来＋ログ由来＋保存ベースライン由来）と前回比を付ける（main.js の enrich）
     pub fn enrich(&self, db: &Store, cfg: &Config, result: &Value, prev_data: Option<&Value>) -> Value {
         if !js::truthy(result.get("ok")) {
             return result.clone();
@@ -275,6 +275,7 @@ impl Engine {
         let prev_data = prev_data.map(|d| crate::netsec::snapshot_for_node(d.clone(), node_raw));
         let mut findings = rules::analyze(&data, node_raw);
         findings.extend(crate::netsec::filter_log_findings(logs::log_findings(db, &node_id, now_ms()).unwrap_or_default(), node_raw));
+        findings.extend(crate::baseline_findings::baseline_findings(db, &node_id, now_ms()));
         rules::sort_findings(&mut findings);
         if node.is_some_and(|n| n.shared) {
             rules::block_actions(&mut findings);
