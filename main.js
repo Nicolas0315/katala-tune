@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 const { loadConfig, ensureConfig } = require('./lib/nodes');
 const { probeAll, execOn, actionExchange } = require('./lib/collect');
 const { analyze, score, compare } = require('./lib/rules');
+const { baselineFindings } = require('./lib/baseline-findings');
 const { makeRunner } = require('./lib/runner');
 const { openDb } = require('./lib/db');
 const { withEffectView } = require('./lib/action-effect');
@@ -65,13 +66,13 @@ function summarize(e) {
   };
 }
 
-// snapshot に所見（probe 由来＋ログ由来）と前回比を付ける
+// snapshot に所見（probe 由来＋ログ由来＋保存ベースライン由来）と前回比を付ける
 function enrich(result, prevData) {
   if (!result.ok) return result;
   const node = nodeById(result.node_id);
   const data = netsec.snapshotForNode(result.data, node);
   const prev = netsec.snapshotForNode(prevData, node);
-  const findings = [...analyze(data, node), ...netsec.filterLogFindings(logs.logFindings(db, result.node_id), node)];
+  const findings = [...analyze(data, node), ...netsec.filterLogFindings(logs.logFindings(db, result.node_id), node), ...baselineFindings(db, result.node_id)];
   const SEV = { critical: 0, warn: 1, info: 2 };
   findings.sort((a, b) => SEV[a.severity] - SEV[b.severity]);
   if (node?.shared) for (const f of findings) if (f.action) f.action.blocked = '共用機のため、この画面からは実行しない（持ち主と相談）';
