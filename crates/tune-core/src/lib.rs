@@ -26,6 +26,7 @@
 
 pub mod actions;
 pub mod ai_sessions;
+pub mod baseline_findings;
 pub mod capabilities;
 pub mod codex_limits;
 pub mod collate;
