@@ -156,19 +156,25 @@ fn ledger() -> Result<Value, String> {
     let db = if exists { Some(Store::open_read_only(&dir).map_err(|e| e.to_string())?) } else { None };
     let mut observed = std::collections::HashMap::new();
     let mut errors = std::collections::HashMap::new();
+    let mut wsl = std::collections::HashMap::new();
     for n in &cfg.nodes {
-        let at = match &db {
-            Some(db) => db.last_snapshots(&n.id, 1).map_err(|e| e.to_string())?.first().map(|s| s.at),
+        let last = match &db {
+            Some(db) => db.last_snapshots(&n.id, 1).map_err(|e| e.to_string())?.into_iter().next(),
             None => None,
         };
+        let at = last.as_ref().map(|s| s.at);
         if let Some(db) = &db {
             errors.insert(n.id.clone(), db.probe_error(&n.id, at).map_err(|e| e.to_string())?);
         }
         observed.insert(n.id.clone(), at);
+        if let Some(w) = last.and_then(|s| s.data.get("wsl").cloned()) {
+            wsl.insert(n.id.clone(), w);
+        }
     }
     Ok(nodes::target_ledger(&cfg.nodes, |id| nodes::Observation {
         last_ok_at: observed.get(id).copied().flatten(),
         last_error: errors.get(id).cloned().flatten(),
+        wsl: wsl.get(id).cloned(),
     }))
 }
 
@@ -183,14 +189,17 @@ fn ledger_table(v: &Value) -> String {
         };
         let reason = r["reason"].as_str().unwrap_or("");
         let date = r["date"].as_str().map(|d| format!(" [{d}]")).unwrap_or_default();
+        // WSL の欄は Windows の対象だけ。既存の4列の後ろに足す
+        let wsl = r["wsl"]["text"].as_str().map(|t| format!("\tWSL: {t}")).unwrap_or_default();
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}{}{}\n",
+            "{}\t{}\t{}\t{}{}{}{}\n",
             r["node_id"].as_str().unwrap_or("?"),
             status,
             r["state"].as_str().unwrap_or("?"),
             if reason.is_empty() { "-" } else { "" },
             reason,
-            date
+            date,
+            wsl
         ));
     }
     let c = &v["counts"];

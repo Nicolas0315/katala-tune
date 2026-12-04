@@ -175,3 +175,46 @@ test('見本の台帳: 退役の見本機体は対象外、それ以外は運用
   assert.deepEqual(excluded.map((x) => [x.node_id, x.state]), [['old-pc', 'retired']]);
   assert.equal(targets.length, example.nodes.length - 1);
 });
+
+test('全件台帳の WSL の欄: Windows の対象だけに、停止中・一覧失敗・観測できずを区別して出す（#29）', () => {
+  const on = (extra) => ({ observation_enabled: true, installed: true, listed: true, list_error: null, distros: [], ...extra });
+  const d = (state, observed, reason = null) => ({ name: 'x', state, observed, reason });
+  assert.equal(ledger.wslLedger(undefined).status, 'no_record');
+  assert.equal(ledger.wslLedger({ observation_enabled: false, installed: false }).status, 'off');
+  assert.equal(ledger.wslLedger({ observation_enabled: true, installed: false }).status, 'none');
+  assert.equal(ledger.wslLedger(on({ list_error: 'timeout', listed: false })).status, 'list_failed');
+  assert.equal(ledger.wslLedger(on({})).status, 'empty');
+  const ok = ledger.wslLedger(on({ distros: [d('running', true), d('stopped_unobserved', false, 'not-running'), d('running', false, 'internal-distro-skipped')] }));
+  assert.deepEqual(ok, { status: 'observed', text: '観測 1・停止中で未観測 1・内部 distro は対象外 1', counts: { observed: 1, stopped_unobserved: 1, skipped: 1, failed: 0, unknown: 0 } });
+  const gap = ledger.wslLedger(on({ distros: [d('running', false, 'timeout'), d('unknown', false, 'running-list-failed')] }));
+  assert.deepEqual([gap.status, gap.text], ['partial', '動作中だが観測できず 1・状態不明 1']);
+
+  const w = on({ distros: [d('running', true)] });
+  const led = ledger.targetLedger(
+    [{ id: 'win', os: 'windows' }, { id: 'mac', os: 'macos' }, { id: 'down', os: 'windows' }, { id: 'old', os: 'windows', status: 'retired' }],
+    { lastOkAt: () => 1, lastError: (id) => (id === 'down' ? 'timeout' : null), wsl: () => w },
+  );
+  const row = (id) => led.rows.find((r) => r.node_id === id);
+  assert.equal(row('win').wsl.status, 'observed');
+  assert.equal(row('mac').wsl, null);
+  assert.equal(row('down').wsl, null, '未観測の機体に古い WSL を出さない');
+  assert.equal(row('old').wsl, null);
+});
+
+test('対象台帳の画面に WSL の欄が出る', () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '../renderer/app.js'), 'utf8');
+  const code = source.slice(source.indexOf('const LEDGER_TONE ='), source.indexOf('\nfunction statusParts('));
+  const context = vm.createContext({
+    led: { counts: { target: 1, unobserved: 0, excluded: 0 }, rows: [
+      { node_id: 'win', status: 'target', state: 'online', wsl: { status: 'partial', text: '動作中だが観測できず 1', counts: {} } },
+      { node_id: 'mac', status: 'target', state: 'online', wsl: null },
+    ] },
+    esc: (v) => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+    UI: { section: () => '', chip: (s, tone) => `[${tone}:${s}]`, table: ({ cols, rows, row }) => cols.map((c) => c.label).join('|') + '\n' + rows.map(row).join('\n') },
+  });
+  const html = vm.runInContext(`${code}\nledgerSection(led)`, context);
+  assert.match(html, /\|WSL\n/);
+  assert.match(html, /<td>\[orange:動作中だが観測できず 1\]<\/td>/);
+  assert.match(html.split('\n').at(-1), /<td><\/td>$/);
+});

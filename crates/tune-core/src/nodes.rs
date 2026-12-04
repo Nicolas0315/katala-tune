@@ -212,6 +212,53 @@ pub fn partition(nodes: &[Node]) -> (Vec<Node>, Vec<Value>) {
 pub struct Observation {
     pub last_ok_at: Option<i64>,
     pub last_error: Option<String>,
+    /// 最後に成功した分析の snapshot の `wsl`（無ければ None）
+    pub wsl: Option<Value>,
+}
+
+/// 全件台帳の WSL の欄（#29、lib/ledger.js の wslLedger と同じ）。
+/// 停止中は「正常」でも「空」でもなく「観測していない」。一覧の失敗は「distro が無い」と区別する
+pub fn wsl_ledger(w: Option<&Value>) -> Value {
+    let only = |status: &str, text: &str| json!({ "status": status, "text": text, "counts": null });
+    let Some(w) = w.filter(|w| w.is_object() && w["observation_enabled"].is_boolean()) else {
+        return only("no_record", "WSL の記録なし（WSL を観測する前の分析）");
+    };
+    if w["observation_enabled"] == false {
+        return only("off", "観測しない設定（台帳の wsl）");
+    }
+    if w["installed"] != true {
+        return only("none", "WSL なし");
+    }
+    if w["list_error"].as_str().is_some_and(|e| !e.is_empty()) || w["listed"] != true {
+        return only("list_failed", "一覧を読めなかった（distro が無いとは限らない）");
+    }
+    let distros: Vec<&Value> = w["distros"].as_array().map(|a| a.iter().filter(|d| d.is_object()).collect()).unwrap_or_default();
+    if distros.is_empty() {
+        return only("empty", "distro なし");
+    }
+    let mut c = [0u64; 5];
+    for d in distros {
+        let running = d["state"] == "running";
+        let i = if running && d["observed"] == true {
+            0
+        } else if running && d["reason"] == "internal-distro-skipped" {
+            2
+        } else if running {
+            3
+        } else if d["state"] == "stopped_unobserved" {
+            1
+        } else {
+            4
+        };
+        c[i] += 1;
+    }
+    let labels = ["観測", "停止中で未観測", "内部 distro は対象外", "動作中だが観測できず", "状態不明"];
+    let text = c.iter().zip(labels).filter(|(n, _)| **n > 0).map(|(n, l)| format!("{l} {n}")).collect::<Vec<_>>().join("・");
+    json!({
+        "status": if c[3] > 0 || c[4] > 0 { "partial" } else { "observed" },
+        "text": text,
+        "counts": { "observed": c[0], "stopped_unobserved": c[1], "skipped": c[2], "failed": c[3], "unknown": c[4] },
+    })
 }
 
 /// 対象台帳（lib/ledger.js の targetLedger と同じ）。
@@ -220,7 +267,7 @@ pub fn target_ledger(nodes: &[Node], obs: impl Fn(&str) -> Observation) -> Value
     let mut rows = Vec::new();
     for n in nodes {
         let st = n.op_state();
-        let mut row = json!({ "node_id": n.id, "os": if n.raw.get("os").is_some_and(|v| !v.is_null()) { json!(n.os) } else { Value::Null }, "state": st.state, "state_label": state_label(&st.state) });
+        let mut row = json!({ "node_id": n.id, "os": if n.raw.get("os").is_some_and(|v| !v.is_null()) { json!(n.os) } else { Value::Null }, "state": st.state, "state_label": state_label(&st.state), "wsl": null });
         let o = &mut row;
         if !st.active {
             o["status"] = json!("excluded");
@@ -241,6 +288,10 @@ pub fn target_ledger(nodes: &[Node], obs: impl Fn(&str) -> Observation) -> Value
                 (None, Some(_)) => {
                     o["status"] = json!("target");
                     o["reason"] = Value::Null;
+                    // WSL の欄は Windows の対象だけ（未観測・除外の機体は古い記録を今の状態として出さない）
+                    if n.raw.get("os").is_some_and(|v| v == "windows") {
+                        o["wsl"] = wsl_ledger(ob.wsl.as_ref());
+                    }
                 }
             }
         }

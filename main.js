@@ -237,7 +237,7 @@ ipcMain.handle('config', () => ({
 // 対象台帳（対象・除外・未観測とその理由）。読み取りだけで、台帳は書き換えない
 ipcMain.handle('ledger', () => {
   reloadConfig();
-  return ledger.targetLedger(cfg.nodes, { lastOkAt: (id) => db.lastSnapshots(id, 1)[0]?.at ?? null, lastError: (id) => db.probeError(id) || lastProbeError[id] || null });
+  return ledger.targetLedger(cfg.nodes, { lastOkAt: (id) => db.lastSnapshots(id, 1)[0]?.at ?? null, lastError: (id) => db.probeError(id) || lastProbeError[id] || null, wsl: (id) => db.lastSnapshots(id, 1)[0]?.data?.wsl });
 });
 
 ipcMain.handle('last', () => cfg.nodes.map((n) => {

@@ -160,16 +160,21 @@ const opChip = (n) => (n.status && n.status !== 'online' ? UI.chip(OP_LABEL[n.st
 const LEDGER_TONE = { target: 'green', unobserved: 'orange', excluded: 'gray' };
 const LEDGER_LABEL = { target: '対象', unobserved: '未観測', excluded: '除外' };
 
+// 全件台帳の WSL の欄（#29）。lib/ledger.js の wslLedger の結果。Windows の対象だけに出る（それ以外は空欄）
+const WSL_LEDGER_TONE = { observed: 'green', partial: 'orange', list_failed: 'orange', no_record: 'gray', off: 'gray', none: 'gray', empty: 'gray' };
+const wslLedgerCell = (w) => (w && typeof w.text === 'string' ? UI.chip(w.text, WSL_LEDGER_TONE[w.status] || 'gray') : '');
+
 function ledgerSection(led) {
   if (!led?.rows) return '';
   const c = led.counts;
   return `${UI.section('対象台帳', `対象 ${c.target}・未観測 ${c.unobserved}・除外 ${c.excluded}。運用状態は台帳（nodes.json）の status で決まり、到達できなくても自動では変わりません`)}
     ${UI.table({
-      cols: [{ label: '機体' }, { label: '区分' }, { label: '運用状態' }, { label: '理由' }, { label: '判断日' }],
+      cols: [{ label: '機体' }, { label: '区分' }, { label: '運用状態' }, { label: '理由' }, { label: '判断日' }, { label: 'WSL' }],
       rows: led.rows,
       empty: '台帳に機体がありません',
       row: (r) => `<td class="nowrap">${esc(r.node_id)}</td><td class="nowrap">${UI.chip(LEDGER_LABEL[r.status] || r.status, LEDGER_TONE[r.status] || 'gray', { dot: true })}</td>`
-        + `<td class="nowrap">${esc(r.state_label || r.state)}</td><td class="muted">${esc(r.reason || '')}</td><td class="muted nowrap">${esc(r.date || '')}</td>`,
+        + `<td class="nowrap">${esc(r.state_label || r.state)}</td><td class="muted">${esc(r.reason || '')}</td><td class="muted nowrap">${esc(r.date || '')}</td>`
+        + `<td>${wslLedgerCell(r.wsl)}</td>`,
     })}`;
 }
 

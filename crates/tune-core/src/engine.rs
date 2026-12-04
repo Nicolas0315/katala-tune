@@ -293,16 +293,22 @@ impl Engine {
         let mut errors = lock(&self.last_probe_error).clone();
         let db = lock(&self.db);
         let mut last_ok = std::collections::HashMap::new();
+        let mut wsl = std::collections::HashMap::new();
         for n in &cfg.nodes {
-            let at = db.last_snapshots(&n.id, 1).map_err(|e| e.to_string())?.first().map(|s| s.at);
+            let last = db.last_snapshots(&n.id, 1).map_err(|e| e.to_string())?.into_iter().next();
+            let at = last.as_ref().map(|s| s.at);
             if let Some(error) = db.probe_error(&n.id, at).map_err(|e| e.to_string())? {
                 errors.insert(n.id.clone(), error);
             }
             last_ok.insert(n.id.clone(), at);
+            if let Some(w) = last.and_then(|s| s.data.get("wsl").cloned()) {
+                wsl.insert(n.id.clone(), w);
+            }
         }
         Ok(crate::nodes::target_ledger(&cfg.nodes, |id| crate::nodes::Observation {
             last_ok_at: last_ok.get(id).copied().flatten(),
             last_error: errors.get(id).cloned(),
+            wsl: wsl.get(id).cloned(),
         }))
     }
 
