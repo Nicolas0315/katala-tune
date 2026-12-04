@@ -437,6 +437,7 @@ fn unique_kb(text: &str, key: &str) -> Option<u64> {
 }
 
 /// key で始まる行（key の直後が ':' か空白か行末）が 1 つでもあるか
+#[cfg(any(target_os = "linux", test))]
 fn has_key_line(text: &str, key: &str) -> bool {
     text.lines()
         .any(|line| line.trim_start().strip_prefix(key).is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| c == ':' || c.is_whitespace())))
