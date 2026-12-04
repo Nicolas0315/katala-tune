@@ -10,6 +10,7 @@ const { probeAll, execOn, actionExchange } = require('./lib/collect');
 const { analyze, score, compare } = require('./lib/rules');
 const { makeRunner } = require('./lib/runner');
 const { openDb } = require('./lib/db');
+const { withEffectView } = require('./lib/action-effect');
 const logs = require('./lib/logs');
 const health = require('./lib/health');
 const inventory = require('./lib/inventory');
@@ -330,7 +331,7 @@ const runner = makeRunner({
 
 ipcMain.handle('action', (_e, nodeId, action, label) => runner.confirmAndRun(nodeId, action, `${nodeId}: ${label}`));
 ipcMain.handle('undo', (_e, entryId) => runner.undo(entryId));
-ipcMain.handle('actions-log', () => db.actions(100));
+ipcMain.handle('actions-log', () => db.actions(100).map(withEffectView));
 ipcMain.handle('inventory', (_e, opts) => inventoryView({ all: !!opts?.all }));
 ipcMain.handle('inventory-run', (_e, ids) => runInventory(ids).then(() => inventoryView()));
 // Do-gu の共通マスターを取りにいく（画面のボタンを押したときだけ。送るものは無い）
