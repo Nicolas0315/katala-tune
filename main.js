@@ -8,8 +8,10 @@ const { spawn } = require('node:child_process');
 const { loadConfig, ensureConfig } = require('./lib/nodes');
 const { probeAll, execOn, actionExchange } = require('./lib/collect');
 const { analyze, score, compare } = require('./lib/rules');
+const { baselineFindings } = require('./lib/baseline-findings');
 const { makeRunner } = require('./lib/runner');
 const { openDb } = require('./lib/db');
+const { withEffectView } = require('./lib/action-effect');
 const logs = require('./lib/logs');
 const health = require('./lib/health');
 const inventory = require('./lib/inventory');
@@ -64,13 +66,13 @@ function summarize(e) {
   };
 }
 
-// snapshot に所見（probe 由来＋ログ由来）と前回比を付ける
+// snapshot に所見（probe 由来＋ログ由来＋保存ベースライン由来）と前回比を付ける
 function enrich(result, prevData) {
   if (!result.ok) return result;
   const node = nodeById(result.node_id);
   const data = netsec.snapshotForNode(result.data, node);
   const prev = netsec.snapshotForNode(prevData, node);
-  const findings = [...analyze(data, node), ...netsec.filterLogFindings(logs.logFindings(db, result.node_id), node)];
+  const findings = [...analyze(data, node), ...netsec.filterLogFindings(logs.logFindings(db, result.node_id), node), ...baselineFindings(db, result.node_id)];
   const SEV = { critical: 0, warn: 1, info: 2 };
   findings.sort((a, b) => SEV[a.severity] - SEV[b.severity]);
   if (node?.shared) for (const f of findings) if (f.action) f.action.blocked = '共用機のため、この画面からは実行しない（持ち主と相談）';
@@ -237,7 +239,7 @@ ipcMain.handle('config', () => ({
 // 対象台帳（対象・除外・未観測とその理由）。読み取りだけで、台帳は書き換えない
 ipcMain.handle('ledger', () => {
   reloadConfig();
-  return ledger.targetLedger(cfg.nodes, { lastOkAt: (id) => db.lastSnapshots(id, 1)[0]?.at ?? null, lastError: (id) => db.probeError(id) || lastProbeError[id] || null });
+  return ledger.targetLedger(cfg.nodes, { lastOkAt: (id) => db.lastSnapshots(id, 1)[0]?.at ?? null, lastError: (id) => db.probeError(id) || lastProbeError[id] || null, wsl: (id) => db.lastSnapshots(id, 1)[0]?.data?.wsl });
 });
 
 ipcMain.handle('last', () => cfg.nodes.map((n) => {
@@ -330,7 +332,7 @@ const runner = makeRunner({
 
 ipcMain.handle('action', (_e, nodeId, action, label) => runner.confirmAndRun(nodeId, action, `${nodeId}: ${label}`));
 ipcMain.handle('undo', (_e, entryId) => runner.undo(entryId));
-ipcMain.handle('actions-log', () => db.actions(100));
+ipcMain.handle('actions-log', () => db.actions(100).map(withEffectView));
 ipcMain.handle('inventory', (_e, opts) => inventoryView({ all: !!opts?.all }));
 ipcMain.handle('inventory-run', (_e, ids) => runInventory(ids).then(() => inventoryView()));
 // Do-gu の共通マスターを取りにいく（画面のボタンを押したときだけ。送るものは無い）

@@ -299,9 +299,11 @@ fn health_of_excluded_nodes_is_one_neutral_check() {
 fn target_ledger_separates_target_unobserved_and_excluded_with_reasons() {
     let c = config();
     let led = target_ledger(&c.nodes, |id| match id {
-        "active-mac" => Observation { last_ok_at: Some(1_800_000_000_000), last_error: None },
-        "explicit-online" => Observation { last_ok_at: None, last_error: Some("ssh: connect to host explicit-online port 22: Operation timed out\n".into()) },
-        _ => Observation { last_ok_at: None, last_error: None },
+        "active-mac" => Observation { last_ok_at: Some(1_800_000_000_000), last_error: None, wsl: None },
+        "explicit-online" => {
+            Observation { last_ok_at: None, last_error: Some("ssh: connect to host explicit-online port 22: Operation timed out\n".into()), wsl: None }
+        }
+        _ => Observation { last_ok_at: None, last_error: None, wsl: None },
     });
     let row = |id: &str| led["rows"].as_array().unwrap().iter().find(|r| r["node_id"] == id).cloned().unwrap();
     assert_eq!(row("active-mac")["status"], json!("target"));

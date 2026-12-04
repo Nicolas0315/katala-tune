@@ -160,16 +160,21 @@ const opChip = (n) => (n.status && n.status !== 'online' ? UI.chip(OP_LABEL[n.st
 const LEDGER_TONE = { target: 'green', unobserved: 'orange', excluded: 'gray' };
 const LEDGER_LABEL = { target: '対象', unobserved: '未観測', excluded: '除外' };
 
+// 全件台帳の WSL の欄（#29）。lib/ledger.js の wslLedger の結果。Windows の対象だけに出る（それ以外は空欄）
+const WSL_LEDGER_TONE = { observed: 'green', partial: 'orange', list_failed: 'orange', no_record: 'gray', off: 'gray', none: 'gray', empty: 'gray' };
+const wslLedgerCell = (w) => (w && typeof w.text === 'string' ? UI.chip(w.text, WSL_LEDGER_TONE[w.status] || 'gray') : '');
+
 function ledgerSection(led) {
   if (!led?.rows) return '';
   const c = led.counts;
   return `${UI.section('対象台帳', `対象 ${c.target}・未観測 ${c.unobserved}・除外 ${c.excluded}。運用状態は台帳（nodes.json）の status で決まり、到達できなくても自動では変わりません`)}
     ${UI.table({
-      cols: [{ label: '機体' }, { label: '区分' }, { label: '運用状態' }, { label: '理由' }, { label: '判断日' }],
+      cols: [{ label: '機体' }, { label: '区分' }, { label: '運用状態' }, { label: '理由' }, { label: '判断日' }, { label: 'WSL' }],
       rows: led.rows,
       empty: '台帳に機体がありません',
       row: (r) => `<td class="nowrap">${esc(r.node_id)}</td><td class="nowrap">${UI.chip(LEDGER_LABEL[r.status] || r.status, LEDGER_TONE[r.status] || 'gray', { dot: true })}</td>`
-        + `<td class="nowrap">${esc(r.state_label || r.state)}</td><td class="muted">${esc(r.reason || '')}</td><td class="muted nowrap">${esc(r.date || '')}</td>`,
+        + `<td class="nowrap">${esc(r.state_label || r.state)}</td><td class="muted">${esc(r.reason || '')}</td><td class="muted nowrap">${esc(r.date || '')}</td>`
+        + `<td>${wslLedgerCell(r.wsl)}</td>`,
     })}`;
 }
 
@@ -942,6 +947,10 @@ async function renderLogs() {
 }
 
 // ---- 実行記録 ----
+// 操作の効果（#35）。main 側で lib/action-effect.js の effectLabel / effectSummary から作った表示をそのまま出す
+const EFFECT_TONES = new Set(['green', 'gray', 'red', 'orange']);
+const effectChip = (v) => (v && v.label ? `${UI.chip(v.label, EFFECT_TONES.has(v.tone) ? v.tone : 'gray')}${v.summary ? `<span class="muted">${esc(v.summary)}</span>` : ''}` : '');
+
 async function renderActions() {
   const t = ticket();
   setCrumbs([{ icon: 'actions', label: '実行記録' }]);
@@ -957,7 +966,7 @@ async function renderActions() {
         // 旧記録の本文は保存されたまま、画面では当時確認できた範囲に言い換える。
         const output = requested ? (a.output || '').replace(/^(Codex|Claude Code) を新しいターミナルで開いた/, '$1 用のターミナルの起動を要求した。CLI の起動は未確認') : a.output;
         return `<td class="muted nowrap">${esc(fmtTime(a.at))}</td><td class="nowrap"><b>${esc(a.node_id)}</b></td>`
-          + `<td><div class="act-title">${a.state === 'incomplete' ? UI.chip('未完了', 'orange', { dot: true }) : a.ok ? UI.chip(requested ? '起動要求済み' : '成功', 'green', { dot: true }) : UI.chip('失敗', 'red', { dot: true })}<span>${esc(a.label)}</span></div>${output ? `<div class="act-out">${esc(output)}</div>` : ''}</td>`
+          + `<td><div class="act-title">${a.state === 'incomplete' ? UI.chip('未完了', 'orange', { dot: true }) : a.ok ? UI.chip(requested ? '起動要求済み' : '成功', 'green', { dot: true }) : UI.chip('失敗', 'red', { dot: true })}<span>${esc(a.label)}</span>${effectChip(a.effect_view)}</div>${output ? `<div class="act-out">${esc(output)}</div>` : ''}</td>`
           + `<td class="acts">${a.undo && !log.some((b) => b.undo_of === a.id && b.ok) ? `<button class="btn small" data-undo="${esc(a.id)}">元に戻す</button>` : a.undo ? UI.chip('戻し済み', 'gray') : a.undo_of ? UI.chip('戻し', 'default') : ''}</td>`;
       },
     }) : UI.empty('まだ何も実行していません。所見の提案から実行すると、ここに残ります。')}`);

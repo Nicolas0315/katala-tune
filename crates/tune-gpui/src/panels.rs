@@ -460,10 +460,21 @@ pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Re
             for a in actions {
                 let status = a["state"].as_str().unwrap_or("incomplete");
                 let undoable = a["ok"] == json!(true) && !a["undo"].is_null() && a["id"].as_str().is_some_and(|id| !undone.contains(id));
+                // 操作の効果（#35）。Electron 版と同じ文言（tune_core::action_effect）
+                let effect = tune_core::action_effect::effect_label(&a["effect"]).map_or_else(String::new, |(label, _)| {
+                    let summary = tune_core::action_effect::effect_summary(&a["effect"]);
+                    if summary.is_empty() { format!(" · 効果 {label}") } else { format!(" · 効果 {label}（{summary}）") }
+                });
                 row(
                     &mut p,
                     format!("操作 · {} · {}", field(&a, "node_id"), field(&a, "label")),
-                    format!("{} · {} · 出力 {} · undo_of {}", time(&a["at"]), fields(&a, &["type", "state", "ok"]), field(&a, "output"), field(&a, "undo_of")),
+                    format!(
+                        "{} · {} · 出力 {} · undo_of {}{effect}",
+                        time(&a["at"]),
+                        fields(&a, &["type", "state", "ok"]),
+                        field(&a, "output"),
+                        field(&a, "undo_of")
+                    ),
                     match status {
                         "ok" => "成功",
                         "failed" => "失敗",
