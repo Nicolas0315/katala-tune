@@ -436,6 +436,12 @@ fn unique_kb(text: &str, key: &str) -> Option<u64> {
     Some(kb)
 }
 
+/// key で始まる行（key の直後が ':' か空白か行末）が 1 つでもあるか
+fn has_key_line(text: &str, key: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_start().strip_prefix(key).is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| c == ':' || c.is_whitespace())))
+}
+
 fn nonnegative_finite(value: f64) -> bool {
     value.is_finite() && value >= 0.0
 }
@@ -531,7 +537,11 @@ pub fn parse_vmrss_kb(status_text: &str) -> Option<u64> {
 fn sum_process_rss(statuses: impl IntoIterator<Item = std::io::Result<String>>) -> Option<u64> {
     let mut total = None;
     for status in statuses {
-        let kb = parse_vmrss_kb(&status.ok()?)?;
+        let text = status.ok()?;
+        // カーネルスレッドとゾンビの status には VmRSS 行が無い（ユーザー空間の常駐メモリが無い）。
+        // これを未取得扱いにすると、通常の Linux では合計が常に未取得になるため 0 として数える。
+        // VmRSS 行があって読めない・重複する場合は従来どおり未取得にする。
+        let kb = if has_key_line(&text, "VmRSS") { parse_vmrss_kb(&text)? } else { 0 };
         total = Some(total.unwrap_or(0u64).checked_add(kb)?);
     }
     total
@@ -763,7 +773,12 @@ mod tests {
         let sum = |first: &str, second: &str| sum_process_rss([Ok(first.into()), Ok(second.into())]);
         assert_eq!(sum("VmRSS: 2 kB", "VmRSS: 3 kB"), Some(5));
         assert_eq!(sum("VmRSS: 2 kB", "VmRSS: bad kB"), None);
-        assert_eq!(sum("VmRSS: 2 kB", "Name: fixture"), None);
+        // カーネルスレッド（VmRSS 行なし）は 0 として数え、合計を未取得にしない
+        assert_eq!(sum("VmRSS: 2 kB", "Name:\tkthreadd\nState:\tS (sleeping)\n"), Some(2));
+        assert_eq!(sum_process_rss([Ok("Name:\tkworker/0:0\n".into())]), Some(0));
+        // VmRSS 行があるのに値が読めない・重複するなら未取得
+        assert_eq!(sum("VmRSS: 2 kB", "VmRSS:\n"), None);
+        assert_eq!(sum("VmRSS: 2 kB", "VmRSS: 1 kB\nVmRSS: 1 kB\n"), None);
         assert_eq!(sum(&format!("VmRSS: {} kB", u64::MAX), "VmRSS: 1 kB"), None);
         assert_eq!(sum_process_rss([]), None);
 
