@@ -19,7 +19,7 @@
 ## 残り
 
 - Docker／コンテナの使用量（`docker system df` などは Docker Desktop を起こしうるので、起こさない方法を決めてから）。
-- 全件台帳（#28 の対象台帳）への WSL の欄。
+- 全件台帳（#28 の対象台帳）への WSL の欄: source と回帰テストは下の「全件台帳の WSL 欄」で実装。実機の台帳で見た記録は未実施。
 - opt-in 時の running 確認と内部実行の間に残るOS側競合（既定無効にしているが、厳密な無起動保証が要る場合の代替API）。
 - Windows 実機の「WSL なし」の記録。
 - 判定と観測の確認の間に distro が自然に止まると `wsl -d` がそれを起動しうる競合（ミリ秒。ドキュメントに明記）。
@@ -37,3 +37,10 @@
 - P2固有の追加必須検査・holdは残っておらず、このP2差分はDraft解除可能と判断する。mergeは親の調整下で行う。上のCI成功は未解決のWindows間欠code 2の原因解明や、通常機体への配布承認を意味しない。
 - 今回の差分は内部payload・結果parser・所見・表示に限り、`Get-KtWslObservation` の明示opt-in・running再確認・停止中の拒否と `Invoke-KtWsl` の実行経路、呼出順序・回数・期限は変更していない。内部観測に入る前の admission は同じであり、P1の「最後のrunning確認後、内部実行前の自然停止」の窓を新たに広げる変更はない。厳密な無起動保証は依然として未達であり、deadlineやopt-in変更による解決を主張しない。
 - この検証結果の追補は文書のみ。実WSL操作や新しい実機受入は実施していない。P1と実機3条件の解決をこのPRのclose/merge条件に混ぜず、Issue #29 の残件として維持する。
+
+## 全件台帳の WSL 欄（2026-12-04、source と回帰テスト）
+
+- 対象台帳の行に `wsl` を足す。Windows の対象行だけ、最新 snapshot の `data.wsl` から状態を決める。対象外・Windows 以外・未観測の行は `null`。
+- 状態は `no_record`（記録なし・旧形式）、`off`（観測を有効にしていない）、`none`（WSL なし）、`list_failed`（一覧取得失敗）、`empty`（distro なし）、`observed`、`partial`（動作中なのに観測できない、または状態不明がある）。件数は 観測・停止中で未観測・内部 distro は対象外・動作中だが観測できず・状態不明 に分ける。
+- JS（`lib/ledger.js` の `wslLedger`）と Rust（`nodes::wsl_ledger`）は同じ入力 14 件で一致を確かめる（`crates/tune-core/tests/parity_ledger.rs`）。画面の台帳に WSL 列、CLI の `tune ledger` に `WSL:` を出す（`test/ledger.test.js`、`crates/tune-cli/tests/ledger.rs`）。
+- 読むのは保存済み snapshot だけで、WSL・`wsl.exe` を新たに呼ばない。実機の台帳での表示確認と、上の残り（Docker、「WSL なし」の実機、停止競合）は未実施のまま。Issue #29 は閉じない。

@@ -38,3 +38,32 @@ fn ledger_never_initializes_or_migrates_user_files() {
     assert_eq!(std::fs::read_to_string(cfg).unwrap(), r#"{"nodes":[{"id":"dev","os":"windows"}]}"#);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn ledger_shows_wsl_column_for_windows_targets() {
+    let root = std::env::temp_dir().join(format!("kt-cli-ledger-wsl-{}-{}", std::process::id(), tune_core::db::now_ms()));
+    std::fs::create_dir_all(&root).unwrap();
+    let cfg = root.join("nodes.json");
+    let data = root.join("data");
+    std::fs::write(&cfg, r#"{"nodes":[{"id":"dev","os":"windows"},{"id":"mac","os":"macos"}]}"#).unwrap();
+    let wsl = serde_json::json!({ "observation_enabled": true, "installed": true, "listed": true, "list_error": null, "distros": [
+        { "name": "a", "state": "running", "observed": true, "reason": null },
+        { "name": "b", "state": "stopped_unobserved", "observed": false, "reason": "not-running" },
+    ] });
+    let db = Store::open(&data).unwrap();
+    db.add_snapshot("dev", 10, None, None, &serde_json::json!([]), &serde_json::json!({ "wsl": wsl }), &serde_json::json!({})).unwrap();
+    db.add_snapshot("mac", 10, None, None, &serde_json::json!([]), &serde_json::json!({}), &serde_json::json!({})).unwrap();
+    drop(db);
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tune")).args(args).env("KATALA_TUNE_CONFIG", &cfg).env("KATALA_TUNE_DATA_DIR", &data).output().unwrap()
+    };
+    let json: serde_json::Value = serde_json::from_slice(&run(&["ledger", "--json"]).stdout).unwrap();
+    assert_eq!(json["rows"][0]["wsl"]["status"], "observed");
+    assert_eq!(json["rows"][0]["wsl"]["counts"]["stopped_unobserved"], 1);
+    assert_eq!(json["rows"][1]["wsl"], serde_json::Value::Null);
+    let text = String::from_utf8(run(&["ledger"]).stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[0].starts_with("dev\t対象\tonline\t-") && lines[0].ends_with("\tWSL: 観測 1・停止中で未観測 1"), "{}", lines[0]);
+    assert!(!lines[1].contains("WSL"), "{}", lines[1]);
+    std::fs::remove_dir_all(root).unwrap();
+}
