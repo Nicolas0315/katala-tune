@@ -23,7 +23,12 @@ function savedDb(s) {
   db.prepare('UPDATE metrics_retention_state SET sealed_before=?,last_now=?').run(end, end);
   const put = db.prepare("INSERT INTO metrics_history VALUES ('fixture','hour',?,?)");
   const days = s.days ?? 28;
-  for (let at = end - days * D; at < end - D; at += H) put.run(at, JSON.stringify({ [fixture.metric]: [s.base * 60, 60, s.base] }));
+  // profile: 直近24時間の各時刻と同じ時刻（日をまたいで同じ位置）の平常の値。無ければ base で一定
+  const slot = (at) => ((((at - (end - D)) / H) % 24) + 24) % 24;
+  for (let at = end - days * D; at < end - D; at += H) {
+    const v = s.profile ? s.profile[slot(at)] : s.base;
+    put.run(at, JSON.stringify({ [fixture.metric]: [v * 60, 60, v] }));
+  }
   s.recent.forEach((v, i) => { if (v !== null) put.run(end - D + i * H, JSON.stringify({ [fixture.metric]: [v * 60, 60, v] })); });
   return { raw: db, metricsBaseline: (node, metric, now) => readBaseline(db, node, metric, now) };
 }
@@ -35,6 +40,7 @@ for (const s of fixture.saved) {
     const found = baselineFindings(db, 'fixture', fixture.end + H / 2);
     assert.deepEqual(found.map((f) => f.id), s.expect_ids);
     if (s.expect_state) assert.equal(found[0].baseline.state, s.expect_state);
+    if (s.expect_title) assert.equal(found[0].title, s.expect_title);
     assert.equal(db.raw.prepare('SELECT total_changes() AS n').get().n, before, 'reading the baseline must not write');
     db.raw.close();
   });

@@ -20,6 +20,8 @@ const METRICS: [Metric; 4] = [
 ];
 /// 再読込直後の揺れを1回の測定で判定しない
 pub const MIN_AFTER: usize = 2;
+/// 小数の引き算の誤差（1.7→2.2 が 0.5000000000000002 になるなど）で、誤差幅ちょうどの変化を改善・悪化にしない（lib/action-effect.js と同じ）
+const EPS: f64 = 1e-9;
 pub const VERDICTS: [&str; 5] = ["improved", "unchanged", "worsened", "pending", "missing"];
 
 fn read(snap: &Value, path: &[&str]) -> Option<f64> {
@@ -52,9 +54,9 @@ pub fn judge_effect(before: &Value, after: &[Value], effective: bool) -> Value {
                 let good = if m.up { delta } else { -delta };
                 (
                     Some(delta),
-                    if good > m.tol {
+                    if good > m.tol + EPS {
                         "improved"
-                    } else if good < -m.tol {
+                    } else if good < -(m.tol + EPS) {
                         "worsened"
                     } else {
                         "unchanged"

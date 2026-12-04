@@ -1872,13 +1872,14 @@ impl TuneApp {
                         range
                             .filter_map(|i| {
                                 panel.rows.get(i).map(|row| {
-                                    let color = match row.tone {
+                                    let tone_color = |tone: Tone| match tone {
                                         Tone::Normal => palette::text(),
                                         Tone::Muted => palette::muted(),
                                         Tone::Good => palette::ok(),
                                         Tone::Warning => palette::warn(),
                                         Tone::Error => palette::crit(),
                                     };
+                                    let color = tone_color(row.tone);
                                     div()
                                         .id(("record", i))
                                         .h(px(68.))
@@ -1895,7 +1896,9 @@ impl TuneApp {
                                                 .items_center()
                                                 .gap_3()
                                                 .child(div().flex_1().min_w_0().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(row.title.clone()))
-                                                .child(chip(row.badge.clone(), color)),
+                                                .child(chip(row.badge.clone(), color))
+                                                // 操作の効果（#35）は成否と別のチップ。詳細の1行は切り詰められるので、そこには置かない
+                                                .when_some(row.effect.clone(), |d, (label, tone)| d.child(chip(label, tone_color(tone)))),
                                         )
                                         .child(div().mt_1().truncate().text_xs().text_color(palette::muted()).child(row.detail.replace(['\n', '\r'], " ")))
                                         .on_mouse_down(

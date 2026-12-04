@@ -108,6 +108,8 @@ pub struct Row {
     pub tone: Tone,
     /// 実行記録の行で、元に戻せるときの記録の id（元に戻す操作を持ち、まだ戻されていない成功の記録）
     pub undo: Option<String>,
+    /// 実行記録の行で、操作の効果（#35）のラベルと色。成否のチップとは別に、切り詰められない場所に出す
+    pub effect: Option<(String, Tone)>,
 }
 #[derive(Debug, Clone)]
 pub struct Panel {
@@ -278,7 +280,7 @@ fn timestamp_or_text(v: &Value) -> String {
     if v.is_number() { time(v) } else { scalar(v) }
 }
 fn row(p: &mut Panel, title: impl Into<String>, detail: impl Into<String>, badge: impl Into<String>, tone: Tone) {
-    p.rows.push(Row { title: title.into(), detail: detail.into(), badge: badge.into(), tone, undo: None });
+    p.rows.push(Row { title: title.into(), detail: detail.into(), badge: badge.into(), tone, undo: None, effect: None });
 }
 fn fact(p: &mut Panel, label: &str, value: impl ToString) {
     p.facts.push((label.into(), value.to_string()));
@@ -460,16 +462,23 @@ pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Re
             for a in actions {
                 let status = a["state"].as_str().unwrap_or("incomplete");
                 let undoable = a["ok"] == json!(true) && !a["undo"].is_null() && a["id"].as_str().is_some_and(|id| !undone.contains(id));
-                // 操作の効果（#35）。Electron 版と同じ文言（tune_core::action_effect）
-                let effect = tune_core::action_effect::effect_label(&a["effect"]).map_or_else(String::new, |(label, _)| {
-                    let summary = tune_core::action_effect::effect_summary(&a["effect"]);
-                    if summary.is_empty() { format!(" · 効果 {label}") } else { format!(" · 効果 {label}（{summary}）") }
+                // 操作の効果（#35）。Electron 版と同じ文言（tune_core::action_effect）。ラベルは成否と別のチップに、要約は詳細の先頭に置く
+                let effect = tune_core::action_effect::effect_label(&a["effect"]).map(|(label, tone)| {
+                    let tone = match tone {
+                        "green" => Tone::Good,
+                        "red" => Tone::Error,
+                        "orange" => Tone::Warning,
+                        _ => Tone::Muted,
+                    };
+                    (label.to_string(), tone)
                 });
+                let summary = tune_core::action_effect::effect_summary(&a["effect"]);
+                let lead = if summary.is_empty() { String::new() } else { format!("効果 {summary} · ") };
                 row(
                     &mut p,
                     format!("操作 · {} · {}", field(&a, "node_id"), field(&a, "label")),
                     format!(
-                        "{} · {} · 出力 {} · undo_of {}{effect}",
+                        "{lead}{} · {} · 出力 {} · undo_of {}",
                         time(&a["at"]),
                         fields(&a, &["type", "state", "ok"]),
                         field(&a, "output"),
@@ -482,8 +491,11 @@ pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Re
                     },
                     state(&json!(status)),
                 );
-                if undoable && let Some(r) = p.rows.last_mut() {
-                    r.undo = a["id"].as_str().map(str::to_string);
+                if let Some(r) = p.rows.last_mut() {
+                    if undoable {
+                        r.undo = a["id"].as_str().map(str::to_string);
+                    }
+                    r.effect = effect;
                 }
             }
             p.note.push_str(
@@ -493,7 +505,10 @@ pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Re
     }
     if !matches!(page, Page::Logs | Page::Ai | Page::Topology) && !query.is_empty() {
         let q = query.to_lowercase();
-        p.rows.retain(|r| format!("{} {} {}", r.title, r.detail, r.badge).to_lowercase().contains(&q));
+        p.rows.retain(|r| {
+            let effect = r.effect.as_ref().map_or("", |(label, _)| label.as_str());
+            format!("{} {} {} {effect}", r.title, r.detail, r.badge).to_lowercase().contains(&q)
+        });
         p.note.push_str(" 検索はこの取得範囲の表示レコードのみ。上部の集計値は検索前です。");
     }
     let shown = p.rows.len();
