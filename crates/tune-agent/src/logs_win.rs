@@ -387,12 +387,14 @@ function Get-WinEvent {
 }
 
 #[cfg(windows)]
-pub(crate) fn health_counts() -> [(&'static str, Option<usize>); 3] {
+pub(crate) fn health_counts() -> impl Iterator<Item = (&'static str, Option<usize>)> {
     let errors = "*[System[(Level=1 or Level=2) and TimeCreated[timediff(@SystemTime)<=86400000]]]";
     let dirty = "*[System[(EventID=41 or EventID=6008) and TimeCreated[timediff(@SystemTime)<=604800000]]]";
     [
-        ("dirty_boots_7d", eventlog::health_count("System", dirty, usize::MAX, false)),
-        ("sys_errors_24h", eventlog::health_count("System", errors, 2000, false)),
-        ("app_crashes_24h", eventlog::health_count("Application", errors, 2000, true)),
+        ("dirty_boots_7d", "System", dirty, usize::MAX, false),
+        ("sys_errors_24h", "System", errors, 2000, false),
+        ("app_crashes_24h", "Application", errors, 2000, true),
     ]
+    .into_iter()
+    .map(|(key, channel, xpath, limit, crashes)| (key, eventlog::health_count(channel, xpath, limit, crashes)))
 }

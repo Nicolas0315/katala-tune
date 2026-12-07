@@ -159,24 +159,6 @@ pub fn report() {
     println!("fleet_light_windows_health_v1");
     println!("KV host={}", gethostname::gethostname().to_string_lossy());
     println!("KV uptime_h={}", (unsafe { GetTickCount64() } as f64 / 3_600_000.).round_ties_even());
-    for (name, data) in [("process", process_counts().ok()), ("tcp", tcp_counts()), ("windows", hung_windows().map(|v| vec![("hung_windows", v)]))] {
-        match data {
-            Some(values) => {
-                if name == "process" && !values.iter().any(|v| v.0 == "procs") {
-                    failures.insert("process");
-                }
-                if name == "process" && !values.iter().any(|v| v.0 == "herdr_servers") {
-                    failures.insert("herdr");
-                }
-                for (key, value) in values {
-                    println!("KV {key}={value}");
-                }
-            }
-            None => {
-                failures.insert(name);
-            }
-        }
-    }
     if let Some(mem) = tune_windows_metrics::physical_memory() {
         println!("KV mem_free_gb={:.1}", (mem.available_bytes as f64 / 1073741824. * 10.).round_ties_even() / 10.);
     } else {
@@ -191,6 +173,28 @@ pub fn report() {
         println!("KV sysdrive_free_gb={}", (free as f64 / 1073741824.).round_ties_even());
     } else {
         failures.insert("disk");
+    }
+    if let Some(values) = tcp_counts() {
+        for (key, value) in values {
+            println!("KV {key}={value}");
+        }
+    } else {
+        failures.insert("tcp");
+    }
+    if let Some(n) = hung_windows() {
+        println!("KV hung_windows={n}");
+    } else {
+        failures.insert("windows");
+    }
+    // Publish fast measurements before a potentially stalled COM or event provider.
+    let processes = process_counts().unwrap_or_default();
+    for (key, source) in [("procs", "process"), ("herdr_servers", "herdr")] {
+        if !processes.iter().any(|v| v.0 == key) {
+            failures.insert(source);
+        }
+    }
+    for (key, value) in processes {
+        println!("KV {key}={value}");
     }
     for (key, n) in crate::logs_win::health_counts() {
         if let Some(n) = n {
