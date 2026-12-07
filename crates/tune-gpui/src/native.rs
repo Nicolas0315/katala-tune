@@ -475,6 +475,7 @@ struct TuneApp {
     query: String,
     log_level: LogLevel,
     search: Entity<SearchInput>,
+    pair_form: Option<(Entity<SearchInput>, Entity<SearchInput>)>,
     focus: FocusHandle,
     selected_row: Option<usize>,
     scroll: UniformListScrollHandle,
@@ -574,6 +575,7 @@ impl TuneApp {
             query: String::new(),
             log_level: LogLevel::All,
             search,
+            pair_form: None,
             focus,
             selected_row: None,
             scroll: UniformListScrollHandle::new(),
@@ -725,6 +727,7 @@ impl TuneApp {
         }
         self.live_notice = None;
         self.live.take_notice();
+        self.clear_pair_form(cx);
         self.page = page;
         self.selected = selected;
         self.query.clear();
@@ -1802,6 +1805,9 @@ impl TuneApp {
             );
         }
         let mut body = div().flex_1().min_h_0().flex().flex_col().child(toolbar);
+        if self.page == Page::Link {
+            body = body.child(self.pairing(cx));
+        }
         if self.page == Page::Logs {
             let mut levels = div().flex().gap_2().px_5().pb_3();
             for (i, level) in LogLevel::ALL.into_iter().enumerate() {
@@ -2178,6 +2184,70 @@ impl TuneApp {
                     }),
             )
             .child(self.record_panel(cx))
+    }
+
+    fn clear_pair_form(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, code)) = self.pair_form.take() {
+            code.update(cx, |field, cx| field.reset("", cx));
+        }
+    }
+
+    fn submit_pair(&mut self, cx: &mut Context<Self>) {
+        let Some((host, code)) = self.pair_form.as_ref() else { return };
+        let addr = host.read(cx).text().trim().to_owned();
+        let code = tune_link::pair::Code::parse(code.read(cx).text());
+        self.clear_pair_form(cx);
+        let endpoint = tune_link::client::split_addr(&addr, tune_link::PAIR_PORT).ok().filter(|(host, port)| {
+            !host.is_empty() && *port != 0 && addr.len() <= 255 && addr.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-:[]".contains(&c))
+        });
+        let mut job = self.collection.borrow_mut();
+        let result = match (endpoint, code) {
+            (Some((host, port)), Some(code)) if !self.probing => self.monitor.start_pair_from_ui(&mut job, format!("{host}:{port}"), code, &self.gate),
+            (None, _) => Err("相手機のホスト名またはアドレスとポートを確認してください".into()),
+            (_, None) => Err("相手機に表示された6桁のコードを入力してください".into()),
+            _ => Err("現在の収集が終わってから実行してください".into()),
+        };
+        if let Err(error) = result {
+            self.notice = Some(error);
+        }
+        cx.notify();
+    }
+
+    fn pairing(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let section = div().px_5().pb_3().flex().flex_col().gap_2();
+        let button = |label: &'static str| div().id(label).px_3().py_2().rounded_md().bg(palette::card()).text_sm().cursor_pointer().child(label);
+        if let Some((host, code)) = &self.pair_form {
+            section
+                .child(div().text_sm().child("相手機で tune-agent pair を開き、待受先と6桁のコードを入力してください。"))
+                .child(div().flex().gap_2().child(div().flex_1().min_w_0().child(host.clone())).child(div().w(px(145.)).child(code.clone())))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("やめる").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, cx| {
+                                app.clear_pair_form(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(button("送信先を確認").on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.submit_pair(cx)))),
+                )
+        } else {
+            section.child(div().child(button("機体をペア登録…").on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|app, _, window, cx| {
+                    if app.probing || app.collection.borrow().running.is_some() {
+                        return;
+                    }
+                    let host = cx.new(|cx| SearchInput::field("相手機のホスト名または IP[:port]", false, cx));
+                    let code = cx.new(|cx| SearchInput::field("一時コード", true, cx));
+                    host.read(cx).focus_handle(cx).focus(window);
+                    app.pair_form = Some((host, code));
+                    cx.notify();
+                }),
+            )))
+        }
     }
 
     fn copy_record(&self, cx: &mut Context<Self>) {

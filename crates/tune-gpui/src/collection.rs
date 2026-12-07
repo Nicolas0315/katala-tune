@@ -21,6 +21,7 @@ pub enum Kind {
     Specs,
     Network(bool),
     LinkHello,
+    LinkPair,
 }
 impl Kind {
     pub fn label(self) -> &'static str {
@@ -30,6 +31,7 @@ impl Kind {
             Self::Inventory => "道具の棚卸し",
             Self::Ai => "AI取り込み",
             Self::Specs => "詳細仕様の収集",
+            Self::LinkPair => "tune-agent のペアリング",
             Self::LinkHello => "tune-agent の応答確認",
             Self::Network(false) => "接続設定の確認",
             Self::Network(true) => "外部到達の診断",
@@ -134,6 +136,34 @@ impl Receipt {
             agent: None,
             undo: None,
         });
+    }
+    pub async fn link_pair(dir: &std::path::Path, addr: String, code: tune_link::pair::Code, confirm: tune_core::engine::Confirm) -> Self {
+        let mut receipt = Self::from_result(Kind::LinkPair, &json!({"results":[]}), vec![]);
+        let endpoint = json!({"node_id":addr});
+        if !confirm("tune-agent とペアリング".into(), format!("送信先 {addr}。相手機に表示されたコードを使い、双方の機体名と公開鍵をペア登録します。")).await
+        {
+            receipt.add(&endpoint, Outcome::Skipped, "取り消しました");
+            return receipt;
+        }
+        let name = tune_link::client::console_name(&tune_core::nodes::local_host());
+        match tune_link::client::pair(&addr, &code, dir, &name).await {
+            Ok(peer) => receipt.add(
+                &json!({"node_id":peer.name(),"fingerprint":peer.fingerprint()}),
+                Outcome::Complete,
+                &format!("ペア登録しました · 指紋 {}", peer.fingerprint()),
+            ),
+            Err(error) => {
+                let reason = match error {
+                    tune_link::Error::WrongCode { remaining } => format!("コードが一致しません。あと {remaining} 回"),
+                    tune_link::Error::Refused(reason) => reason.to_string(),
+                    tune_link::Error::Store(_) => "機体の鍵または台帳を保存できません".into(),
+                    tune_link::Error::Timeout => "ペアリングの時間切れです".into(),
+                    _ => "指定した相手との接続または認証に失敗しました".into(),
+                };
+                receipt.add(&endpoint, Outcome::Failed, &reason);
+            }
+        }
+        receipt
     }
     pub async fn link_hello(dir: &std::path::Path, peer: &tune_link::peers::Peer) -> Self {
         let kind = Kind::LinkHello;
@@ -439,7 +469,7 @@ fn select(kind: Kind, nodes: &[Node], ids: Option<&[String]>) -> Result<(Vec<Nod
 
 /// Called on the job's background thread, never from navigation or rendering.
 pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, progress: Progress) -> Receipt {
-    if kind == Kind::LinkHello {
+    if matches!(kind, Kind::LinkHello | Kind::LinkPair) {
         return Receipt::error(kind, "ペア済みの機体を1台選択してください");
     }
     let cfg = engine.reload_config();
@@ -470,7 +500,7 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
         return Receipt::from_result(kind, &json!({if kind == Kind::Specs { "nodes" } else { "results" }: []}), excluded);
     }
     let mut value = match kind {
-        Kind::LinkHello => unreachable!("hello requires a selected peer"),
+        Kind::LinkHello | Kind::LinkPair => unreachable!("hello requires a selected peer"),
         Kind::Network(_) => unreachable!("network jobs return through the sequential worker"),
         Kind::Probe => engine.run_probe(ids, false).await,
         Kind::Logs => engine.sync_logs(targets.clone()).await,
@@ -533,6 +563,72 @@ where
 mod tests {
     use super::*;
     use tune_core::engine::NoHost;
+
+    #[tokio::test]
+    async fn manual_pair_waits_for_confirmation_and_only_registers_the_approved_peer_in_this_profile() {
+        use std::time::{Duration, Instant};
+        use tokio::net::TcpListener;
+        use tune_link::{
+            frame::Framed,
+            keys::DeviceKeys,
+            pair::{self, Code, PairWindow},
+            peers::{Peer, PeerStore, Role},
+        };
+
+        let root = std::env::temp_dir().join(format!("gpui-pair-{}-{}", std::process::id(), tune_link::now_ms()));
+        let console = root.join("preview").join("link");
+        let other = root.join("other").join("link");
+        let agent_dir = root.join("agent");
+        let keys = DeviceKeys::generate().unwrap();
+        let fingerprint = keys.fingerprint();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let mut window = PairWindow::new(Code::generate().unwrap(), Instant::now());
+
+        for approve in [false, true] {
+            let gate = crate::gate::Gate::new(|| {});
+            let confirm = gate.confirm();
+            let code = Code::parse(&window.code().grouped()).unwrap();
+            let active_dir = console.clone();
+            let endpoint = addr.clone();
+            let request = tokio::spawn(async move { Receipt::link_pair(&active_dir, endpoint, code, confirm).await });
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while gate.pending().is_none() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            let shown = gate.pending().unwrap();
+            assert!(shown.detail.contains(&addr));
+            assert!(!shown.detail.contains(window.code().grouped().as_str()));
+            assert!(!console.exists());
+            assert!(tokio::time::timeout(Duration::from_millis(20), listener.accept()).await.is_err());
+            gate.answer(approve);
+            if approve {
+                let (socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
+                pair::respond(&mut Framed::new(socket), &mut window, &keys, "fixture-agent", 47231, |_, card| {
+                    PeerStore::new(&agent_dir).add(Peer { role: Role::Console, card: card.clone(), paired_at: tune_link::now_ms(), addr: None })
+                })
+                .await
+                .unwrap();
+            }
+            let receipt = request.await.unwrap();
+            assert_eq!((receipt.complete, receipt.skipped), (usize::from(approve), usize::from(!approve)));
+            assert!(!receipt.copy_text().contains(window.code().grouped().as_str()));
+            if approve {
+                assert!(receipt.copy_text().contains(&fingerprint));
+            }
+            assert_eq!(PeerStore::new(&console).list().unwrap().len(), usize::from(approve));
+            assert_eq!(PeerStore::new(&agent_dir).list().unwrap().len(), usize::from(approve));
+            assert!(!other.exists());
+        }
+        drop(listener);
+        let failed = Receipt::link_pair(&console, addr, Code::generate().unwrap(), Box::new(|_, _| Box::pin(async { true }))).await;
+        assert_eq!(failed.failed, 1);
+        assert_eq!(PeerStore::new(&console).list().unwrap().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn source_errors_and_null_slots_are_not_complete_log_results() {

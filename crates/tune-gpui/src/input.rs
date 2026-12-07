@@ -7,6 +7,7 @@ use gpui::{
     actions, div, fill, point, prelude::*, px, relative, rgb, size,
 };
 use std::ops::Range;
+use zeroize::Zeroize;
 
 actions!(search, [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Submit]);
 pub struct Submitted;
@@ -35,6 +36,7 @@ pub fn bind_keys(cx: &mut App) {
 
 pub struct SearchInput {
     buffer: Buffer,
+    masked: bool,
     focus: FocusHandle,
     placeholder: SharedString,
     layout: Option<ShapedLine>,
@@ -50,8 +52,18 @@ impl Focusable for SearchInput {
 }
 impl SearchInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        Self::field("検索", false, cx)
+    }
+    pub fn field(placeholder: &'static str, masked: bool, cx: &mut Context<Self>) -> Self {
         Self {
-            buffer: Buffer::default(), focus: cx.focus_handle(), placeholder: "検索".into(), layout: None, bounds: None, scroll_x: px(0.), selecting: false
+            buffer: Buffer::default(),
+            masked,
+            focus: cx.focus_handle(),
+            placeholder: placeholder.into(),
+            layout: None,
+            bounds: None,
+            scroll_x: px(0.),
+            selecting: false,
         }
     }
     pub fn text(&self) -> &str {
@@ -61,19 +73,40 @@ impl SearchInput {
         self.buffer.marked.is_some()
     }
     pub fn reset(&mut self, placeholder: &str, cx: &mut Context<Self>) {
+        if self.masked {
+            self.buffer.content.zeroize();
+        }
         self.buffer = Buffer::default();
         self.placeholder = placeholder.to_owned().into();
         self.layout = None;
         self.scroll_x = px(0.);
         cx.notify();
     }
+    fn replace(&mut self, range: Option<Range<usize>>, text: &str, mark: Option<Option<Range<usize>>>) {
+        if self.masked {
+            let selection = range.clone().map(|r| self.buffer.utf16_range(r)).or_else(|| self.buffer.marked.clone()).unwrap_or_else(|| self.buffer.selection());
+            if !text.bytes().all(|c| c.is_ascii_digit() || c == b' ' || c == b'-') || self.buffer.content.len() - selection.len() + text.len() > 8 {
+                return;
+            }
+        }
+        self.buffer.replace(range, text, mark);
+    }
     fn index_at(&self, point: Point<Pixels>) -> usize {
         if self.buffer.content.is_empty() {
             return 0;
         }
         match (&self.layout, self.bounds) {
-            (Some(line), Some(bounds)) if line.text.as_ref() == self.buffer.content => line.closest_index_for_x(point.x - bounds.left() + self.scroll_x),
+            (Some(line), Some(bounds)) if (self.masked && line.text.len() == self.buffer.content.len()) || line.text.as_ref() == self.buffer.content => {
+                line.closest_index_for_x(point.x - bounds.left() + self.scroll_x)
+            }
             _ => 0,
+        }
+    }
+}
+impl Drop for SearchInput {
+    fn drop(&mut self) {
+        if self.masked {
+            self.buffer.content.zeroize();
         }
     }
 }
@@ -81,7 +114,7 @@ impl EntityInputHandler for SearchInput {
     fn text_for_range(&mut self, range: Range<usize>, actual: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
         let range = self.buffer.utf16_range(range);
         *actual = Some(self.buffer.to_utf16(range.start)..self.buffer.to_utf16(range.end));
-        Some(self.buffer.content[range].into())
+        Some(if self.masked { "*".repeat(range.len()) } else { self.buffer.content[range].into() })
     }
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
         let s = self.buffer.selection();
@@ -95,7 +128,7 @@ impl EntityInputHandler for SearchInput {
         cx.notify();
     }
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.replace(range, text, None);
+        self.replace(range, text, None);
         cx.notify();
     }
     fn replace_and_mark_text_in_range(
@@ -106,7 +139,7 @@ impl EntityInputHandler for SearchInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.buffer.replace(range, text, Some(selected));
+        self.replace(range, text, Some(selected));
         cx.notify();
     }
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
@@ -164,7 +197,13 @@ impl Element for InputLine {
     ) -> PaintedLine {
         let input = self.0.read(cx);
         let style = window.text_style();
-        let content: SharedString = if input.buffer.content.is_empty() { input.placeholder.clone() } else { input.buffer.content.clone().into() };
+        let content: SharedString = if input.buffer.content.is_empty() {
+            input.placeholder.clone()
+        } else if input.masked {
+            "*".repeat(input.buffer.content.len()).into()
+        } else {
+            input.buffer.content.clone().into()
+        };
         let run = TextRun {
             len: content.len(),
             font: style.font(),
@@ -279,13 +318,13 @@ impl Render for SearchInput {
             }))
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
                 let r = this.buffer.selection();
-                if !r.is_empty() {
+                if !this.masked && !r.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.buffer.content[r].into()));
                 }
             }))
             .on_action(cx.listener(|this, _: &Cut, _, cx| {
                 let r = this.buffer.selection();
-                if !r.is_empty() {
+                if !this.masked && !r.is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(this.buffer.content[r].into()));
                     this.buffer.replace(None, "", None);
                     cx.notify();
@@ -293,7 +332,7 @@ impl Render for SearchInput {
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    this.buffer.replace(None, &text, None);
+                    this.replace(None, &text, None);
                     cx.notify();
                 }
             }))
