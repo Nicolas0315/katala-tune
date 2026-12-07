@@ -226,9 +226,9 @@ fn preflight(request: &RemoteRequest, deadline: Instant) -> Result<usize, Native
         {
             return Err(NativeReaderError::Policy);
         }
-        cost = cost
-            .checked_add(path_cost(root, &checkout.relative_path).checked_mul(2).and_then(|n| n.checked_add(1)).ok_or(NativeReaderError::Limit)?)
-            .ok_or(NativeReaderError::Limit)?;
+        let checkout_cost =
+            if windows { path_cost(root, &checkout.relative_path).checked_mul(2).and_then(|n| n.checked_add(1)).ok_or(NativeReaderError::Limit)? } else { 1 };
+        cost = cost.checked_add(checkout_cost).ok_or(NativeReaderError::Limit)?;
         for file in &checkout.manifests {
             time_left(deadline)?;
             let selected_path =
@@ -247,7 +247,7 @@ fn preflight(request: &RemoteRequest, deadline: Instant) -> Result<usize, Native
                 return Err(NativeReaderError::Limit);
             }
             raw_bytes = raw_bytes.checked_add(file.bytes).filter(|n| *n <= request.limits.stdout_bytes).ok_or(NativeReaderError::Limit)?;
-            cost = cost.checked_add(path_cost(root, &selected_path)).ok_or(NativeReaderError::Limit)?;
+            cost = cost.checked_add(if windows { path_cost(root, &selected_path) } else { 1 }).ok_or(NativeReaderError::Limit)?;
             if cost > request.limits.entries_per_environment {
                 return Err(NativeReaderError::Limit);
             }
