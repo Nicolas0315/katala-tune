@@ -527,7 +527,8 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
             return Receipt::error(kind, "読み取る機体を1台指定してください");
         };
         let selected = match tune_core::capabilities::select(&cfg.nodes, std::slice::from_ref(id)) {
-            Ok(selected) => selected,
+            Ok(selected) if selected.len() == 1 => selected,
+            Ok(_) => return Receipt::error(kind, "機体IDが台帳内で重複しています。対象を1台に特定できません"),
             Err(error) => return Receipt::error(kind, &error),
         };
         return match tune_core::capabilities::check(&selected).await {
@@ -876,8 +877,16 @@ mod tests {
             assert_eq!(result.failed, 1);
             assert!(result.maintenance.is_none());
         }
-        let denied = run(engine, Kind::Maintenance, Some(vec!["fixture".into()]), Progress::default()).await;
+        let denied = run(engine.clone(), Kind::Maintenance, Some(vec!["fixture".into()]), Progress::default()).await;
         assert!(denied.copy_text().contains("台帳で firmware 調査を停止しています"));
+        std::fs::write(
+            &config,
+            json!({"nodes":[{"id":"dup","os":"macos","alias":"first.invalid"},{"id":"dup","os":"windows","alias":"second.invalid"}]}).to_string(),
+        )
+        .unwrap();
+        let ambiguous = run(engine, Kind::Maintenance, Some(vec!["dup".into()]), Progress::default()).await;
+        assert!(ambiguous.copy_text().contains("機体IDが台帳内で重複"));
+        assert!(ambiguous.maintenance.is_none());
     }
     struct NetworkFake;
     impl tune_core::collect::Runner for NetworkFake {
