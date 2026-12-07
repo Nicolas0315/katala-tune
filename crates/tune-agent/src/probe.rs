@@ -116,7 +116,11 @@ async fn windows_probe() -> Result<Value, String> {
     let path = f.to_string_lossy().into_owned();
     let r = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path], None, Duration::from_secs(120)).await;
     let _ = std::fs::remove_file(&f);
-    let mut data = last_json_line(&r.out).ok_or_else(|| if r.err.is_empty() { "調査の結果が無い".to_string() } else { r.err.clone() })?;
+    let mut data = last_json_line(&r.out).ok_or_else(|| match (r.err.is_empty(), r.ok) {
+        (false, _) => r.err,
+        (true, false) => "Windows の調査に失敗した".to_string(),
+        (true, true) => "調査の結果が無い".to_string(),
+    })?;
     if data.get("bench").is_none_or(Value::is_null) {
         let b = run("python", &["-c", BENCH_PY], None, Duration::from_secs(60)).await;
         if let (Some(bj), Value::Object(m)) = (last_json_line(&b.out), &mut data) {
