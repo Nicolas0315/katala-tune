@@ -3,7 +3,11 @@ use super::{Event, EventLog};
 use std::{collections::HashMap, ptr};
 use windows_sys::Win32::{
     Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, GetLastError},
-    System::EventLog::*,
+    Globalization::SetThreadUILanguage,
+    System::{
+        Console::{GetConsoleOutputCP, GetConsoleProcessList, SetConsoleOutputCP},
+        EventLog::*,
+    },
 };
 
 struct Handle(EVT_HANDLE);
@@ -18,12 +22,58 @@ impl Drop for Handle {
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
+// Windows PowerShell selects its event provider language with SetThreadUILanguage(0)
+// after configuring the log transport for UTF-8. Let Windows choose the language
+// from the machine's installed resources using the same console filter.
+#[allow(unsafe_code)]
+pub fn locale_worker() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    let mut attached = 0;
+    // CREATE_NO_WINDOW gives this helper its own invisible console. A direct
+    // invocation attached to an existing shell must leave that console alone.
+    unsafe {
+        let original = GetConsoleOutputCP();
+        if original == 0 || GetConsoleProcessList(&mut attached, 1) != 1 || attached != std::process::id() || SetConsoleOutputCP(65001) == 0 {
+            return ExitCode::FAILURE;
+        }
+        let locale = SetThreadUILanguage(0);
+        if SetConsoleOutputCP(original) == 0 || locale == 0 {
+            return ExitCode::FAILURE;
+        }
+        println!("{locale}");
+    }
+    ExitCode::SUCCESS
+}
+
+#[allow(unsafe_code)]
+fn provider_locale() -> Option<u32> {
+    use std::{os::windows::process::CommandExt, process::Command};
+    // The SSH launcher may already have a UTF-8 console. Only thread-local
+    // language selection is needed in that case.
+    if unsafe { GetConsoleOutputCP() } == 65001 {
+        return Some(u32::from(unsafe { SetThreadUILanguage(0) })).filter(|&id| id != 0);
+    }
+    let output = Command::new(std::env::current_exe().ok()?).arg("logs-locale").creation_flags(0x0800_0000).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let locale: u16 = std::str::from_utf8(&output.stdout).ok()?.trim().parse().ok()?;
+    (locale != 0).then_some(u32::from(locale))
+}
+
+fn terminated(buffer: &[u16], used: usize) -> Option<&[u16]> {
+    let written = buffer.get(..used)?;
+    let end = written.iter().position(|&unit| unit == 0)?;
+    Some(&written[..end])
+}
+
 const MAX_UNITS: usize = 524288;
 fn error(code: u32) -> &'static str {
     if code == ERROR_ACCESS_DENIED { "no-permission" } else { "event-log-read-failed" }
 }
 #[derive(Default)]
 pub(super) struct Windows {
+    locale: Option<u32>,
     publishers: HashMap<String, Option<Handle>>,
 }
 #[allow(unsafe_code)]
@@ -43,14 +93,14 @@ impl Windows {
             if EvtRender(0, e.0, EvtRenderEventXml, bytes, buf.as_mut_ptr().cast(), &mut bytes, &mut count) == 0 {
                 return Err("event-log-render-failed");
             }
-            String::from_utf16(buf.strip_suffix(&[0]).unwrap_or(&buf)).map_err(|_| "event-log-render-failed")
+            String::from_utf16(terminated(&buf, (bytes / 2) as usize).ok_or("event-log-render-failed")?).map_err(|_| "event-log-render-failed")
         }
     }
     fn message(&mut self, provider: &str, e: &Handle) -> Option<String> {
         let entry = self.publishers.entry(provider.to_owned()).or_insert_with(|| {
             let id = wide(provider);
             // SAFETY: id is NUL-terminated and EvtClose owns the returned handle.
-            let h = unsafe { EvtOpenPublisherMetadata(0, id.as_ptr(), ptr::null(), 0, 0) };
+            let h = unsafe { EvtOpenPublisherMetadata(0, id.as_ptr(), ptr::null(), self.locale?, 0) };
             (h != 0).then(|| Handle(h))
         });
         let metadata = entry.as_ref()?;
@@ -68,13 +118,16 @@ impl Windows {
             if EvtFormatMessage(metadata.0, e.0, 0, 0, ptr::null(), EvtFormatMessageEvent, chars, buf.as_mut_ptr(), &mut chars) == 0 {
                 return None;
             }
-            Some(String::from_utf16_lossy(buf.strip_suffix(&[0]).unwrap_or(&buf)))
+            Some(String::from_utf16_lossy(terminated(&buf, chars as usize)?))
         }
     }
 }
 #[allow(unsafe_code)]
 impl EventLog for Windows {
     fn query(&mut self, channel: &str, filter: &str, newest: bool, limit: usize) -> Result<Vec<Event>, &'static str> {
+        if channel != "Security" && self.locale.is_none() {
+            self.locale = Some(provider_locale().ok_or("event-log-render-failed")?);
+        }
         let name = wide(channel);
         let xpath = wide(filter);
         // SAFETY: both strings live through the fixed local channel query.
@@ -153,5 +206,16 @@ impl EventLog for Windows {
             }
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminated;
+    #[test]
+    fn decodes_one_windows_string_within_reported_units() {
+        assert_eq!(terminated(&[65, 0, 0, 88], 3), Some([65].as_slice()));
+        assert_eq!(terminated(&[65, 66, 0], 2), None);
+        assert_eq!(terminated(&[65, 0], 3), None);
     }
 }

@@ -211,11 +211,14 @@ fn neon(dir: &Path, offset: i64) -> Value {
 }
 
 #[cfg(windows)]
+pub use eventlog::locale_worker;
+
+#[cfg(windows)]
 pub fn run(args: &[String]) -> std::process::ExitCode {
     let parse = |s: &str| s.parse::<i64>().ok().filter(|n| n.to_string() == s);
     let options = args.iter().skip(1).map(|s| parse(s)).collect::<Option<Vec<_>>>();
     let Some(options) = options else { return std::process::ExitCode::from(2) };
-    // No subprocesses are used. This fixed deadline also covers blocking event
+    // This deadline covers locale selection as well as blocking event
     // providers, filesystem reads and stdout when a controller disconnects.
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_secs(80));
