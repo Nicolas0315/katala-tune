@@ -26,11 +26,12 @@ zeroize = "1"
 
 # sample（ライブ表示のサンプラー）の性能カウンタ・プロセス一覧。Tauri・tokio がすでに使っている版（Cargo.lock に既にある）
 [target.'cfg(windows)'.dependencies]
+tune-log-text.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 windows = { version = "0.61.3", features = ["Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Rpc", "Win32_System_Variant", "Win32_System_Wmi"] }
 winreg = "0.56"
 roxmltree = "0.20"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Wdk_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_EventLog", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading", "Wdk_System_SystemInformation"] }
 
 # macOS の sample（sysctl・libproc・getifaddrs の宣言と構造体）。tokio などがすでに使っている版（Cargo.lock に既にある）
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -42,3 +43,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true
+
+[target.'cfg(not(windows))'.dev-dependencies]
+chrono = { version="0.4", default-features=false, features=["clock"] }
+tune-log-text.workspace = true

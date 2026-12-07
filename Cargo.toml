@@ -5,6 +5,7 @@ resolver = "3"
 members = [
     "crates/tune-core",
     "crates/tune-volume",
+    "crates/tune-log-text",
     "crates/tune-codex-limits",
     "crates/tune-repo-hygiene",
     "crates/tune-ai-sessions",
@@ -27,6 +28,7 @@ rust-version = "1.90"
 publish = false
 
 [workspace.dependencies]
+tune-log-text = { path = "crates/tune-log-text" }
 tune-ai-sessions = { path = "crates/tune-ai-sessions" }
 tune-repo-hygiene = { path = "crates/tune-repo-hygiene" }
 tune-codex-limits = { path = "crates/tune-codex-limits" }

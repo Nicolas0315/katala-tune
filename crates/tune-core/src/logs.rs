@@ -1,14 +1,11 @@
 //! 各機体のログを前回の続きから取り込む。読み取り専用。仕様は lib/logs.js。
 //! 取り込みは (node, source, uid) で一意なので、同じ範囲を読み直しても重複しない（失敗したら次回やり直せばよい）。
 
-use std::borrow::Cow;
-use std::sync::LazyLock;
 use std::time::Duration;
 
-use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::collect::{self, RunResult, WIN_LOGONS, WIN_LOGS, last_json_line, node_ssh_args};
+use crate::collect::{self, RunResult, last_json_line, node_ssh_args};
 use crate::db::{LogRow, Store, now_ms};
 use crate::js::{self, Obj, get, present, string, truthy};
 use crate::nodes::Node;
@@ -25,73 +22,17 @@ pub async fn local_report(_: [i64; 3], _: bool) -> Result<Value, String> {
     Err("local Mac logs require macOS".into())
 }
 
-pub const MAX_MESSAGE: usize = 1000;
+pub use tune_log_text::{MAX_MESSAGE, redact};
 /// 1行が表す実際の件数の上限（probe が同種の繰り返しを count にまとめて返す。壊れた値で DB の合計が桁あふれしないように）
 pub const MAX_OCCURRENCES: f64 = 1_000_000_000.0;
 
-fn re(p: &str) -> Regex {
-    Regex::new(&p.replace("{WS}", js::WS)).expect("regex")
-}
-
-// 秘密らしいものを伏せる。ログは機体の外へ出る前提で扱う。
-// JS の \b・\d・\s・大文字小文字無視（i）は ASCII／JS の空白の意味に合わせて書き換えてある
-static REDACT: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    vec![
-        (re(r"(?-u:\b)(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "<github-token>"),
-        (re(r"(?-u:\b)sk-[A-Za-z0-9_-]{16,}"), "<api-key>"),
-        (re(r"(?-u:\b)(AKIA|ASIA)[0-9A-Z]{16}(?-u:\b)"), "<aws-key>"),
-        (re(r"(?-u:\b)ops_[A-Za-z0-9_-]{20,}"), "<op-token>"),
-        (re(r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "<jwt>"),
-        (re(r"((?i-u:Bearer|Basic))[{WS}]+[A-Za-z0-9._~+/=-]{12,}"), "${1} <redacted>"),
-        (
-            re(r#"(?-u:\b)((?i-u:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key))([{WS}]*[=:][{WS}]*)("[^"]*"|'[^']*'|[^{WS}]+)"#),
-            "${1}${2}<redacted>",
-        ),
-    ]
-});
-
-/// 秘密らしい値を伏せ、1,000 文字（UTF-16 単位）で切る
-pub fn redact(s: &str) -> String {
-    let mut out = Cow::Borrowed(s);
-    for (re, rep) in REDACT.iter() {
-        // マッチしない規則では入力を借りたままにし、文字列全体のコピーを避ける。
-        if let Cow::Owned(next) = re.replace_all(&out, *rep) {
-            out = Cow::Owned(next);
-        }
-    }
-    if js::len16(&out) > MAX_MESSAGE { js::slice16(&out, MAX_MESSAGE) + "…" } else { out.into_owned() }
-}
-
-static FP: LazyLock<[Regex; 6]> = LazyLock::new(|| {
-    [
-        re(r"\{?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\}?"),
-        re(r"0x[0-9a-f]+"),
-        re(r#"[a-z]:\\[^{WS}"']+|/(?:users|home|private|var|tmp|applications|library|system)/[^{WS}"']*"#),
-        re(r#""[^"]*"|'[^']*'"#),
-        re(r"[0-9]+(\.[0-9]+)?"),
-        re(r"[{WS}]+"),
-    ]
-});
-
 /// 同種のログをまとめる鍵。GUID・16進・数字・パス・引用符の中身を伏せてからハッシュする
 pub fn fingerprint(source: &str, provider: Option<&Value>, event_id: Option<&Value>, message: &str) -> String {
-    let norm = normalized_message(message);
+    let norm = tune_log_text::normalized_message(message);
     let part = |v: Option<&Value>| if present(v) { string(v) } else { String::new() };
     let key = format!("{source}|{}|{}|{norm}", part(provider), part(event_id));
     let hex = sha1_smol::Sha1::from(key.as_bytes()).digest().to_string();
     hex[..16].to_string()
-}
-
-fn normalized_message(message: &str) -> String {
-    let lower = message.to_lowercase();
-    let reps = ["<guid>", "<hex>", "<path>", "<q>", "<n>", " "];
-    let mut norm = lower;
-    for (re, rep) in FP.iter().zip(reps) {
-        if let Cow::Owned(next) = re.replace_all(&norm, rep) {
-            norm = next;
-        }
-    }
-    js::slice16(js::trim(&norm), 400)
 }
 
 /// probe が返す count（同じ形のログを代表1行にまとめたときの実際の件数）。無い・不正なら 1
@@ -188,6 +129,7 @@ fn security_cursor_args(c: Option<&Value>) -> (String, String) {
     (record_id.to_string(), at.to_string())
 }
 
+#[cfg(test)]
 fn windows_logons_params(c: Option<&Value>) -> String {
     let (record_id, at) = security_cursor_args(c);
     format!("-SecCursor {record_id} -SecTime {at}")
@@ -206,12 +148,14 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(test)]
 fn windows_remote_transport(cursors: &Map<String, Value>, script: &[u8]) -> Result<transport::Transport, String> {
     let a = [cursor_arg(cursors.get("win_system")), cursor_arg(cursors.get("win_application")), cursor_arg(cursors.get("neonmonitor"))];
     transport::windows_script_transport(script, "events", [&a[0], &a[1], &a[2]])
 }
 
 // Security stays separate to preserve opt-out, permission and partial failure semantics.
+#[cfg(test)]
 fn windows_logons_transport(cursors: &Map<String, Value>, script: &[u8]) -> Result<transport::Transport, String> {
     let (record_id, at) = security_cursor_args(cursors.get("win_security"));
     transport::windows_script_transport(script, "logons", [&record_id, &at, "0"])
@@ -244,15 +188,31 @@ fn merge_logons(main: RunResult, logons: RunResult) -> RunResult {
     RunResult { out: data.to_string(), ..main }
 }
 
-async fn ssh_transport(node: &Node, transport: Result<transport::Transport, String>, t: Duration) -> RunResult {
-    match transport {
-        Ok(transport) => {
-            let mut command = collect::command("ssh");
-            command.args(node_ssh_args(node, &transport.command));
-            transport::run(command, transport.input.as_bytes(), t).await
-        }
-        Err(err) => RunResult { code: None, out: String::new(), err },
-    }
+async fn native_windows(node: &Node, args: Vec<String>) -> RunResult {
+    let mut command = if node.local {
+        let mut command = tokio::process::Command::new(crate::live::local_native_command());
+        command.args(&args);
+        command
+    } else {
+        // args contain only a fixed mode and canonical decimal cursors.
+        let arguments = args.join(" ");
+        let remote = if collect::remote_shell(node) == collect::RemoteShell::Bash {
+            format!("exec {} {arguments}", crate::live::NATIVE_REMOTE)
+        } else {
+            let launch = format!(
+                r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & $p {arguments}; exit $LASTEXITCODE"#
+            );
+            format!(
+                "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
+                base64(&launch.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
+            )
+        };
+        let mut command = collect::command("ssh");
+        command.args(node_ssh_args(node, &remote));
+        command
+    };
+    command.kill_on_drop(true);
+    transport::run(command, &[], Duration::from_secs(90)).await
 }
 
 // Validate the complete projected report before any cursor/rows reach SQLite.
@@ -327,23 +287,12 @@ async fn fetch_logs(node: &Node, cursors: &Map<String, Value>) -> RunResult {
         };
         return mac_exchange(wire, logins);
     }
-    let t = Duration::from_secs(90);
-    if node.local {
-        let params = format!("-SysCursor {} -AppCursor {} -NeonCursor {}", c("win_system"), c("win_application"), c("neonmonitor"));
-        if !logins {
-            return collect::local::powershell_file(WIN_LOGS, &params, t).await;
-        }
-        let sec_params = windows_logons_params(cursors.get("win_security"));
-        let (main, sec) = tokio::join!(collect::local::powershell_file(WIN_LOGS, &params, t), collect::local::powershell_file(WIN_LOGONS, &sec_params, t));
-        return merge_logons(main, sec);
-    }
+    let events = native_windows(node, vec!["logs-events".into(), c("win_system"), c("win_application"), c("neonmonitor")]);
     if !logins {
-        return ssh_transport(node, windows_remote_transport(cursors, WIN_LOGS), t).await;
+        return events.await;
     }
-    let (main, sec) = tokio::join!(
-        ssh_transport(node, windows_remote_transport(cursors, WIN_LOGS), t),
-        ssh_transport(node, windows_logons_transport(cursors, WIN_LOGONS), t)
-    );
+    let (record, at) = security_cursor_args(cursors.get("win_security"));
+    let (main, sec) = tokio::join!(events, native_windows(node, vec!["logs-logons".into(), record, at]));
     merge_logons(main, sec)
 }
 
@@ -617,7 +566,7 @@ pub fn log_findings(db: &Store, node_id: &str, now: i64) -> rusqlite::Result<Vec
         );
     }
     // 同じエラーの洪水（24時間で200件以上）。クラッシュと再起動の繰り返しや、ログの出し過ぎを見つける
-    static WS_RUN: LazyLock<Regex> = LazyLock::new(|| re(r"[{WS}]+"));
+    static WS_RUN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(&format!("[{}]+", js::WS)).expect("whitespace"));
     for t in db.top_signatures(node_id, now - 86_400_000, 2)?.into_iter().filter(|x| x.n >= 200) {
         let who = t.provider.clone().filter(|p| !p.is_empty()).unwrap_or_else(|| t.source.clone());
         let q = match t.provider.as_deref().filter(|p| !p.is_empty()) {
@@ -727,6 +676,7 @@ fn login_findings(db: &Store, node_id: &str, now: i64) -> rusqlite::Result<Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::{WIN_LOGONS, WIN_LOGS};
 
     #[test]
     fn redacts_secrets() {
