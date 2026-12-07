@@ -28,7 +28,7 @@ fn label(key: &str) -> &str {
         "remote_worker_failed" => "リモートの読取処理が失敗しました",
         "remote_timeout" => "リモートの読取が時間切れになりました（終了確認済み）",
         "remote_cleanup_unconfirmed" => "リモートの読取処理または入出力の終了を確認できませんでした",
-        "native_helper_update_required" => "対象機体の読取ツールの更新が必要です",
+        "native_helper_update_required" | "native_capabilities_update_required" => "対象機体の読取ツールの更新が必要です",
         "error" => "機器情報の取得に失敗しました",
         "transport_failed" => "接続失敗",
         "tool_missing" => "必要なツールが見つかりません",
@@ -77,10 +77,15 @@ pub fn panel(plan: &Value) -> Panel {
     let evidence = &plan["evidence"]["nodes"][0];
     let data = &evidence["data"];
     let mut facts = vec![("読取日時".into(), time(&evidence["at"]))];
+    if let Some(support) = data["capabilities"]["firmware_read"]["support"].as_str() {
+        facts.push(("機器情報".into(), label(support).into()));
+    }
+    for key in ["manufacturer", "model", "baseboard_manufacturer", "baseboard_product", "bios_version", "bios_date"] {
+        if let Some(value) = data[key].as_str() {
+            facts.push((label(key).into(), value.into()));
+        }
+    }
     for (name, value) in [
-        ("機器情報", &data["capabilities"]["firmware_read"]["support"]),
-        ("モデル", &data["model"]),
-        ("ファームウェア版", &data["bios_version"]),
         ("Secure Boot", &data["secure_boot"]["state"]),
         ("Secure Bootの判定理由", &data["secure_boot"]["reason"]),
         ("取得失敗", &evidence["error"]),
@@ -127,6 +132,24 @@ mod tests {
     fn unconfirmed_remote_cleanup_explains_the_outstanding_operation() {
         let plan = tune_core::capabilities::maintenance_plan(&json!({"nodes":[{"node_id":"fixture","ok":false,"error":"remote_cleanup_unconfirmed"}]}));
         assert!(panel(&plan).facts.iter().any(|(k, v)| k == "取得失敗" && v.contains("終了を確認できません")));
+    }
+    #[test]
+    fn observed_firmware_fields_and_missing_fields_remain_distinct_in_the_detail() {
+        let data = json!({"platform":"win32", "manufacturer":"Example", "model":"unknown", "baseboard_manufacturer":"Board Co",
+            "baseboard_product":null, "bios_version":"1.0", "bios_date":"2026-12-06","missing_fields":["baseboard_product"]});
+        let plan = tune_core::capabilities::maintenance_plan(&json!({"nodes":[{"node_id":"fixture","ok":true,"data":data}]}));
+        let facts = panel(&plan).facts;
+        for (key, value) in [
+            ("メーカー", "Example"),
+            ("モデル", "unknown"),
+            ("基板メーカー", "Board Co"),
+            ("ファームウェア版", "1.0"),
+            ("ファームウェア日付", "2026-12-06"),
+            ("未取得項目", "基板製品名"),
+        ] {
+            assert!(facts.iter().any(|(k, v)| k == key && v == value));
+        }
+        assert!(!facts.iter().any(|(k, _)| k == "基板製品名"));
     }
     #[test]
     fn core_plan_preserves_failures_partial_fields_and_platform_applicability() {
