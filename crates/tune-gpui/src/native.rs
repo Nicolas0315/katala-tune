@@ -2227,6 +2227,16 @@ fn live_percent(value: Option<f64>) -> String {
     value.map_or_else(|| "–".into(), |value| format!("{value:.0}%"))
 }
 
+fn live_readout(node: Option<&model::LiveNode>) -> String {
+    format!(
+        "CPU: {}\nメモリ: {}\nGPU: {}\nCPU の直近の測定数: {}",
+        live_percent(node.and_then(|n| n.latest_cpu)),
+        live_percent(node.and_then(|n| n.latest_mem)),
+        live_percent(node.and_then(|n| n.latest_gpu)),
+        node.map_or(0, |n| n.cpu.len())
+    )
+}
+
 impl Render for TuneApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let main = match self.selected.clone() {
@@ -2274,17 +2284,8 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &InspectNodeLive, window, cx| {
                 if let Some(id) = app.selected.as_ref().filter(|id| app.live.on(id)) {
-                    let store = app.live_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let Some(node) = store.0.get(id) else { return };
                     let title = format!("{id} のライブ測定値");
-                    let detail = format!(
-                        "CPU: {}\nメモリ: {}\nGPU: {}\nCPU の直近の測定数: {}",
-                        live_percent(node.latest_cpu),
-                        live_percent(node.latest_mem),
-                        live_percent(node.latest_gpu),
-                        node.cpu.len()
-                    );
-                    drop(store);
+                    let detail = live_readout(app.live_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0.get(id));
                     drop(window.prompt(gpui::PromptLevel::Info, &title, Some(&detail), &["閉じる"], cx));
                 }
             }))
@@ -3070,6 +3071,12 @@ pub(crate) mod tests {
     use serde_json::json;
     use std::sync::atomic::AtomicUsize;
     use tune_core::live::{Opts, Route as LiveRoute, Source};
+
+    #[test]
+    fn live_readout_before_first_point_shows_missing_metrics() {
+        assert_eq!(live_readout(None), "CPU: –\nメモリ: –\nGPU: –\nCPU の直近の測定数: 0");
+        assert_eq!(live_readout(None), live_readout(Some(&model::LiveNode::default())));
+    }
 
     /// Only transport is replaced: the real Live owns retries, stream state and stop.
     #[derive(Default)]
