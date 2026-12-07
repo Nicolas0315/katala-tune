@@ -1,6 +1,9 @@
 //! 道具の棚卸し（lib/inventory.js と同じ）: 各機体に入っているソフトウェア（パッケージ・アプリ・開発ツール）を集め、
-//! 機体をまたいだ一覧（機体×道具）にする。読み取り専用。調査は probes/mac_inventory.py・probes/win_inventory.ps1
+//! 機体をまたいだ一覧（機体×道具）にする。読み取り専用。取得元はMacのネイティブcollectorとprobes/win_inventory.ps1
 //! （インストール先を直接読むだけ。パッケージマネージャもネットワークも使わない）。
+
+mod native;
+pub use native::valid_native_report;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -15,7 +18,36 @@ use crate::db::now_ms;
 use crate::js::{self, WS};
 use crate::nodes::Node;
 
-pub const MAC_INVENTORY: &str = include_str!("../../../probes/mac_inventory.py");
+#[cfg(target_os = "macos")]
+mod macos;
+
+/// Read only this Mac's installed package metadata. A slow filesystem may occupy
+/// the worker after a timeout, so concurrent scans share a single permit.
+#[cfg(target_os = "macos")]
+pub async fn local_report() -> Result<Value, String> {
+    static SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let data = tokio::time::timeout(Duration::from_secs(60), async {
+        let permit = SCAN.acquire().await.map_err(|_| "inventory worker closed")?;
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("mac-inventory".into())
+            .spawn(move || {
+                let _permit = permit;
+                let _ = sender.send(macos::collect());
+            })
+            .map_err(|e| e.to_string())?;
+        receiver.await.map_err(|_| "inventory worker stopped")?
+    })
+    .await
+    .map_err(|_| "inventory timed out".to_owned())??;
+    valid_native_report(&data, "macos").then_some(data).ok_or_else(|| "invalid_inventory_report".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub async fn local_report() -> Result<Value, String> {
+    Err("local Mac inventory is unavailable on this platform".into())
+}
+
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
 pub const WIN_INVENTORY: &[u8] = include_bytes!("../../../probes/win_inventory.ps1");
 
@@ -236,20 +268,15 @@ pub async fn inventory_node(node: &Node) -> Value {
         return json!({ "node_id": node.id, "ok": false, "skipped": true, "error": refused, "wall_s": 0.0, "at": crate::db::now_ms() });
     }
     let started = Instant::now();
-    let res: RunResult = if node.is_mac() {
-        let script = MAC_INVENTORY.as_bytes();
-        if node.local {
-            collect::run("/usr/bin/env", &["python3".into(), "-".into()], Some(script), Duration::from_secs(60)).await
-        } else {
-            collect::run(
-                "ssh",
-                &node_ssh_args(node, "command -v python3 >/dev/null && exec python3 - || exec /usr/bin/python3 -"),
-                Some(script),
-                Duration::from_secs(60),
-            )
-            .await
-        }
-    } else if node.local {
+    if node.is_mac() {
+        let data = mac_report(node).await;
+        let wall_s = started.elapsed().as_secs_f64();
+        return match data {
+            Ok(data) => report(&node.id, &data, wall_s),
+            Err(error) => json!({"node_id":node.id,"ok":false,"error":error,"wall_s":wall_s,"at":now_ms()}),
+        };
+    }
+    let res: RunResult = if node.local {
         collect::local::powershell_file(WIN_INVENTORY, "", Duration::from_secs(90)).await
     } else {
         // SSH の既定シェル（bash / cmd / PowerShell）に依存しないよう、base64 のスクリプトを標準入力で渡し、
@@ -258,6 +285,21 @@ pub async fn inventory_node(node: &Node) -> Value {
         collect::run("ssh", &node_ssh_args(node, &remote), Some(&input), Duration::from_secs(90)).await
     };
     parse_result(&node.id, &res, started.elapsed().as_secs_f64())
+}
+
+async fn mac_report(node: &Node) -> Result<Value, String> {
+    if node.local {
+        return local_report().await;
+    }
+    let result = collect::run("ssh", &node_ssh_args(node, "exec ~/.katala-tune/bin/tune inventory-local"), None, Duration::from_secs(60)).await;
+    // Some SSH login wrappers discard the old CLI exit status, leaving only its usage line.
+    if matches!(result.code, Some(2 | 126 | 127)) || (result.out.trim().is_empty() && result.err.trim_start().starts_with("使い方: tune <")) {
+        return Err("native_cli_update_required".into());
+    }
+    if result.code != Some(0) {
+        return Err(collect::classify_failure(&result).into());
+    }
+    last_json_line(&result.out).filter(|v| valid_native_report(v, "macos")).ok_or_else(|| "invalid_inventory_report".to_owned())
 }
 
 /// Windows 機へ送る（リモートコマンド, 標準入力）。コマンドは固定のローダーだけで、スクリプトは標準入力の1行（base64）。
@@ -284,9 +326,17 @@ pub fn parse_result(node_id: &str, res: &RunResult, wall_s: f64) -> Value {
         };
         return json!({ "node_id": node_id, "ok": false, "error": js::slice16_tail(js::trim(&e), 800), "wall_s": wall_s, "at": now_ms() });
     };
+    report(node_id, &data, wall_s)
+}
+
+fn report(node_id: &str, data: &Value, wall_s: f64) -> Value {
     let items: Vec<Value> = normalize_items(js::arr(data.get("items"))).iter().map(Item::to_json).collect();
     let or_empty = |k: &str| data.get(k).filter(|v| js::truthy(Some(v))).cloned().unwrap_or_else(|| json!([]));
-    json!({ "node_id": node_id, "ok": true, "items": items, "errors": or_empty("errors"), "failedSources": or_empty("failed_sources"), "wall_s": wall_s, "at": now_ms() })
+    let mut row = json!({ "node_id": node_id, "ok": true, "items": items, "errors": or_empty("errors"), "failedSources": or_empty("failed_sources"), "wall_s": wall_s, "at": now_ms() });
+    if data["implementation"] == "rust" {
+        row["implementation"] = json!("rust");
+    }
+    row
 }
 
 /// 結果の items を保存用の形に戻す

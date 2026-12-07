@@ -191,6 +191,14 @@ const COMMANDS: &[Command] = &[
         notes: "指定ファイルを読む。台帳・DBは開かない。",
     },
     Command {
+        name: "inventory-local",
+        arguments: &[],
+        summary: "このMacのインストール済みソフトを読み取り",
+        format: "json",
+        effects: 0,
+        notes: "台帳やDBを開かず、パッケージマネージャを起動しない。",
+    },
+    Command {
         name: "inventory",
         arguments: &["[node ...]"],
         summary: "道具の棚卸しを DB に保存",
