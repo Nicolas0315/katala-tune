@@ -35,6 +35,7 @@
     "version:check": "node scripts/version.js",
     "network": "node scripts/network-check.js",
     "icons": "node scripts/icons.js",
+    "e2e:gpui": "cargo gpui e2e",
     "gpui:dev": "cargo gpui run --locked -p tune-gpui --",
     "gpui:package:mac": "cargo gpui package-macos"
   },
