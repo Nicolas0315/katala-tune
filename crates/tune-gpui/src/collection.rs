@@ -19,6 +19,7 @@ pub enum Kind {
     Inventory,
     Ai,
     Specs,
+    Maintenance,
     Network(bool),
 }
 impl Kind {
@@ -28,6 +29,7 @@ impl Kind {
             Self::Logs => "ログ収集",
             Self::Inventory => "道具の棚卸し",
             Self::Ai => "AI取り込み",
+            Self::Maintenance => "保守計画の読取",
             Self::Specs => "詳細仕様の収集",
             Self::Network(false) => "接続設定の確認",
             Self::Network(true) => "外部到達の診断",
@@ -45,6 +47,7 @@ impl Kind {
 }
 pub struct Receipt {
     pub kind: Kind,
+    pub maintenance: Option<Panel>,
     pub network: Option<Panel>,
     pub diagnosis_warnings: usize,
     pub complete: usize,
@@ -59,6 +62,7 @@ impl Receipt {
     fn from_result(kind: Kind, value: &Value, excluded: Vec<Value>) -> Self {
         let mut out = Self {
             kind,
+            maintenance: None,
             network: None,
             diagnosis_warnings: 0,
             complete: 0,
@@ -133,6 +137,7 @@ impl Receipt {
     fn network_result(rows: &[Value], active: bool, total: usize) -> Self {
         let mut result = Self {
             kind: Kind::Network(active),
+            maintenance: None,
             network: Some(network::panel(rows, active, total, false)),
             diagnosis_warnings: 0,
             complete: 0,
@@ -198,6 +203,8 @@ pub struct Job {
     pub running: Option<Kind>,
     pub result: Option<Receipt>,
     pub network: Option<Panel>,
+    pub maintenance_target: Option<String>,
+    pub maintenance: std::collections::HashMap<String, Result<Panel, String>>,
     pub progress: Progress,
     receiver: Option<mpsc::Receiver<Receipt>>,
 }
@@ -233,6 +240,9 @@ impl Job {
         };
         if let Some(panel) = &result.network {
             self.network = Some(panel.clone());
+        }
+        if let Some(id) = self.maintenance_target.take() {
+            self.maintenance.insert(id, result.maintenance.clone().ok_or_else(|| result.copy_text()));
         }
         self.result = Some(result);
         self.running = None;
@@ -345,6 +355,14 @@ fn classify(kind: Kind, row: &Value) -> (Outcome, String) {
             }
             diagnostics(&row["data"], 0, &mut issues);
         }
+        Kind::Maintenance => {
+            if row["data"]["inventory_status"] != "ok" {
+                issues.push("機器情報に欠測があります".into());
+            }
+            if row["data"]["capabilities"]["secure_boot_read"]["support"] != "observed" {
+                issues.push("Secure Bootの状態は未確認です".into());
+            }
+        }
         Kind::Inventory => {
             for key in ["skipped", "failedSources", "errors"] {
                 if problem(&row[key]) {
@@ -398,6 +416,23 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
     if let Some(error) = engine.config_error() {
         return Receipt::error(kind, &error);
     }
+    if kind == Kind::Maintenance {
+        let Some([id]) = ids.as_deref() else {
+            return Receipt::error(kind, "読み取る機体を1台指定してください");
+        };
+        let selected = match tune_core::capabilities::select(&cfg.nodes, std::slice::from_ref(id)) {
+            Ok(selected) => selected,
+            Err(error) => return Receipt::error(kind, &error),
+        };
+        return match tune_core::capabilities::check(&selected).await {
+            Ok(evidence) => {
+                let mut receipt = Receipt::from_result(kind, &json!({"results":evidence["nodes"]}), vec![]);
+                receipt.maintenance = Some(crate::maintenance::panel(&tune_core::capabilities::maintenance_plan(&evidence)));
+                receipt
+            }
+            Err(error) => Receipt::error(kind, &error),
+        };
+    }
     let (targets, excluded) = match select(kind, &cfg.nodes, ids.as_deref()) {
         Ok(v) => v,
         Err(error) => return Receipt::error(kind, &error),
@@ -422,7 +457,7 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
         return Receipt::from_result(kind, &json!({if kind == Kind::Specs { "nodes" } else { "results" }: []}), excluded);
     }
     let mut value = match kind {
-        Kind::Network(_) => unreachable!("network jobs return through the sequential worker"),
+        Kind::Maintenance | Kind::Network(_) => unreachable!("network jobs return through the sequential worker"),
         Kind::Probe => engine.run_probe(ids, false).await,
         Kind::Logs => engine.sync_logs(targets.clone()).await,
         Kind::Inventory => engine.run_inventory(ids).await,

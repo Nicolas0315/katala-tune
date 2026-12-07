@@ -680,6 +680,17 @@ impl MonitorHost {
         let handle = self.rt.clone();
         self.start_manual_admitted(job, kind, Some(gate), move || handle.block_on(collection::run(engine, kind, None, progress)))
     }
+    pub fn start_maintenance(&self, job: &mut Job, id: String, gate: &crate::gate::Gate) -> Result<(), String> {
+        let engine = self.engine.clone();
+        let progress = job.progress.clone();
+        let handle = self.rt.clone();
+        let target = id.clone();
+        self.start_manual_admitted(job, Kind::Maintenance, Some(gate), move || {
+            handle.block_on(collection::run(engine, Kind::Maintenance, Some(vec![target]), progress))
+        })?;
+        job.maintenance_target = Some(id);
+        Ok(())
+    }
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_manual(&self, job: &mut Job, kind: Kind) -> Result<(), String> {
         let engine = self.engine.clone();
