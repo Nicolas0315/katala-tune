@@ -282,3 +282,19 @@ fn oversized_checkout_retries_narrower_file_pages_without_certifying_fragments()
     assert!(data["cursor"].is_null());
     assert_eq!(files, ["Cargo.toml", "package.json"]);
 }
+
+#[test]
+fn stalled_input_reports_timeout_and_malformed_input_reports_policy_failure() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tune"))
+        .args(["topology-posix-reader", "--budget-ms", "100"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let held = child.stdin.take().unwrap();
+    let result = child.wait_with_output().unwrap();
+    drop(held);
+    assert_eq!(result.status.code(), Some(124));
+    assert!(result.stdout.is_empty());
+    assert_eq!(reader(&json!({})).status.code(), Some(77));
+}
