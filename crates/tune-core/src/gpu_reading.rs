@@ -62,6 +62,14 @@ pub async fn read(node: &Node) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn fixed_gpu_query_is_neutral_and_excluded_nodes_are_refused() {
+        let mut node = Node::from_value(&json!({"id":"fixture","alias":"fixture.invalid","os":"windows","ssh_shell":"cmd"}), "local");
+        assert!(collect::remote_command_refusal(&node, COMMAND).is_none());
+        node.raw["status"] = json!("paused");
+        assert_eq!(read(&node).await.unwrap_err(), node.refusal().unwrap());
+    }
+
     #[test]
     fn optional_counters_are_unknown_and_column_units_are_checked() {
         let cards = parse("# gpu sm gtemp pwr\n# Idx % C W\n0 0 - 80\n1 31 60 -").unwrap();
