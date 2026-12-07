@@ -32,21 +32,24 @@ pub fn load_saved(engine: &Engine, minutes: i64) -> Result<DashboardView, String
     Ok(DashboardView { saved, nodes, total_nodes })
 }
 
-struct CurrentValues {
+struct CurrentValues<'a> {
+    live: Option<&'a Value>,
+    saved_time_label: &'static str,
     values: Value,
     at: Option<i64>,
     source: &'static str,
 }
 
-fn current_values(node: &DashboardNode, brief: Option<&Value>, now: i64) -> CurrentValues {
-    if let Some(point) = brief.and_then(|b| b.get("point"))
-        && let Some(t) = point["t"].as_i64()
-        && now.saturating_sub(t) <= 10_000
-    {
-        return CurrentValues { values: point.clone(), at: Some(t), source: "Live（10秒以内）" };
-    }
+fn current_values<'a>(node: &DashboardNode, brief: Option<&'a Value>, now: i64) -> CurrentValues<'a> {
     let latest = &node.saved["latest"];
     let at = latest["minute"].as_i64();
+    let saved_time_label = if at.is_some_and(|t| t > now) { "保存時刻異常（未来）" } else { "保存時刻" };
+    if let Some(point) = brief.and_then(|b| b.get("point"))
+        && let Some(t) = point["t"].as_i64()
+        && (0..=10_000).contains(&now.saturating_sub(t))
+    {
+        return CurrentValues { live: brief, saved_time_label, values: point.clone(), at: Some(t), source: "Live（10秒以内）" };
+    }
     let values = latest["v"]
         .as_object()
         .map(|v| {
@@ -66,7 +69,7 @@ fn current_values(node: &DashboardNode, brief: Option<&Value>, now: i64) -> Curr
         Some(t) if now.saturating_sub(t) > 180_000 => "古い保存分平均（温度は最大）",
         _ => "保存分平均（温度は最大）",
     };
-    CurrentValues { values: Value::Object(values), at, source }
+    CurrentValues { live: None, saved_time_label, values: Value::Object(values), at, source }
 }
 
 // Rendering reads only the shared Live memory. It never starts or renews a stream.
@@ -159,10 +162,11 @@ pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bo
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{} · {}", node.observation.id, node.observation.os)))
             .child(div().text_sm().text_color(palette::muted()).child(observation))
             .child(div().text_xs().text_color(palette::muted()).child(format!(
-                "{} · 値の時刻 {} · 保存元 {} · 保存時刻 {}",
+                "{} · 値の時刻 {} · 保存元 {} · {} {}",
                 current.source,
                 crate::panels::time(&current.at.into()),
                 text(&node.saved["latest"]["src"]),
+                current.saved_time_label,
                 crate::panels::time(&node.saved["latest"]["minute"])
             )));
         let mut metrics = div().flex().flex_wrap().gap_2();
@@ -234,7 +238,7 @@ pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bo
             }
         }
         for (key, label, unit) in [("top_cpu", "CPU上位", "%（1コア比）"), ("top_mem", "メモリ上位", " MB")] {
-            let top = brief.as_ref().and_then(|b| b[key].as_array());
+            let top = current.live.and_then(|b| b[key].as_array());
             if let Some(top) = top {
                 for p in top.iter().take(3) {
                     card = card.child(div().text_xs().child(format!(
@@ -476,5 +480,22 @@ mod tests {
         assert_eq!(fresh.source, "Live（10秒以内）");
         assert_eq!(current_values(n, Some(&brief), now + 1).values["cpu"], 45);
         assert_eq!(current_values(n, None, now + 180_000).source, "古い保存分平均（温度は最大）");
+        let mut node = n.clone();
+        node.saved["latest"]["minute"] = json!(now);
+        for (offset, live) in [(-10_001, false), (-10_000, true), (0, true), (1, false)] {
+            let brief = json!({"point":{"t":now+offset,"cpu":7},"top_cpu":[{"name":"live"}]});
+            let selected = current_values(&node, Some(&brief), now);
+            assert_eq!(selected.live.is_some(), live);
+            assert_eq!(selected.values["cpu"], if live { 7 } else { 45 });
+            assert_eq!(selected.saved_time_label, "保存時刻");
+        }
+        assert_eq!(current_values(&node, None, now + 180_000).source, "保存分平均（温度は最大）");
+        assert_eq!(current_values(&node, None, now + 180_001).source, "古い保存分平均（温度は最大）");
+        node.saved["latest"]["minute"] = json!(now + 1);
+        for brief in [None, Some(&brief)] {
+            let selected = current_values(&node, brief, now);
+            assert_eq!(selected.saved_time_label, "保存時刻異常（未来）");
+            assert_eq!(selected.live.is_some(), brief.is_some());
+        }
     }
 }
