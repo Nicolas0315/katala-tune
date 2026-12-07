@@ -117,23 +117,6 @@ fn take_pair_code(buffer: &mut Buffer) -> Option<tune_link::pair::Code> {
     code
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn consuming_a_valid_or_invalid_pair_field_clears_its_contents_and_selection() {
-        let generated = tune_link::pair::Code::generate().unwrap();
-        let mut buffer = Buffer::default();
-        for (text, valid) in [(generated.grouped().as_str(), true), ("", false)] {
-            buffer.replace(None, text, None);
-            assert_eq!(take_pair_code(&mut buffer).is_some(), valid);
-            assert!(buffer.content.is_empty());
-            assert_eq!(buffer.selection(), 0..0);
-        }
-    }
-}
-
 impl Drop for SearchInput {
     fn drop(&mut self) {
         if self.masked {
@@ -394,5 +377,22 @@ impl Render for SearchInput {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
             .child(InputLine(cx.entity()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consuming_a_valid_or_invalid_pair_field_clears_its_contents_and_selection() {
+        let generated = tune_link::pair::Code::generate().unwrap();
+        let mut buffer = Buffer::default();
+        for (text, valid) in [(generated.grouped().as_str(), true), ("", false)] {
+            buffer.replace(None, text, None);
+            assert_eq!(take_pair_code(&mut buffer).is_some(), valid);
+            assert!(buffer.content.is_empty());
+            assert_eq!(buffer.selection(), 0..0);
+        }
     }
 }
