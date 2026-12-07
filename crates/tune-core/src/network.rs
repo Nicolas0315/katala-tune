@@ -7,7 +7,6 @@ use crate::collect::{self, Runner, System};
 use crate::db::now_ms;
 use crate::nodes::Node;
 
-const MAC: &str = include_str!("../../../probes/mac_network.py");
 const WIN: &[u8] = include_bytes!("../../../probes/win_network.ps1");
 const TIMEOUT: Duration = Duration::from_secs(35);
 static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -52,38 +51,29 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
     if node.get("connectivity") == Some(&Value::Bool(false)) || (!node.is_mac() && !node.is_windows()) {
         return json!({ "node_id": node.id, "at": at, "ok": false, "error": "disabled_or_unsupported" });
     }
-    let result = if node.is_mac() {
-        let suffix = if active { " --probe" } else { "" };
-        if node.local {
-            let mut args = vec!["-".to_string()];
-            if active {
-                args.push("--probe".into());
-            }
-            runner.run("/usr/bin/python3", &args, Some(MAC.as_bytes()), TIMEOUT).await
-        } else {
-            runner.run("ssh", &collect::node_ssh_args(node, &format!("exec /usr/bin/python3 -{suffix}")), Some(MAC.as_bytes()), TIMEOUT).await
+    let local_helper = node.local.then(crate::live::local_native_command);
+    let mut result = if let Some(helper) = &local_helper {
+        let mut args = vec!["network-probe".into()];
+        if active {
+            args.push("--probe".into());
         }
+        runner.run(&helper.to_string_lossy(), &args, None, TIMEOUT).await
     } else {
-        let script = String::from_utf8_lossy(WIN).trim_start_matches('\u{feff}').to_string();
-        let text = format!("& {{ {script}\n }} {}", if active { "-Probe" } else { "" });
-        // Windows sshd の既定シェル経由では長いコマンド行が切られる。
-        // 固定の短い loader を呼び、埋め込み probe は ASCII の stdin で渡す。
-        // Base64 は単一行なので LF を付け、EOF の転送を待たずに読み終える。
-        // Runner の stdin 閉鎖と全体の TIMEOUT も維持する。
-        let payload = format!("{}\n", crate::logs::base64(text.as_bytes()));
-        let loader = "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))))";
-        let utf16: Vec<u8> = loader.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let encoded = crate::logs::base64(&utf16);
-        let command = format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}");
-        if node.local {
-            let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded].iter().map(|s| s.to_string()).collect::<Vec<_>>();
-            runner.run("powershell.exe", &args, Some(payload.as_bytes()), TIMEOUT).await
-        } else {
-            runner.run("ssh", &collect::node_ssh_args(node, &command), Some(payload.as_bytes()), TIMEOUT).await
-        }
+        let helper = if node.is_mac() { crate::live::NATIVE_REMOTE_MAC } else { crate::live::NATIVE_REMOTE };
+        let suffix = if active { " --probe" } else { "" };
+        let command = format!("exec {helper} network-probe{suffix}");
+        runner.run("ssh", &collect::node_ssh_args(node, &command), None, TIMEOUT).await
     };
-    let data = collect::last_json_line(&result.out).and_then(|v| sanitize(&v, node, active));
-    let error = if result.code != Some(0) {
+    let unsupported =
+        matches!(result.code, Some(2 | 126 | 127)) || (result.code.is_none() && local_helper.as_deref().is_some_and(crate::live::unavailable_native));
+    let legacy = node.is_windows() && unsupported;
+    if legacy {
+        result = windows_legacy(runner, node, active, TIMEOUT.saturating_sub(started.elapsed())).await;
+    }
+    let data = (result.code == Some(0)).then(|| collect::last_json_line(&result.out).and_then(|v| sanitize(&v, node, active))).flatten();
+    let error = if node.is_mac() && unsupported {
+        Some("native_helper_update_required")
+    } else if result.code != Some(0) {
         Some(collect::classify_failure(&result))
     } else if data.is_none() {
         Some("invalid_report")
@@ -91,7 +81,32 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
         None
     };
     // 生の stdout/stderr は宛先や OS のパスを含む可能性があるため返さない。
-    json!({ "node_id": node.id, "at": at, "ok": error.is_none(), "wall_s": started.elapsed().as_secs_f64(), "data": data, "error": error })
+    let mut row = json!({ "node_id": node.id, "at": at, "ok": error.is_none(), "wall_s": started.elapsed().as_secs_f64(), "data": data, "error": error });
+    if error.is_none() {
+        row["implementation"] = json!(if legacy { "legacy_powershell" } else { "rust" });
+    }
+    row
+}
+
+// Compatibility during the Windows helper rollout. No retry follows an attempted active probe.
+async fn windows_legacy(runner: &dyn Runner, node: &Node, active: bool, timeout: Duration) -> collect::RunResult {
+    let script = String::from_utf8_lossy(WIN).trim_start_matches('\u{feff}').to_string();
+    let text = format!("& {{ {script}\n }} {}", if active { "-Probe" } else { "" });
+    // Windows sshd の既定シェル経由では長いコマンド行が切られる。
+    // 固定の短い loader を呼び、埋め込み probe は ASCII の stdin で渡す。
+    // Base64 は単一行なので LF を付け、EOF の転送を待たずに読み終える。
+    // Runner の stdin 閉鎖と全体の TIMEOUT も維持する。
+    let payload = format!("{}\n", crate::logs::base64(text.as_bytes()));
+    let loader = "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))))";
+    let utf16: Vec<u8> = loader.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let encoded = crate::logs::base64(&utf16);
+    let command = format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}");
+    if node.local {
+        let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded].iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        runner.run("powershell.exe", &args, Some(payload.as_bytes()), timeout).await
+    } else {
+        runner.run("ssh", &collect::node_ssh_args(node, &command), Some(payload.as_bytes()), timeout).await
+    }
 }
 
 fn sanitize(v: &Value, node: &Node, active: bool) -> Option<Value> {
@@ -141,24 +156,16 @@ mod tests {
     use crate::collect::{RunFuture, RunResult};
     use std::sync::Mutex;
 
-    struct Fake(Mutex<Vec<String>>);
+    struct Fake(Mutex<Vec<String>>, &'static str);
     impl Runner for Fake {
         fn run<'a>(&'a self, cmd: &'a str, args: &'a [String], input: Option<&'a [u8]>, timeout: Duration) -> RunFuture<'a> {
-            assert_eq!(timeout, TIMEOUT);
-            let platform = if cmd == "powershell.exe" || args.iter().any(|a| a.contains("powershell.exe")) { "win32" } else { "darwin" };
-            if platform == "win32" {
-                assert!(args.iter().map(String::len).sum::<usize>() < 1000, "Windows transport must fit the sshd shell command limit");
-                assert!(input.is_some_and(|s| s.len() > 6000 && s.is_ascii()), "The complete probe must travel through stdin");
-                assert!(
-                    input.is_some_and(|s| s.ends_with(b"\n") && s.iter().filter(|c| **c == b'\n').count() == 1),
-                    "One complete Base64 line must terminate without waiting for EOF"
-                );
-                assert!(
-                    input.is_some_and(|s| s[..s.len() - 1].iter().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(b))),
-                    "Payload before LF must contain only standard Base64"
-                );
+            assert!(timeout <= TIMEOUT);
+            let platform = self.1;
+            if cmd == "powershell.exe" || args.iter().any(|a| a.contains("powershell.exe")) {
+                assert!(input.is_some_and(|s| s.is_ascii() && s.len() > 6000 && s.ends_with(b"\n")));
+            } else {
+                assert!(input.is_none());
             }
-            assert!(!input.is_some_and(|s| s.windows(8).any(|w| w == b"netsec()")));
             self.0.lock().unwrap().push(cmd.into());
             Box::pin(async move {
                 RunResult { code: Some(0), err: "192.0.2.1 raw error".into(), out: json!({"schema":"katala_network_check.v1", "platform":platform,"active_probes":false,"ip_address_present":true,"private_ip":"192.0.2.1"}).to_string() }
@@ -173,17 +180,115 @@ mod tests {
     }
     #[tokio::test]
     async fn all_local_and_remote_routes_work_with_shared_and_netsec_disabled() {
-        let fake = Fake(Mutex::new(Vec::new()));
-        for os in ["macos", "windows"] {
+        for (os, platform) in [("macos", "darwin"), ("windows", "win32")] {
+            let fake = Fake(Mutex::new(Vec::new()), platform);
             for local in [true, false] {
                 let r = check_one(&fake, &node(os, local), false).await;
                 assert_eq!(r["ok"], true);
                 assert_eq!(r["data"]["ip_address_present"], true);
                 assert!(!r.to_string().contains("192.0.2.1"));
             }
+            let calls = fake.0.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert!(calls[0].ends_with(&crate::helpers::exe("tune-agent")));
+            assert_eq!(calls[1], "ssh");
         }
-        assert_eq!(*fake.0.lock().unwrap(), ["/usr/bin/python3", "ssh", "powershell.exe", "ssh"]);
     }
+    #[tokio::test]
+    async fn missing_helper_reports_upgrade_without_transferring_or_repeating_a_probe() {
+        struct Transport {
+            first_code: i32,
+            first_stderr: &'static str,
+            calls: Mutex<Vec<bool>>,
+        }
+        impl Runner for Transport {
+            fn run<'a>(&'a self, cmd: &'a str, args: &'a [String], input: Option<&'a [u8]>, timeout: Duration) -> RunFuture<'a> {
+                assert_eq!(cmd, "ssh");
+                assert!(timeout <= TIMEOUT);
+                assert_eq!(args.last().unwrap(), "exec ~/.katala-tune/bin/tune-agent network-probe --probe");
+                self.calls.lock().unwrap().push(input.is_some());
+                let (code, err) = (self.first_code, self.first_stderr);
+                Box::pin(async move {
+                    let out = json!({"schema":"katala_network_check.v1","platform":"darwin","active_probes":true,"https":{"named":{"state":"timed_out"},"fixed_ip":{"state":"dns_failed"}}});
+                    RunResult { code: Some(code), err: err.into(), out: out.to_string() }
+                })
+            }
+        }
+        for (code, stderr, expected, implementation) in [
+            (0, "", vec![false], Some("rust")),
+            (2, "", vec![false], None),
+            (126, "", vec![false], None),
+            (127, "", vec![false], None),
+            (78, "unexpected error", vec![false], None),
+            (255, "", vec![false], None),
+        ] {
+            let runner = Transport { first_code: code, first_stderr: stderr, calls: Mutex::default() };
+            let result = check_one(&runner, &node("macos", false), true).await;
+            assert_eq!(result["implementation"].as_str(), implementation);
+            if code != 0 {
+                assert!(result["data"].is_null());
+            }
+            if matches!(code, 2 | 126 | 127) {
+                assert_eq!(result["error"], "native_helper_update_required");
+            }
+            assert_eq!(*runner.calls.lock().unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_fallback_only_after_capability_refusal() {
+        struct Legacy(Mutex<Vec<bool>>, i32);
+        impl Runner for Legacy {
+            fn run<'a>(&'a self, cmd: &'a str, args: &'a [String], input: Option<&'a [u8]>, timeout: Duration) -> RunFuture<'a> {
+                assert_eq!(cmd, "ssh");
+                assert!(timeout <= TIMEOUT);
+                self.0.lock().unwrap().push(input.is_some());
+                let code = if let Some(payload) = input {
+                    assert!(args.last().unwrap().contains("powershell.exe"));
+                    assert!(payload.ends_with(b"\n"));
+                    0
+                } else {
+                    self.1
+                };
+                Box::pin(async move {
+                    RunResult { code:Some(code), err:"katala-win-network:unsupported".into(),
+                    out:json!({"schema":"katala_network_check.v1","platform":"win32","active_probes":true,"https":{"named":{"state":"timed_out"},"fixed_ip":{"state":"timed_out"}}}).to_string() }
+                })
+            }
+        }
+        for (code, expected) in
+            [(0, vec![false]), (1, vec![false]), (255, vec![false]), (2, vec![false, true]), (126, vec![false, true]), (127, vec![false, true])]
+        {
+            let runner = Legacy(Mutex::default(), code);
+            let row = check_one(&runner, &node("windows", false), true).await;
+            assert_eq!(*runner.0.lock().unwrap(), expected);
+            assert_eq!(
+                row["implementation"].as_str(),
+                match code {
+                    0 => Some("rust"),
+                    2 | 126 | 127 => Some("legacy_powershell"),
+                    _ => None,
+                }
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_or_nonexecutable_agent_needs_an_update() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kt-network-test-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let helper = dir.join("helper with space");
+        assert!(crate::live::unavailable_native(&helper));
+        std::fs::write(&helper, b"example").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(crate::live::unavailable_native(&helper));
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!crate::live::unavailable_native(&helper));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn selection_defaults_to_local_and_rejects_unknown_and_disabled() {
         let nodes = vec![node("macos", true)];

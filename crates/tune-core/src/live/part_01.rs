@@ -671,7 +671,7 @@ pub(super) fn native_args(o: &Opts) -> Vec<String> {
 
 /// GPUI は束縛済み data/bin だけ。未束縛の CLI/Tauri は従来どおり
 /// アプリの隣、無ければ helpers の namespace を探す。
-pub(super) fn local_native() -> Option<PathBuf> {
+pub(crate) fn local_native() -> Option<PathBuf> {
     let name = crate::helpers::exe("tune-agent");
     if let Some(bin) = crate::helpers::bound_bin_dir() {
         let native = bin.join(&name);
@@ -680,6 +680,24 @@ pub(super) fn local_native() -> Option<PathBuf> {
     let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(&name)));
     let managed = crate::helpers::bin_dir().join(&name);
     [beside, Some(managed)].into_iter().flatten().find(|p| p.is_file())
+}
+
+/// The deterministic managed path also identifies a missing install without consulting PATH.
+pub(crate) fn local_native_command() -> PathBuf {
+    local_native().unwrap_or_else(|| crate::helpers::bin_dir().join(crate::helpers::exe("tune-agent")))
+}
+
+pub(crate) fn unavailable_native(path: &std::path::Path) -> bool {
+    let Ok(meta) = path.metadata() else { return true };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        !meta.is_file() || meta.permissions().mode() & 0o111 == 0
+    }
+    #[cfg(not(unix))]
+    {
+        !meta.is_file()
+    }
 }
 
 /// 機体ごとの起動方法。macOS / Windows とも標準入力でスクリプトを渡す。
