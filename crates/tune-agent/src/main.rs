@@ -351,7 +351,7 @@ async fn listening(port: u16) -> bool {
 async fn status_cmd(o: &Opts) -> Result<(), String> {
     let device = if o.dir.join(keys::KEY_FILE).exists() {
         match DeviceKeys::load(&o.dir) {
-            Ok(k) => json!({ "name": o.name(), "fingerprint": k.fingerprint() }),
+            Ok(k) => json!({ "name": o.name(), "fingerprint": k.fingerprint(), "identity_sha256": keys::identity_sha256(&k.identity()) }),
             Err(e) => json!({ "error": e.to_string() }),
         }
     } else {

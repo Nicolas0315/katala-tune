@@ -680,6 +680,11 @@ impl MonitorHost {
         let rt = self.rt.clone();
         self.start_manual_admitted(job, Kind::LinkPair, Some(gate), move || rt.block_on(Receipt::link_pair(&dir, addr, code, confirm)))
     }
+    pub fn start_peer_network_from_ui(&self, job: &mut Job, peer: tune_link::peers::Peer, gate: &crate::gate::Gate) -> Result<(), String> {
+        let engine = self.engine.clone();
+        let rt = self.rt.clone();
+        self.start_manual_admitted(job, Kind::LinkNetwork, Some(gate), move || rt.block_on(Receipt::link_network(&engine, &peer)))
+    }
     pub fn start_hello_from_ui(&self, job: &mut Job, peer: tune_link::peers::Peer, gate: &crate::gate::Gate) -> Result<(), String> {
         let dir = tune_link::console_dir(self.engine.data_dir());
         let rt = self.rt.clone();

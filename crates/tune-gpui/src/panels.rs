@@ -520,14 +520,20 @@ fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
         row(
             p,
             format!("ペア済み · {}", field(a, "name")),
-            format!("公開鍵の指紋 {} · つなぎ先 {} · ペアリング {}", field(a, "fingerprint"), field(a, "addr"), time(&a["paired_at"])),
+            format!(
+                "公開鍵の指紋 {} · つなぎ先 {} · ペアリング {} · SHA-256 {}",
+                field(a, "fingerprint"),
+                field(a, "addr"),
+                time(&a["paired_at"]),
+                peer.verified().map(|k| k.identity_sha256()).unwrap_or_else(|_| "未検証".into())
+            ),
             "ペア済み",
             Tone::Normal,
         );
         p.rows.last_mut().unwrap().agent = Some(peer);
     }
     p.note.push_str(
-        "機体を選び「応答を確認」を押すと、登録済みの鍵で暗号化接続し、hello の往復時間と確認時刻を表示します。初回は「機体をペア登録…」から登録できます。登録解除は tune agent-unpair で行えます。",
+        "機体を選び「応答を確認」を押すと、登録済みの鍵で暗号化接続し、hello の往復時間と確認時刻を表示します。初回は「機体をペア登録…」から登録できます。登録解除は tune agent-unpair で行えます。接続設定を読むには、相手の公開鍵を確認し、nodes.json の該当機体の link_peer_sha256 に完全なSHA-256を入力してから「接続設定を確認」を押してください。",
     );
     Ok(())
 }
