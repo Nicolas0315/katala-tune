@@ -41,6 +41,7 @@ rfd = { version = "0.17", default-features = false, features = ["common-controls
 
 # アクセントカラー（NSColor.controlAccentColor）。tao が使う objc2-app-kit と同じもので、機能を足すだけ
 [target.'cfg(target_os = "macos")'.dependencies]
+tune-agent.workspace = true
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSColor", "NSColorSpace"] }
 
 [lints]

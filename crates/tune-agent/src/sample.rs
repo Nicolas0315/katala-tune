@@ -10,7 +10,7 @@
 //! PowerShell 版は 1 回ごとに .NET の性能カウンタを読み、起動と常駐に CPU とメモリを使う（実機で 1 コア比 4〜7%・
 //! 120〜150MB）。ここでは同じカウンタを PDH で直接読み、プロセスは NtQuerySystemInformation 1 回で全部読む。
 //! macOS は live_mac.py と同じ値を sysctl・mach・libproc・IOKit で直接読む（sample_mac.rs）。Python の起動と
-//! ctypes の呼び出しが要らなくなる。アプリが macOS でこれを使うのは、各機体へ置く手順ができてから（それまでは live_mac.py）。
+//! ctypes の呼び出しが不要。ローカルアプリもこの同じ読み取り専用サンプラーを使う。
 // 下の部品（行の組み立て・GPU・プロセス）は Windows の取得部分（sample_win.rs）だけが使う。テストはどの OS でも動かす
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
@@ -82,19 +82,19 @@ pub(crate) fn watch_stdin(gone: Arc<AtomicBool>) {
     });
 }
 
-pub fn main(rest: &[String]) -> std::process::ExitCode {
+pub fn main(rest: &[String]) -> u8 {
     let a = match parse_args(rest) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{e}");
-            return std::process::ExitCode::from(2);
+            return 2;
         }
     };
     match run(&a) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(()) => 0,
         Err(e) => {
             eprintln!("{e}");
-            std::process::ExitCode::FAILURE
+            1
         }
     }
 }

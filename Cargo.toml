@@ -22,6 +22,7 @@ rust-version = "1.90"
 publish = false
 
 [workspace.dependencies]
+tune-agent = { path = "crates/tune-agent" }
 tune-core = { path = "crates/tune-core" }
 tune-link = { path = "crates/tune-link" }
 serde = { version = "1", features = ["derive"] }

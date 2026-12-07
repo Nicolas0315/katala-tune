@@ -455,16 +455,13 @@ fn launch_follows_the_probe_conventions() {
     let mac = launch(&node("m", "macos"), &o).unwrap();
     assert_eq!(mac.program, "ssh");
     let cmd = mac.args.last().unwrap();
-    assert!(
-        cmd.starts_with("[ -x ~/.katala-tune/bin/tune-agent ] && ~/.katala-tune/bin/tune-agent sample interval=1 procs=5 max=900 watch=1 || { "),
-        "ネイティブを先に使う: {cmd}"
-    );
-    assert!(cmd.contains(&format!("exec python3 -c '{}' interval=1 procs=5 max=900 watch=1", python_boot(MAC_LIVE.len()))), "{cmd}");
-    assert_eq!(cmd.matches('\'').count(), 4, "python3 -c の中身にシングルクォートを入れない");
+    assert!(cmd.contains("~/.katala-tune/bin/tune-agent sample interval=1 procs=5 max=900 watch=1"));
+    assert!(cmd.contains("native-sampler-unavailable") && cmd.contains("agent-push"));
+    assert!(!cmd.contains("python"));
     for opt in ["BatchMode=yes", "ControlMaster=no", "ControlPath=none"] {
         assert!(mac.args.contains(&opt.to_string()), "{opt}");
     }
-    assert!(mac.keep_stdin && mac.stdin == MAC_LIVE.as_bytes());
+    assert!(mac.keep_stdin && mac.stdin.is_empty());
     let win = launch(&node("w", "windows"), &Opts { interval: Duration::from_millis(1500), ..o.clone() }).unwrap();
     let cmd = win.args.last().unwrap();
     assert!(
@@ -511,23 +508,16 @@ fn launch_follows_the_probe_conventions() {
     local_node.os = "macos".into();
     let local = launch(&local_node, &o).unwrap();
     assert!(local.keep_stdin && local.cleanup.is_none());
-    assert_eq!(local.stdin, MAC_LIVE.as_bytes());
+    assert!(local.stdin.is_empty());
+    let embedded = std::env::current_exe().unwrap();
     if let Some(native) = native {
         assert_eq!(local.program, "/bin/sh");
-        assert_eq!(
-            local.args,
-            [
-                "-c",
-                &format!(
-                    "\"$0\" sample interval=1 procs=5 max=900 watch=1 || exec /usr/bin/env python3 -c '{}' interval=1 procs=5 max=900 watch=1",
-                    python_boot(MAC_LIVE.len())
-                ),
-                native.to_str().unwrap()
-            ]
-        );
+        assert_eq!(local.args[2], native.to_str().unwrap());
+        assert_eq!(local.args[3], embedded.to_str().unwrap());
+        assert!(local.args[1].contains("--local-live-sample"));
     } else {
-        assert_eq!(local.program, "/usr/bin/env");
-        assert_eq!(local.args, ["python3", "-c", &python_boot(MAC_LIVE.len()), "interval=1", "procs=5", "max=900", "watch=1"]);
+        assert_eq!(local.program, embedded.to_str().unwrap());
+        assert_eq!(local.args, ["--local-live-sample", "", "interval=1", "procs=5", "max=900", "watch=1"]);
     }
     assert!(WIN_LIVE[3..].iter().all(|b| b.is_ascii()), "probes/live_win.ps1 は ASCII のみ");
     assert!(launch(&node("x", "linux"), &o).is_err());
@@ -1183,10 +1173,10 @@ async fn a_silent_sampler_counts_as_disconnected() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// macOS の起動コマンドを実際のシェルで動かす: 置いたネイティブが動けばそれだけ、起動できなければ Python 版
+/// 遠隔Macの固定サンプラーと導入案内を実際のシェルで確認する。
 #[cfg(target_os = "macos")]
 #[tokio::test]
-async fn mac_launch_prefers_native_and_falls_back_to_python() {
+async fn remote_mac_runs_native_or_returns_install_guidance() {
     use std::os::unix::fs::PermissionsExt;
     let o = Opts { sampler_max_age: Duration::from_secs(1), ..Opts::default() };
     // 古い版（macOS のサンプラーが無い）は標準入力を読まずに失敗する。動く版は hello を出して正常に終わる
@@ -1219,16 +1209,19 @@ echo '{\"type\":\"hello\",\"os\":\"macos\",\"impl\":\"rust\"}'
             cleanup: None,
         })
         .unwrap();
-        // Python 版は max=1 で自分から終わる
-        let mut msgs = Vec::new();
-        while let Ok(Some(line)) = tokio::time::timeout(Duration::from_secs(20), src.lines.recv()).await {
-            msgs.push(parse_line(&line).unwrap_or_else(|| panic!("読めない行: {line}")));
+        let mut messages = Vec::new();
+        while let Some(line) = tokio::time::timeout(Duration::from_secs(20), src.lines.recv()).await.unwrap() {
+            messages.push(parse_line(&line).unwrap());
         }
         let ended = src.close().await;
-        assert_eq!(ended.code, Some(0), "{}", ended.err);
-        let Some(Msg::Hello(h)) = msgs.first() else { panic!("1 行目は hello") };
-        assert_eq!(h.implementation.as_deref(), want, "{native}");
-        assert_eq!(msgs.iter().filter(|m| matches!(m, Msg::Hello(_))).count(), 1, "動くのはどちらか一方");
+        if want.is_some() {
+            assert_eq!(ended.code, Some(0));
+            assert!(matches!(messages.as_slice(), [Msg::Hello(h)] if h.implementation.as_deref() == Some("rust")));
+        } else {
+            assert_eq!(ended.code, Some(127));
+            assert!(ended.err.contains("agent-push"));
+            assert!(messages.is_empty());
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }
@@ -1271,7 +1264,7 @@ for _ in range(400):
                 format!("count={count}"),
             ]
             .into(),
-            stdin: MAC_LIVE.as_bytes().to_vec(),
+            stdin: MAC_ORACLE.as_bytes().to_vec(),
             ..Launch::default()
         })
         .unwrap();
@@ -1319,32 +1312,6 @@ for _ in range(400):
     }
 }
 
-/// アプリと同じ起動のしかた（標準入力を開いたまま）で動かし、止めると標準入力が閉じてサンプラーが自分で終わる
-#[cfg(target_os = "macos")]
-#[tokio::test]
-async fn mac_sampler_ends_by_itself_when_stdin_closes() {
-    let me = Node::from_value(&json!({ "id": "me", "alias": "me", "os": "macos", "local_hostname": "this-host" }), "this-host");
-    let Some((dir, case)) = isolated_launch_child("live::tests::mac_sampler_ends_by_itself_when_stdin_closes", &["absent"]) else { return };
-    assert_eq!(install_launch_fixture(&dir, &case, b""), None);
-    let l = launch(&me, &Opts::default()).unwrap();
-    assert!(l.keep_stdin && l.args[1] == "-c");
-    assert_eq!(l.program, "/usr/bin/env");
-    assert_eq!(l.stdin, MAC_LIVE.as_bytes());
-    let mut src = spawn(with_isolated_mac_sensor_env(l, &dir)).unwrap();
-    let mut got = 0;
-    while got < 2 {
-        let line = tokio::time::timeout(Duration::from_secs(20), src.lines.recv()).await.unwrap().expect("行が来る");
-        if matches!(parse_line(&line), Some(Msg::Sample(_))) {
-            got += 1;
-        }
-    }
-    let t0 = Instant::now();
-    let ended = src.close().await;
-    // 強制終了ならシグナルで終わり code は None。0 は標準入力が閉じたのを見て自分で終わったということ
-    assert_eq!(ended.code, Some(0), "{}", ended.err);
-    assert!(t0.elapsed() < Duration::from_millis(2500));
-}
-
 // collect::command enriches PATH. Set these again in the spawned process so
 // the real Python script cannot discover a normal HOME/Homebrew macmon.
 #[cfg(target_os = "macos")]
@@ -1373,7 +1340,7 @@ async fn mac_native_launcher_preserves_stdin_until_close() {
     assert_eq!(l.args[0], "-c");
     assert_eq!(l.args[2], native.to_str().unwrap());
     assert!(l.keep_stdin && l.cleanup.is_none());
-    assert_eq!(l.stdin, MAC_LIVE.as_bytes());
+    assert!(l.stdin.is_empty());
     let mut src = spawn(with_isolated_mac_sensor_env(l, &dir)).unwrap();
     for expected in ["hello", "s", "s"] {
         let line = tokio::time::timeout(Duration::from_secs(20), src.lines.recv()).await.unwrap().expect("fixture frame");
