@@ -71,12 +71,20 @@ pub(crate) fn report() {
     let deadline = Instant::now() + Duration::from_secs(8);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || read_events(&tx));
+    let rows = std::iter::from_fn(|| {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        rx.recv_timeout(remaining).ok()
+    });
+    println!("{}", summary(rows));
+}
+
+fn summary(rows: impl IntoIterator<Item = Observation>) -> serde_json::Value {
     let mut others = Groups::default();
     let mut names: Vec<(String, usize)> = Vec::new();
     let mut index = HashMap::new();
     let (mut crashes, mut other_count, mut errors, mut labels_finished) = (0usize, 0usize, 0usize, 0usize);
     let (mut known_ids, mut complete) = (true, false);
-    while let Ok(row) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+    for row in rows {
         match row {
             Observation::Other(provider, id) => {
                 others.push(provider, id);
@@ -101,25 +109,37 @@ pub(crate) fn report() {
             }
             Observation::Complete => complete = true,
         }
-        if Instant::now() >= deadline {
-            break;
-        }
     }
     let known = complete && known_ids;
-    println!(
-        "{}",
-        json!({
-            "schema":"fleet_light_windows_application_log_v1",
-            "crashes":{"rows":names,"count":known.then_some(crashes)},
-            "other":{"rows":others.rows,"count":known.then_some(other_count)},
-            "errors":errors + usize::from(!complete) + crashes - labels_finished,
-        })
-    );
+    json!({
+        "schema":"fleet_light_windows_application_log_v1",
+        "crashes":{"rows":names,"count":known.then_some(crashes)},
+        "other":{"rows":others.rows,"count":known.then_some(other_count)},
+        "errors":errors + usize::from(!complete) + crashes - labels_finished,
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::crash_name;
+    use super::{Observation, crash_name, summary};
+    #[test]
+    fn delayed_publisher_leaves_metadata_complete_and_finished_labels_visible() {
+        let v = summary([
+            Observation::Crash,
+            Observation::Crash,
+            Observation::Other("fixture".into(), 7),
+            Observation::Complete,
+            Observation::Name("ready.exe".into()),
+        ]);
+        assert_eq!(v["crashes"]["count"], 2);
+        assert_eq!(v["other"]["count"], 1);
+        assert_eq!(v["crashes"]["rows"], serde_json::json!([["ready.exe", 1]]));
+        assert_eq!(v["errors"], 1);
+        let partial = summary([Observation::Crash, Observation::UnknownId]);
+        assert!(partial["crashes"]["count"].is_null());
+        assert!(partial["other"]["count"].is_null());
+    }
+
     #[test]
     fn legacy_name_substitutions_retain_only_the_first_display_label() {
         for (message, want) in [
