@@ -1082,14 +1082,18 @@ async fn run_loop(
 
 /// 機体ごとの今・直近 60 分・分析の要約・注意と、全体の状態を 1 つに（画面はこれを描くだけ）
 pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<Value, String> {
+    dashboard_with_observations(engine, live, minutes, &engine.config(), &engine.last()?)
+}
+
+/// Build the dashboard from the same fleet and saved observations as the caller's cards.
+pub fn dashboard_with_observations(engine: &Engine, live: Option<&Live>, minutes: i64, cfg: &Config, observations: &[Value]) -> Result<Value, String> {
     let now = now_ms();
     let minutes = minutes.clamp(10, 24 * 60);
-    let cfg = engine.config();
     let since = now - minutes * MINUTE;
     let (s, rows, pull, collecting) = engine.with_db(|d| {
         Ok((settings(d), d.metrics(None, since - 6 * MINUTE, i64::MAX)?, d.get_meta("hubPull")?.unwrap_or(Value::Null), should_collect(d, now)))
     })?;
-    let lasts: HashMap<String, Value> = engine.last()?.into_iter().filter_map(|r| Some((r.get("node_id")?.as_str()?.to_string(), r))).collect();
+    let lasts: HashMap<_, _> = observations.iter().filter_map(|r| Some((r.get("node_id")?.as_str()?, r))).collect();
     let mut by_node: HashMap<_, Vec<MinuteRow>> = cfg.nodes.iter().map(|n| (n.id.as_str(), Vec::new())).collect();
     for row in rows {
         if let Some(group) = by_node.get_mut(row.node_id.as_str()) {
