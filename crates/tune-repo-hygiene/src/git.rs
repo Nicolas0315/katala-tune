@@ -63,14 +63,17 @@ pub(crate) async fn run(
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z][A-Za-z0-9+.\-]*)://(?:[^/]*@)?([^/:@]+)(?::[0-9]+)?/(.*)$").unwrap());
 static SCP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[^/@:]+@)?([^/:@]+):(.+)$").unwrap());
 fn origin(raw: &str) -> (String, Option<String>, Option<String>) {
-    let raw = raw.split(['?', '#']).next().unwrap_or("").trim();
+    let raw = raw.trim();
+    let path_part = |s: &str| s.find(['?', '#']).unwrap_or(s.len());
     let (clean, host, rest) = if let Some(c) = URL.captures(raw).filter(|c| !c[1].eq_ignore_ascii_case("file")) {
-        (format!("{}://{}/{}", &c[1], &c[2], &c[3]), c[2].to_string(), c[3].to_string())
+        let path = &c[3][..path_part(&c[3])];
+        (format!("{}://{}/{path}", &c[1], &c[2]), c[2].to_string(), path.to_string())
     } else if let Some(c) = SCP.captures(raw).filter(|c| !c[2].starts_with("//") && !(c[1].len() == 1 && c[2].starts_with(['/', '\\']))) {
         if c[2].split('/').next().is_some_and(|v| v.contains('@')) {
             return ("(unparsed)".into(), None, None);
         }
-        (format!("{}:{}", &c[1], &c[2]), c[1].to_string(), c[2].to_string())
+        let path = &c[2][..path_part(&c[2])];
+        (format!("{}:{path}", &c[1]), c[1].to_string(), path.to_string())
     } else {
         return ("(local)".into(), None, None);
     };
@@ -181,4 +184,20 @@ impl Scanner<'_> {
 }
 pub(crate) fn seconds(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH).map_or_else(|e| -(e.duration().as_secs() as i64), |d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin;
+
+    #[test]
+    fn origin_removes_userinfo_before_stripping_path_suffixes() {
+        for delimiter in ["?", "#"] {
+            assert_eq!(origin(&format!("sample:label{delimiter}part@example.com:o/r.git")), ("(unparsed)".into(), None, None));
+            assert_eq!(
+                origin(&format!("https://sample:label{delimiter}part@example.com/o/r.git?ref=x#fragment")),
+                ("https://example.com/o/r.git".into(), Some("example.com".into()), Some("o/r".into()))
+            );
+        }
+    }
 }
