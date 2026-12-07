@@ -656,26 +656,61 @@ fn snapshots(engine: &Engine, page: Page, p: &mut Panel) -> Result<(), String> {
 
 fn inventory(v: &Value, p: &mut Panel) {
     fact(p, "明示インストールの保存済み道具グループ数", array(v, "groups").len());
-    fact(p, "最終棚卸し", time(&v["lastInventoryAt"]));
+    fact(p, "全機棚卸しの最終試行", time(&v["lastInventoryAt"]));
     fact(
         p,
         "Do-guキャッシュ",
         if v["dogu"].is_null() { "未取得".into() } else { format!("{} · {}", time(&v["dogu"]["at"]), fields(&v["dogu"], &["tools", "matched"])) },
     );
     for n in array(v, "nodes") {
-        row(
-            p,
-            format!("棚卸し状態 · {}", field(n, "id")),
-            format!("明示インストールの保存件数 {} · 最終成功 {} · 前回エラー {}", field(n, "count"), time(&n["last_ok_at"]), field(n, "error")),
-            if n["error"].is_string() {
-                "収集失敗"
-            } else if n["last_ok_at"].is_null() {
-                "未棚卸し"
-            } else {
-                "保存済み"
-            },
-            if n["error"].is_string() { Tone::Error } else { Tone::Muted },
-        );
+        let attempt = &n["attempt"];
+        let mut details = vec![format!("明示インストールの保存件数 {} · 最終保存 {}", field(n, "count"), time(&n["last_ok_at"]))];
+        let (badge, tone) = if let Some(reason) = n["excluded"].as_str() {
+            details.push(reason.into());
+            ("運用対象外", Tone::Muted)
+        } else if n["error"].is_string() || attempt["state"] == "failed" {
+            if let Some(reason) = n["error"].as_str() {
+                details.push(reason.into());
+            } else if attempt["reason"] == "native_cli_update_required" {
+                details.push("対象機のRust CLI更新が必要".into());
+            }
+            ("収集失敗", Tone::Error)
+        } else {
+            match attempt["state"].as_str() {
+                Some("complete") => ("取得完了", Tone::Good),
+                Some("partial") => ("部分取得", Tone::Warning),
+                _ if n["last_ok_at"].is_null() && n["count"].as_u64().unwrap_or(0) == 0 => ("未棚卸し", Tone::Muted),
+                _ => ("保存済み・取得範囲未記録", Tone::Muted),
+            }
+        };
+        if !attempt["at"].is_null() {
+            details.push(format!("最終試行 {}", time(&attempt["at"])));
+        }
+        if let Some(route) = attempt["implementation"].as_str() {
+            details.push(format!(
+                "収集経路 {}",
+                match route {
+                    "rust" => "Rust",
+                    "legacy_python" => "Python（互換）",
+                    "legacy_powershell" => "PowerShell（互換）",
+                    _ => "未確認",
+                }
+            ));
+        }
+        if let Some(missing) = attempt["missing_sources"].as_object() {
+            for (source, retained) in missing {
+                let count = retained.as_u64().unwrap_or(0);
+                details.push(if count == 0 {
+                    format!("{source} 欠測・未取得分の前回値なし")
+                } else {
+                    format!("{source} 欠測・前回の保存値 {count} 件を保持")
+                });
+            }
+        }
+        if let Some(warnings) = attempt["warnings"].as_u64().filter(|c| *c > 0) {
+            details.push(format!("収集元の警告 {warnings} 件"));
+        }
+        row(p, format!("棚卸し状態 · {}", field(n, "id")), details.join(" · "), badge, tone);
     }
     for g in array(v, "groups") {
         let cells = array(v, "nodes")
@@ -683,18 +718,26 @@ fn inventory(v: &Value, p: &mut Panel) {
             .map(|n| {
                 let id = field(n, "id");
                 let c = &g["nodes"][&id];
+                let failed = n["error"].is_string() || n["attempt"]["state"] == "failed";
                 let version = if c.is_null() {
-                    if n["last_ok_at"].is_null() {
+                    if n["excluded"].is_string() {
+                        "運用対象外・保存値なし".into()
+                    } else if failed {
+                        "導入状況不明（収集失敗・保存値なし）".into()
+                    } else if n["last_ok_at"].is_null() && n["count"].as_u64().unwrap_or(0) == 0 {
                         "導入状況不明（未棚卸し）".into()
-                    } else if n["error"].is_string() {
-                        "前回の保存一覧にない（直近収集失敗）".into()
-                    } else {
+                    } else if n["attempt"]["state"] == "complete" {
                         "未導入（保存一覧）".into()
+                    } else {
+                        "保存一覧にない・導入状況未確認".into()
                     }
-                } else if array(c, "versions").is_empty() {
-                    "導入済み・版不明".into()
                 } else {
-                    list(&c["versions"])
+                    let mut version = if array(c, "versions").is_empty() { "導入済み・版不明".to_owned() } else { list(&c["versions"]) };
+                    if failed || n["excluded"].is_string() || c["oldest_seen"].as_i64().zip(n["last_ok_at"].as_i64()).is_some_and(|(seen, saved)| seen < saved)
+                    {
+                        version.push_str(&format!("（過去の保存値・最古の確認 {}）", time(&c["oldest_seen"])));
+                    }
+                    version
                 };
                 format!("{id}: {version}")
             })
@@ -724,7 +767,7 @@ fn inventory(v: &Value, p: &mut Panel) {
             Tone::Normal,
         );
     }
-    p.note.push_str(" 明示インストールだけ。Do-guはキャッシュ照合のみ。履歴は最新100件。セルの版不明と未導入は別で、前回失敗時の保存一覧は残ります。収集エラーはプロセス内の前回値です。");
+    p.note.push_str(" 明示インストールだけ。Do-guはキャッシュ照合のみ。履歴は最新100件。セルの版不明と未導入は別で、前回失敗時の保存一覧は残ります。部分取得では欠測した取得元の既存値を保持します。以前の形式で保存された結果には取得範囲の記録がありません。");
 }
 
 fn ai_summary(v: &Value, p: &mut Panel) {
@@ -774,7 +817,7 @@ fn ai_summary(v: &Value, p: &mut Panel) {
                 "部分取込"
             } else if n["enabled"] == false {
                 "対象外"
-            } else if n["last_ok_at"].is_null() {
+            } else if n["last_ok_at"].is_null() && n["count"].as_u64().unwrap_or(0) == 0 {
                 "未取込"
             } else {
                 "保存済み"
@@ -1342,7 +1385,7 @@ mod tests {
     fn inventory_unknown_version_is_distinct_from_absent_installation_and_drift() {
         let mut p = Panel { facts: vec![], rows: vec![], note: String::new() };
         inventory(
-            &json!({"nodes":[{"id":"example-a","count":1,"last_ok_at":1800000000000_i64},{"id":"example-b","count":0,"last_ok_at":1800000000000_i64},{"id":"example-never","count":0,"last_ok_at":null}],"groups":[{"name":"Example Tool","node_count":1,"drift":true,"nodes":{"example-a":{"versions":[]}}}],"events":[],"dogu":null}),
+            &json!({"nodes":[{"id":"example-a","count":1,"last_ok_at":1800000000000_i64},{"id":"example-b","count":0,"last_ok_at":1800000000000_i64,"attempt":{"state":"complete"}},{"id":"example-never","count":0,"last_ok_at":null}],"groups":[{"name":"Example Tool","node_count":1,"drift":true,"nodes":{"example-a":{"versions":[]}}}],"events":[],"dogu":null}),
             &mut p,
         );
         let tool = p.rows.iter().find(|r| r.title.starts_with("道具")).unwrap();
@@ -1351,6 +1394,21 @@ mod tests {
         assert!(tool.detail.contains("example-never: 導入状況不明（未棚卸し）"));
         assert!(p.rows.iter().any(|r| r.title.contains("example-never") && r.badge == "未棚卸し"));
         assert_eq!(tool.tone, Tone::Warning);
+    }
+
+    #[test]
+    fn inventory_partial_shows_source_history_and_unknown_cells() {
+        let mut p = Panel { facts: vec![], rows: vec![], note: String::new() };
+        inventory(
+            &json!({"nodes":[{"id":"example","count":1,"last_ok_at":2000,"attempt":{"at":2000,"state":"partial","implementation":"rust","missing_sources":{"bin":0,"brew":1}}}],"groups":[{"name":"cached","nodes":{"example":{"versions":["1"],"oldest_seen":1000}}},{"name":"absent","nodes":{}}]}),
+            &mut p,
+        );
+        assert_eq!(p.rows[0].badge, "部分取得");
+        for expected in ["bin 欠測・未取得分の前回値なし", "brew 欠測・前回の保存値 1 件を保持", "収集経路 Rust"] {
+            assert!(p.rows[0].detail.contains(expected));
+        }
+        assert!(p.rows[1].detail.contains("過去の保存値"));
+        assert!(p.rows[2].detail.contains("導入状況未確認"));
     }
 
     #[test]
