@@ -4,7 +4,7 @@
 # 実機の台帳・DB には触れない（--config / --data で一時領域を使う）。
 set -euo pipefail
 repo=$(dirname "$(dirname "$(realpath "$0")")")
-gpui_cargo() { node "$repo/scripts/gpui-cargo.js" "$@"; }
+gpui_cargo() { (cd "$repo" && cargo gpui "$@"); }
 gpui_cargo test --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked
 gpui_cargo build --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
