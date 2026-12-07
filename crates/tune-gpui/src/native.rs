@@ -39,7 +39,7 @@ actions!(
     [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord, CheckPeerHello]
 );
 
-actions!(tune, [BeginPairing, ReviewPairing, ApprovePairing, ChooseSampler, ApproveSampler, CancelSampler]);
+actions!(tune, [BeginPairing, ReviewPairing, ApprovePairing, ChooseSampler, InspectSampler, ApproveSampler, CancelSampler]);
 
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
@@ -2017,7 +2017,8 @@ impl TuneApp {
     /// 変更操作の確認。1 番目（既定）は「やめる」。「実行する」を押したときだけ進む。背景を押しても進まない
     fn confirm_modal(&self, p: gate::Pending, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = p.id;
-        let keyboard = p.title == collection::PAIR_TITLE || (self.page == Page::Tools && self.selected.is_none() && p.title == sampler_install::CONFIRM_TITLE);
+        let sampler = self.page == Page::Tools && self.selected.is_none() && p.title == sampler_install::CONFIRM_TITLE;
+        let keyboard = p.title == collection::PAIR_TITLE || sampler;
         div()
             .id("confirm-overlay")
             .absolute()
@@ -2056,6 +2057,18 @@ impl TuneApp {
                     .child(div().flex_none().text_base().font_weight(FontWeight::SEMIBOLD).child(p.title))
                     // Only the full details shrink and scroll; the warning, title and decisions stay visible.
                     .child(div().id("confirm-detail").min_h_0().overflow_y_scroll().text_sm().text_color(palette::muted()).child(p.detail))
+                    .when(sampler, |card| {
+                        card.child(
+                            div()
+                                .id("inspect-sampler-confirmation")
+                                .flex_none()
+                                .text_sm()
+                                .text_color(palette::accent())
+                                .cursor_pointer()
+                                .child("導入内容を別画面で読む (Alt+D)")
+                                .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, window, cx| app.inspect_sampler(shown, window, cx))),
+                        )
+                    })
                     .child(
                         div()
                             .flex_none()
@@ -2103,6 +2116,14 @@ impl TuneApp {
                             ),
                     ),
             )
+    }
+
+    fn inspect_sampler(&self, shown: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pending) = self.gate.pending().filter(|p| p.id == shown && p.title == sampler_install::CONFIRM_TITLE) {
+            let title = format!("収集ヘルパーの導入内容（確認 #{shown}）");
+            // This dialog only displays the same pending detail. Closing it never answers the gate.
+            drop(window.prompt(gpui::PromptLevel::Info, &title, Some(&pending.detail), &["閉じる"], cx));
+        }
     }
 
     fn choose_sampler(&mut self, cx: &mut Context<Self>) {
@@ -2339,7 +2360,8 @@ impl Render for TuneApp {
             .on_action(cx.listener(|app, _: &ReviewPairing, win, cx| app.submit_pair(win, cx)))
             .on_action(cx.listener(|app, _: &ChooseSampler, _, cx| app.choose_sampler(cx)))
             .when_some(sampler_confirmation, |d, shown| {
-                d.on_action(cx.listener(move |app, _: &ApproveSampler, _, _| app.gate.answer_shown(shown, true)))
+                d.on_action(cx.listener(move |app, _: &InspectSampler, window, cx| app.inspect_sampler(shown, window, cx)))
+                    .on_action(cx.listener(move |app, _: &ApproveSampler, _, _| app.gate.answer_shown(shown, true)))
                     .on_action(cx.listener(move |app, _: &CancelSampler, _, _| app.gate.answer_shown(shown, false)))
             })
             .when_some(pending.as_ref().filter(|p| p.title == collection::PAIR_TITLE).map(|p| p.id), |d, shown| {
@@ -2741,6 +2763,7 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("alt-i", ChooseSampler, Some("SamplerTools")),
+            KeyBinding::new("alt-d", InspectSampler, Some("SamplerConfirmation")),
             KeyBinding::new("alt-y", ApproveSampler, Some("SamplerConfirmation")),
             KeyBinding::new("escape", CancelSampler, Some("SamplerConfirmation")),
             KeyBinding::new("alt-p", BeginPairing, Some("PeerList")),
