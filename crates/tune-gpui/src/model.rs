@@ -308,6 +308,7 @@ pub struct LiveNode {
     /// GPU 使用率（複数 GPU は最大値）。センサーのない機体では空のまま
     pub gpu: Vec<f64>,
     pub latest_gpu: Option<f64>,
+    pub gpu_util_source: Option<&'static str>,
     last_t: Option<i64>,
 }
 
@@ -374,6 +375,20 @@ impl LiveStore {
                 }
             }
             if s.last_t != previous_sample {
+                // points.gpu is the maximum measured adapter. Use that same adapter's
+                // sensor label; a missing sample also clears the previous label.
+                s.gpu_util_source = n["gpus"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|g| Some((g["util"].as_f64()?, &g["util_source"])))
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    .and_then(|(_, source)| match source.as_str()? {
+                        "IOKit IOAccelerator Device Utilization %" => Some("IOKit · Device Utilization %"),
+                        "macmon gpu_scaled_ratio" => Some("macmon · scaled ratio"),
+                        _ => None,
+                    })
+                    .filter(|_| s.latest_gpu.is_some());
                 let mem = &n["mem"];
                 s.pressure = mem["pressure"].as_str().map(str::to_owned);
                 s.swap_used_gb = mem["swap_used_gb"].as_f64().filter(|v| v.is_finite() && *v >= 0.0);
@@ -392,6 +407,16 @@ impl LiveStore {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn live_gpu_source_matches_highest_reading_and_clears_on_missing() {
+        let mut store = LiveStore::default();
+        store.merge(&json!({"nodes":{"a":{"points":[{"t":1,"gpu":45}],"gpus":[
+            {"util":0,"util_source":"macmon gpu_scaled_ratio"},{"util":45,"util_source":"IOKit IOAccelerator Device Utilization %"}]}}}));
+        assert_eq!(store.0["a"].gpu_util_source, Some("IOKit · Device Utilization %"));
+        store.merge(&json!({"nodes":{"a":{"points":[{"t":2}]}}}));
+        assert_eq!(store.0["a"].gpu_util_source, None);
+    }
 
     #[test]
     fn shared_badge_comes_from_the_ledger_even_without_a_snapshot() {
