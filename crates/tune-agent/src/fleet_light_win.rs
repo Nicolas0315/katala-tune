@@ -16,6 +16,7 @@ use windows_sys::Win32::{
 };
 
 pub(super) mod network;
+pub(super) mod resources;
 
 type Fields = Vec<(&'static str, u64)>;
 const EXEMPT: [&str; 16] = [

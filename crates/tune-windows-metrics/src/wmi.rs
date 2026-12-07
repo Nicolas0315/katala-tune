@@ -26,7 +26,7 @@ pub fn with_standard_cim<T>(read: impl FnOnce(&IWbemServices) -> Result<T, &'sta
 }
 
 #[allow(unsafe_code)]
-fn with_namespace<T>(name: &str, read: impl FnOnce(&IWbemServices) -> Result<T, &'static str>) -> Result<T, &'static str> {
+pub fn with_namespace<T>(name: &str, read: impl FnOnce(&IWbemServices) -> Result<T, &'static str>) -> Result<T, &'static str> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
