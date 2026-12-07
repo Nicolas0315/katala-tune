@@ -1,5 +1,6 @@
 //! Local WMI security context shared by bounded Windows workers.
 use windows::{
+    Win32::Foundation::RPC_E_TOO_LATE,
     Win32::System::{
         Com::*,
         Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
@@ -35,7 +36,13 @@ fn with_namespace<T>(name: &str, read: impl FnOnce(&IWbemServices) -> Result<T, 
     // SAFETY: this standalone worker initializes COM before creating any COM objects.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }.map_err(wmi_error)?;
     let _apartment = Apartment;
-    unsafe { CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None) }.map_err(wmi_error)?;
+    // COM security belongs to the process. Another worker (or the host) may
+    // already have initialized it. Each connection still sets its proxy blanket.
+    if let Err(error) = unsafe { CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None) }
+        && error.code() != RPC_E_TOO_LATE
+    {
+        return Err(wmi_error(error));
+    }
     let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }.map_err(wmi_error)?;
     let empty = BSTR::new();
     let svc = unsafe { locator.ConnectServer(&BSTR::from(name), &empty, &empty, &empty, 0, &empty, None) }.map_err(wmi_error)?;
@@ -44,4 +51,23 @@ fn with_namespace<T>(name: &str, read: impl FnOnce(&IWbemServices) -> Result<T, 
     }
     .map_err(wmi_error)?;
     read(&svc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_local_cim;
+    use std::sync::Barrier;
+
+    #[test]
+    fn concurrent_workers_connect_with_process_wide_security() {
+        let start = Barrier::new(2);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    start.wait();
+                    with_local_cim(|_| Ok(())).expect("connect to local CIM");
+                });
+            }
+        });
+    }
 }
