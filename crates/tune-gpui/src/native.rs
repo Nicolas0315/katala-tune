@@ -2130,7 +2130,7 @@ impl TuneApp {
     /// 変更操作の確認。1 番目（既定）は「やめる」。「実行する」を押したときだけ進む。背景を押しても進まない
     fn confirm_modal(&self, p: gate::Pending, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = p.id;
-        let sampler = self.page == Page::Tools && self.selected.is_none() && p.title == sampler_install::CONFIRM_TITLE;
+        let sampler = p.title == sampler_install::CONFIRM_TITLE;
         let keyboard = p.title == collection::PAIR_TITLE || sampler;
         div()
             .id("confirm-overlay")
@@ -2411,7 +2411,7 @@ impl Render for TuneApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pending = self.gate.pending();
         let tools = self.page == Page::Tools && self.selected.is_none();
-        let sampler_confirmation = pending.as_ref().filter(|p| tools && p.title == sampler_install::CONFIRM_TITLE).map(|p| p.id);
+        let sampler_confirmation = pending.as_ref().filter(|p| p.title == sampler_install::CONFIRM_TITLE).map(|p| p.id);
         let main = match self.selected.clone() {
             Some(id) => self.detail(&id, cx).into_any_element(),
             None if self.page == Page::Overview => self.overview(cx).into_any_element(),
