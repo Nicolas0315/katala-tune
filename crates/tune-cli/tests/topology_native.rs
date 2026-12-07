@@ -416,11 +416,13 @@ mod native_windows {
         let (old, _, old_body) = run(&fixture, "topology-reader", &legacy, false, &artifact);
         assert!(old.status.success(), "legacy reader exit {:?}", old.status.code());
         let old = reader::decode_response(&old.stdout, &legacy, &old_body).unwrap();
-        let new: serde_json::Value = serde_json::from_slice(capture).unwrap();
-        let old: serde_json::Value = serde_json::from_slice(old).unwrap();
-        for field in ["scope_id", "target_identity", "observed_at_ms", "limits", "failures", "repositories"] {
-            assert!(new[field] == old[field], "approved capture differs at {field}");
-        }
+        let new: RawCapture = serde_json::from_slice(capture).unwrap();
+        let old: RawCapture = serde_json::from_slice(old).unwrap();
+        assert_eq!(new.scope_id, old.scope_id);
+        assert_eq!(new.target_identity, old.target_identity);
+        assert_eq!(new.observed_at_ms, old.observed_at_ms);
+        assert!(new.limits == old.limits && new.failures == old.failures);
+        assert!(new.repositories == old.repositories, "approved repositories differ");
         assert!(before == fixture.snapshot(), "fixture changed");
         fixture.assert_private_state_absent();
     }
