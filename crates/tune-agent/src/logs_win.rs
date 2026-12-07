@@ -385,3 +385,14 @@ function Get-WinEvent {
         }
     }
 }
+
+#[cfg(windows)]
+pub(crate) fn health_counts() -> [(&'static str, Option<usize>); 3] {
+    let errors = "*[System[(Level=1 or Level=2) and TimeCreated[timediff(@SystemTime)<=86400000]]]";
+    let dirty = "*[System[(EventID=41 or EventID=6008) and TimeCreated[timediff(@SystemTime)<=604800000]]]";
+    [
+        ("dirty_boots_7d", eventlog::health_count("System", dirty, usize::MAX, false)),
+        ("sys_errors_24h", eventlog::health_count("System", errors, 2000, false)),
+        ("app_crashes_24h", eventlog::health_count("Application", errors, 2000, true)),
+    ]
+}
