@@ -261,12 +261,12 @@ impl ProcRates {
 // GPU（nvidia-smi）
 // ---------------------------------------------------------------------------
 
-fn nvidia_smi() -> Option<PathBuf> {
+pub fn nvidia_smi() -> Option<PathBuf> {
     let sys = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32\\nvidia-smi.exe");
     if sys.is_file() {
         return Some(sys);
     }
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("nvidia-smi.exe")).find(|p| p.is_file())
+    std::env::split_paths(&std::env::var_os("PATH")?).filter(|d| d.is_absolute()).map(|d| d.join("nvidia-smi.exe")).find(|p| p.is_file())
 }
 
 // ---------------------------------------------------------------------------
