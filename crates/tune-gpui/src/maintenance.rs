@@ -20,6 +20,16 @@ fn label(key: &str) -> &str {
         "not_collected" => "未収集",
         "enabled" => "有効",
         "disabled" => "無効",
+        "timeout" => "読取の制限時間を超えました",
+        "output_limit" => "読取結果がサイズ上限を超えました",
+        "spawn_failed" => "読取プロセスを起動できませんでした",
+        "invalid_envelope" => "リモート読取の終了情報を検証できませんでした",
+        "invalid_report" => "読取結果の形式を検証できませんでした",
+        "remote_worker_failed" => "リモートの読取処理が失敗しました",
+        "remote_timeout" => "リモートの読取が時間切れになりました（終了確認済み）",
+        "remote_cleanup_unconfirmed" => "リモートの読取処理または入出力の終了を確認できませんでした",
+        "native_helper_update_required" => "対象機体の読取ツールの更新が必要です",
+        "error" => "機器情報の取得に失敗しました",
         "transport_failed" => "接続失敗",
         "tool_missing" => "必要なツールが見つかりません",
         "not_evaluated_requires_recoveryos_policy_inspection" => "RecoveryOSでのポリシー確認が必要",
@@ -112,6 +122,11 @@ pub fn panel(plan: &Value) -> Panel {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn unconfirmed_remote_cleanup_explains_the_outstanding_operation() {
+        let plan = tune_core::capabilities::maintenance_plan(&json!({"nodes":[{"node_id":"fixture","ok":false,"error":"remote_cleanup_unconfirmed"}]}));
+        assert!(panel(&plan).facts.iter().any(|(k, v)| k == "取得失敗" && v.contains("終了を確認できません")));
+    }
     #[test]
     fn core_plan_preserves_failures_partial_fields_and_platform_applicability() {
         for (data, error, support) in [

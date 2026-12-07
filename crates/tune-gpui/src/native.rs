@@ -1191,7 +1191,7 @@ impl TuneApp {
                     .border_1()
                     .border_color(palette::line())
                     .cursor_pointer()
-                    .child("この機体の保守情報を読む")
+                    .child("この機体の保守情報を読む（Alt+M）")
                     .on_mouse_down(MouseButton::Left, |_, window, cx| window.dispatch_action(Box::new(ReadMaintenancePlan), cx)),
             );
         } else {
@@ -2245,7 +2245,7 @@ impl Render for TuneApp {
             None => self.record_panel(cx).into_any_element(),
         };
         let root = div()
-            .key_context("Browser")
+            .key_context(if self.selected.is_some() { "Browser NodeDetail" } else { "Browser" })
             .track_focus(&self.focus)
             .on_action(cx.listener(|app, _: &Quit, _, cx| {
                 app.close_ui();
@@ -2647,6 +2647,7 @@ pub fn run(options: startup::Options) {
     application.run(move |cx: &mut App| {
         input::bind_keys(cx);
         cx.bind_keys([
+            KeyBinding::new("alt-m", ReadMaintenancePlan, Some("NodeDetail && !SearchInput")),
             KeyBinding::new("alt-down", NextPage, Some("Browser")),
             KeyBinding::new("alt-up", PreviousPage, Some("Browser")),
             KeyBinding::new("f5", Refresh, Some("Browser")),
@@ -2908,9 +2909,12 @@ pub fn run(options: startup::Options) {
                         if !idle {
                             return Err("opening detail started maintenance collection".into());
                         }
-                        gpui::AnyWindowHandle::from(window)
-                            .update(cx, |_, win, cx| win.dispatch_action(Box::new(ReadMaintenancePlan), cx))
-                            .map_err(|e| e.to_string())?;
+                        let key = gpui::Keystroke::parse("alt-m").map_err(|e| e.to_string())?;
+                        let handled =
+                            gpui::AnyWindowHandle::from(window).update(cx, |_, win, cx| win.dispatch_keystroke(key, cx)).map_err(|e| e.to_string())?;
+                        if !handled {
+                            return Err("maintenance shortcut was not handled".into());
+                        }
                         let mut complete = false;
                         for _ in 0..250 {
                             cx.background_executor().timer(Duration::from_millis(200)).await;
