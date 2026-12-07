@@ -2849,7 +2849,7 @@ pub fn run(options: startup::Options) {
                         window
                             .update(cx, |app, window, cx| {
                                 app.navigate(Page::Overview, Some(id.clone()), cx);
-                                window.focus(&app.focus, cx);
+                                window.focus(&app.focus);
                                 window.on_next_frame(|window, cx| window.dispatch_action(Box::new(ReadGpuOnce), cx));
                             })
                             .map_err(|e| e.to_string())?;
