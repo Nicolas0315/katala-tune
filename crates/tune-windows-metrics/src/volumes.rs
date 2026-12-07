@@ -1,4 +1,4 @@
-//! Fixed-drive capacity. Only logical drive names and byte counters cross the worker boundary.
+//! Bounded snapshot worker for fixed-volume capacity and operating-system measurements.
 use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 use std::time::Duration;
@@ -15,12 +15,16 @@ fn volume_budget(remaining: Duration) -> Duration {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Volumes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    os: Option<crate::operating_system::OperatingSystem>,
     disks: Vec<(char, u64, Option<u64>)>,
     complete: bool,
 }
 
 impl Volumes {
     pub fn bind(&self, script: &str) -> Option<String> {
+        let absent = crate::operating_system::OperatingSystem::default();
+        let script = self.os.as_ref().unwrap_or(&absent).bind(script)?;
         let (before, after) = script.split_once("$nativeVolumes = $null # standalone fixed drives")?;
         let mut rows = Vec::new();
         let mut complete = self.complete;
@@ -56,7 +60,7 @@ impl Volumes {
 pub fn collect(budget: std::time::Duration) -> Volumes {
     let Ok(exe) = std::env::current_exe() else { return Volumes::default() };
     let mut command = std::process::Command::new(exe);
-    command.arg("windows-volume-worker");
+    command.arg("windows-snapshot-wmi-worker");
     read_worker(command, volume_budget(budget)).unwrap_or_default()
 }
 
@@ -90,34 +94,25 @@ fn read_worker(mut command: std::process::Command, budget: Duration) -> Option<V
 }
 
 #[cfg(windows)]
-pub fn worker() -> std::process::ExitCode {
-    use crate::wmi::{with_local_cim, wmi_error};
+pub fn worker(include_os: bool) -> std::process::ExitCode {
+    use crate::wmi::{text, with_local_cim};
     use std::{io::Write, process::ExitCode};
-    use windows::{
-        Win32::System::{Variant::VARIANT, Wmi::*},
-        core::{BSTR, PCWSTR},
-    };
+    use windows::{Win32::System::Wmi::*, core::BSTR};
     // The standalone worker also expires if its invoking client exits.
     std::thread::spawn(|| {
         std::thread::sleep(MAX_WORKER_TIME);
         std::process::exit(124)
     });
-    #[allow(unsafe_code)]
-    fn field(row: &IWbemClassObject, name: &str) -> Option<VARIANT> {
-        let field: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-        let mut value = VARIANT::default();
-        // SAFETY: field is NUL-terminated and value owns initialized VARIANT storage.
-        unsafe { row.Get(PCWSTR(field.as_ptr()), 0, &mut value, None, None) }.ok()?;
-        Some(value)
-    }
     let read_deadline = std::time::Instant::now() + MAX_WORKER_TIME - Duration::from_secs(3);
     let result = with_local_cim(|svc| {
+        let mut report = Volumes { os: if include_os { crate::operating_system::collect(svc) } else { None }, ..Default::default() };
         let sql = "SELECT DeviceID,Size,FreeSpace FROM Win32_LogicalDisk WHERE DriveType=3";
         // SAFETY: svc and the enumerator stay in the initialized worker apartment.
         #[allow(unsafe_code)]
-        let items =
-            unsafe { svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None) }.map_err(wmi_error)?;
-        let mut report = Volumes { disks: Vec::new(), complete: true };
+        let Ok(items) = (unsafe { svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None) }) else {
+            return Ok(report);
+        };
+        report.complete = true;
         loop {
             let mut item = [None];
             let mut count = 0;
@@ -131,12 +126,12 @@ pub fn worker() -> std::process::ExitCode {
                 break;
             }
             let Some(row) = item[0].take() else { break };
-            let drive = field(&row, "DeviceID").and_then(|v| BSTR::try_from(&v).ok()).map(|v| v.to_string());
+            let drive = text(&row, "DeviceID");
             let letter =
                 drive.as_deref().and_then(|id| id.strip_suffix(':')).filter(|s| s.len() == 1).and_then(|s| s.chars().next()).filter(char::is_ascii_alphabetic);
             // WMI exposes CIM uint64 as decimal BSTR. Parse that representation to
             // keep a NULL/empty property distinct from a measured zero.
-            let bytes = |key| field(&row, key).and_then(|v| BSTR::try_from(&v).ok()).and_then(|v| v.to_string().parse::<u64>().ok());
+            let bytes = |key| text(&row, key).and_then(|v| v.parse::<u64>().ok());
             match (letter, bytes("Size")) {
                 (Some(_), Some(0)) => {} // legacy provider omits zero-sized drives
                 (Some(letter), Some(total)) if report.disks.len() < 26 => report.disks.push((letter, total, bytes("FreeSpace"))),
@@ -170,14 +165,14 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(result.unwrap_or_default().bind(SCRIPT).unwrap().contains("status=\"unavailable\""));
     }
-    const SCRIPT: &str = "$nativeVolumes = $null # standalone fixed drives";
+    const SCRIPT: &str = "$nativeOs = $null # standalone operating system\n$nativeVolumes = $null # standalone fixed drives";
     #[test]
     fn distinguishes_empty_inventory_missing_space_and_real_zero() {
         let gib = 1u64 << 30;
-        let empty = Volumes { disks: vec![], complete: true }.bind(SCRIPT).unwrap();
+        let empty = Volumes { disks: vec![], complete: true, ..Default::default() }.bind(SCRIPT).unwrap();
         assert!(empty.contains("disks=@();status=\"available\""));
         assert!(Volumes::default().bind(SCRIPT).unwrap().contains("status=\"unavailable\""));
-        let mixed = Volumes { disks: vec![('C', 8 * gib, Some(0)), ('D', 5 * gib / 2, None)], complete: true }.bind(SCRIPT).unwrap();
+        let mixed = Volumes { disks: vec![('C', 8 * gib, Some(0)), ('D', 5 * gib / 2, None)], complete: true, ..Default::default() }.bind(SCRIPT).unwrap();
         assert!(mixed.contains("mount=\"C:\";total_gb=8;free_gb=0;free_pct=0"));
         assert!(mixed.contains("mount=\"D:\";total_gb=2;free_gb=$null;free_pct=$null"));
         assert!(mixed.contains("status=\"partial\""));

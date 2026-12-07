@@ -75,11 +75,21 @@ function NsErr($e) {
 # -Property keeps the provider from computing every counter (about 1s each for these two classes on some machines).
 $physicalMemory = $null # standalone physical memory
 $physicalMemoryNative = $null -ne $physicalMemory
-$osFields = @("Caption","BuildNumber","LastBootUpTime","TotalVirtualMemorySize","FreeVirtualMemory")
-if ($null -eq $physicalMemory) { $osFields += "TotalVisibleMemorySize","FreePhysicalMemory" }
-$os = Get-CimInstance Win32_OperatingSystem -Property $osFields
-if ($null -eq $physicalMemory) {
-  $physicalMemory = @{ total_gb = (R1 ($os.TotalVisibleMemorySize / 1MB)); free_gb = (R1 ($os.FreePhysicalMemory / 1MB)); available_pct = (R1 ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100)) }
+$nativeOs = $null # standalone operating system
+if ($null -ne $nativeOs) {
+  $hostOs = $nativeOs.label
+  $uptimeHours = $nativeOs.uptime_h
+  $commitPct = $nativeOs.commit_pct
+} else {
+  $osFields = @("Caption","BuildNumber","LastBootUpTime","TotalVirtualMemorySize","FreeVirtualMemory")
+  if ($null -eq $physicalMemory) { $osFields += "TotalVisibleMemorySize","FreePhysicalMemory" }
+  $os = Get-CimInstance Win32_OperatingSystem -Property $osFields
+  if ($null -eq $physicalMemory) {
+    $physicalMemory = @{ total_gb = (R1 ($os.TotalVisibleMemorySize / 1MB)); free_gb = (R1 ($os.FreePhysicalMemory / 1MB)); available_pct = (R1 ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100)) }
+  }
+  $hostOs = "$($os.Caption) $($os.BuildNumber)"
+  $uptimeHours = if ($null -ne $os.LastBootUpTime) { R1 (((Get-Date) - $os.LastBootUpTime).TotalHours) }
+  $commitPct = if ($os.TotalVirtualMemorySize -gt 0 -and $null -ne $os.FreeVirtualMemory) { R1 ((1 - $os.FreeVirtualMemory / $os.TotalVirtualMemorySize) * 100) }
 }
 $cpu = Get-CimInstance Win32_Processor -Property Name,MaxClockSpeed | Select-Object -First 1
 $ncpu = [int]$env:NUMBER_OF_PROCESSORS
@@ -292,9 +302,7 @@ try {
 # Keep $mx for the following GPU compute PID and parent/child check, then clear it.
 $mxCim = $null; $mxCmd = $null; $gh = $null; $th = $null; $kids = $null
 
-# Memory
-$commitPct = $null
-if ($os.TotalVirtualMemorySize -gt 0) { $commitPct = R1 ((1 - $os.FreeVirtualMemory / $os.TotalVirtualMemorySize) * 100) }
+# Virtual commit was sampled with the OS and is independent of physical memory.
 $pf = Get-CimInstance Win32_PageFileUsage | Measure-Object -Property AllocatedBaseSize, CurrentUsage, PeakUsage -Sum
 $pfa = @{}; foreach ($m in $pf) { $pfa[$m.Property] = $m.Sum }
 
@@ -1005,7 +1013,7 @@ if (-not $NoNetwork) {
 
 $result = [ordered]@{
   probe = 'windows'; probe_version = 2
-  host = [ordered]@{ hostname = $env:COMPUTERNAME; os = "$($os.Caption) $($os.BuildNumber)"; cpu = $cpu.Name.Trim(); cores = $ncpu; max_mhz = $cpu.MaxClockSpeed; uptime_h = (R1 (((Get-Date) - $os.LastBootUpTime).TotalHours)) }
+  host = [ordered]@{ hostname = $env:COMPUTERNAME; os = $hostOs; cpu = $cpu.Name.Trim(); cores = $ncpu; max_mhz = $cpu.MaxClockSpeed; uptime_h = $uptimeHours }
   cpu_busy = (R1 $hostCpu.value)
   cpu_busy_availability = $hostCpu.availability
   cpu_busy_samples = $hostCpu.samples
@@ -1043,8 +1051,9 @@ $result = [ordered]@{
   third_party_services = @($services)
 }
 if ($physicalMemoryNative) {
-  $result.section_implementations = @{ physical_memory = "rust"; disk = "rust" }
+  $result.section_implementations = @{ physical_memory = "rust"; disk = "rust"; operating_system = "rust" }
   $result.disk_availability = $nativeVolumes.status
+  $result.os_availability = $nativeOs.status
 }
 if ($netsec) { $result.netsec = $netsec }
 $result.elapsed_s = R1 (((Get-Date) - $t0).TotalSeconds)
