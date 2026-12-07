@@ -6,7 +6,7 @@
 //!   ハブの集計と分析結果を SSH で写す（`tune export`）。ハブの数字が 5 分より古ければ、写す側が自分で集める
 //! - 詳細（分析・ログ）は 1 時間ごと（engine の既定）。ハブの分析結果が新しいあいだ、写す側は分析を重ねない
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,11 +56,23 @@ pub struct Settings {
     pub enabled: bool,
     /// 写す元の操作卓（台帳の id）。None なら自分で集める
     pub hub: Option<String>,
+    /// None follows the active ledger, Some(empty) explicitly selects no nodes.
+    pub targets: Option<BTreeSet<String>>,
 }
 
 impl Settings {
     pub fn json(&self) -> Value {
-        json!({ "enabled": self.enabled, "hub": self.hub })
+        let mut v = json!({ "enabled": self.enabled, "hub": self.hub });
+        if let Some(ids) = &self.targets {
+            v["targets"] = json!(ids);
+        }
+        v
+    }
+    pub fn includes(&self, node: &Node) -> bool {
+        node.is_active() && (node.is_mac() || node.is_windows()) && self.targets.as_ref().is_none_or(|ids| ids.contains(&node.id))
+    }
+    fn has_targets(&self) -> bool {
+        self.targets.as_ref().is_none_or(|v| !v.is_empty())
     }
 }
 
@@ -69,16 +81,40 @@ pub fn settings(db: &Store) -> Settings {
 }
 
 pub fn read_settings(db: &Store) -> rusqlite::Result<Settings> {
-    let v = db.get_meta("monitor")?.unwrap_or(Value::Null);
+    decode_settings(db.get_meta("monitor")?.unwrap_or(Value::Null))
+}
+
+fn decode_settings(v: Value) -> rusqlite::Result<Settings> {
+    let targets =
+        serde_json::from_value(v["targets"].clone()).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?;
     Ok(Settings {
         enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(false),
         hub: v.get("hub").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+        targets,
     })
 }
 
 /// 変える。hub は台帳にあり、この機体でないものだけ（"" か null で外す）
 pub fn set_settings(db: &Store, cfg: &Config, patch: &Value) -> Result<Settings, String> {
-    let mut s = settings(db);
+    let mut saved = db.get_meta("monitor").map_err(|e| e.to_string())?.unwrap_or(Value::Null);
+    if patch.get("targets").is_some() && decode_settings(saved.clone()).is_err() {
+        // An explicit replacement can repair a malformed target list. Keep other fields.
+        saved["targets"] = json!([]);
+    }
+    let mut s = decode_settings(saved).map_err(|e| e.to_string())?;
+    let previous = s.targets.clone();
+    let previous_hub = s.hub.clone();
+    if let Some(value) = patch.get("targets") {
+        let next: Option<BTreeSet<String>> = serde_json::from_value(value.clone()).map_err(|_| "監視対象は機体 ID の配列か null です")?;
+        if let Some(ids) = &next {
+            for id in ids {
+                if cfg.node(id).is_none() && !previous.as_ref().is_some_and(|old| old.contains(id)) {
+                    return Err(format!("台帳にない監視対象: {id}"));
+                }
+            }
+        }
+        s.targets = next;
+    }
     if let Some(b) = patch.get("enabled").and_then(Value::as_bool) {
         s.enabled = b;
     }
@@ -101,7 +137,13 @@ pub fn set_settings(db: &Store, cfg: &Config, patch: &Value) -> Result<Settings,
         Some(_) => return Err("hub は機体の id か null".into()),
         None => {}
     }
-    db.set_meta("monitor", &s.json()).map_err(|e| e.to_string())?;
+    db.tx(|conn| {
+        if s.targets != previous || s.hub != previous_hub {
+            conn.execute("DELETE FROM meta WHERE k IN ('hubCursor','hubPull','hubSnapshotTimes')", [])?;
+        }
+        db.set_meta("monitor", &s.json())
+    })
+    .map_err(|e| e.to_string())?;
     Ok(s)
 }
 
@@ -308,13 +350,16 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
     let (cfg, s) = if controlled {
         controlled_inputs(engine)?
     } else {
-        let s = engine.with_db(|d| Ok(settings(d)))?;
+        let s = engine.with_db(read_settings)?;
         if s.hub.is_none() {
             return Err("ハブを選んでいない".into());
         }
         (engine.reload_config(), s)
     };
-    let hub_id = s.hub.ok_or("ハブを選んでいない")?;
+    if s.targets.is_some() && !cfg.nodes.iter().any(|node| s.includes(node)) {
+        return Err("利用できる監視対象は0台です".into());
+    }
+    let hub_id = s.hub.clone().ok_or("ハブを選んでいない")?;
     let hub = cfg.node(&hub_id).ok_or_else(|| format!("台帳に無い機体: {hub_id}"))?.clone();
     let t0 = now_ms();
     let (mut rows, mut snaps, mut pages) = (0u64, 0u64, 0usize);
@@ -343,6 +388,9 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
             {
                 return Err(format!("ハブの SSH シェルが cmd のため、写しを取得できません（reason={}）", refusal.token()));
             }
+            if s.targets.is_some() && !current.nodes.iter().any(|n| s.includes(n)) {
+                return Err("利用できる監視対象は0台です".into());
+            }
             let cursor = engine.with_db(|d| d.get_meta("hubCursor"))?.and_then(|v| v.as_i64()).unwrap_or(0);
             // 前回の終わりより 2 分前から（その後に書かれた分の集計を取りこぼさない。置き換えなので重なってよい）
             let since = cursor.saturating_sub(2 * MINUTE).max(0);
@@ -356,10 +404,48 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
                     if e.is_empty() { String::new() } else { format!(": {}", e.lines().last().unwrap_or(e)) }
                 )
             })?;
-            let x: Value = serde_json::from_str(line).map_err(|e| format!("写しを読めない: {e}"))?;
-            let got = engine.with_db(|d| Ok(import(d, &x)))??;
-            // 取り込めた範囲の終わりまでだけ進める（途中までのページで先へ飛ばない）
-            engine.with_db(|d| d.set_meta("hubCursor", &got["next"]))?;
+            let mut x: Value = serde_json::from_str(line).map_err(|e| format!("写しを読めない: {e}"))?;
+            let current = engine.reload_config();
+            if let Some(err) = engine.config_error() {
+                return Err(err);
+            }
+            let got = engine.with_db(|d| {
+                if read_settings(d)? != s {
+                    return Ok(Err("監視設定が変わりました。再取得してください".into()));
+                }
+                let mut snapshot_times = None;
+                if s.targets.is_some() {
+                    let selected = |id: &str| current.node(id).is_some_and(|n| s.includes(n));
+                    for field in ["metrics", "snapshots"] {
+                        if let Some(rows) = x[field].as_array_mut() {
+                            rows.retain(|r| r["node_id"].as_str().is_some_and(selected));
+                        }
+                    }
+                    if let Some(latest) = x["latest"].as_object_mut() {
+                        latest.retain(|k, _| selected(k));
+                    }
+                    let mut times: BTreeMap<String, i64> = d.get_meta("hubSnapshotTimes")?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                    let until = x["at"].as_i64().unwrap_or_default().min(now_ms());
+                    times.retain(|id, at| selected(id) && *at <= until);
+                    for row in x["snapshots"].as_array().into_iter().flatten() {
+                        if let (Some(id), Some(at)) = (row["node_id"].as_str(), row["at"].as_i64())
+                            && (0..=until).contains(&at)
+                        {
+                            times.entry(id.to_owned()).and_modify(|last| *last = (*last).max(at)).or_insert(at);
+                        }
+                    }
+                    x["latest_snapshot"] = json!(times.values().max());
+                    snapshot_times = Some(times);
+                }
+                let result = import(d, &x);
+                if let Ok(page) = &result {
+                    if let Some(times) = snapshot_times {
+                        d.set_meta("hubSnapshotTimes", &json!(times))?;
+                    }
+                    d.set_meta("hubCursor", &page["next"])?;
+                }
+                Ok(result)
+            })??;
             pages += 1;
             rows += got["rows"].as_u64().unwrap_or(0);
             snaps += got["snapshots"].as_u64().unwrap_or(0);
@@ -388,7 +474,12 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
             rec["error"] = json!(e);
         }
     }
-    engine.with_db(|d| d.set_meta("hubPull", &rec))?;
+    engine.with_db(|d| {
+        if read_settings(d)? == s {
+            d.set_meta("hubPull", &rec)?;
+        }
+        Ok(())
+    })?;
     if snaps > 0 {
         engine.compute_checks(true, true);
     }
@@ -420,7 +511,8 @@ pub fn hub_analysis_fresh(db: &Store, now: i64) -> bool {
 
 /// このアプリで集めるか（常時監視が入っていて、写しているハブが新しくないとき）
 pub fn should_collect(db: &Store, now: i64) -> bool {
-    settings(db).enabled && !hub_fresh(db, now)
+    let s = settings(db);
+    s.enabled && s.has_targets() && !hub_fresh(db, now)
 }
 
 // ---------------------------------------------------------------------------
@@ -439,7 +531,7 @@ pub const AGENT_PUSH_EVERY_MS: i64 = 60 * MINUTE;
 fn collection_decision(db: &Store, now: i64) -> rusqlite::Result<(Settings, bool)> {
     let s = read_settings(db)?;
     let fresh = last_pull_ok_for(db, now, s.hub.is_some()).is_some_and(|p| p.get("fresh").and_then(Value::as_bool) == Some(true));
-    let collect = s.enabled && !fresh;
+    let collect = s.enabled && s.has_targets() && !fresh;
     Ok((s, collect))
 }
 
@@ -631,11 +723,7 @@ fn controlled_inputs_retaining(engine: &Engine, live: Option<&Live>) -> Result<(
     {
         return Err("監視設定を読み出せません".into());
     }
-    let v = saved.unwrap_or(Value::Null);
-    let settings = Settings {
-        enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(false),
-        hub: v.get("hub").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
-    };
+    let settings = decode_settings(saved.unwrap_or(Value::Null)).map_err(|e| format!("監視設定を読み出せません: {e}"))?;
     if let Some(id) = &settings.hub {
         let node = cfg.node(id).ok_or("設定されたハブが台帳にありません")?;
         if let Some(error) = node.refusal() {
@@ -718,7 +806,7 @@ pub(crate) fn controlled_collect(engine: &Engine, settings: &Settings, now: i64)
         let pull = d.get_meta_checked("hubPull")?;
         let fresh = settings.hub.is_some()
             && pull.is_some_and(|p| p["ok"] == true && p["at"].as_i64().is_some_and(|at| now - at <= HUB_STALE_MS) && p["fresh"] == true);
-        Ok(settings.enabled && !fresh)
+        Ok(settings.enabled && settings.has_targets() && !fresh)
     })
 }
 
@@ -859,6 +947,10 @@ async fn run_loop(
                 }
             }
         }
+        if s.targets.is_some() && !cfg.nodes.iter().any(|n| s.includes(n)) {
+            collect = false;
+            policy = Policy::Disabled;
+        }
         if let (Some(updates), Some(control)) = (&updates, &control)
             && updates.busy()
         {
@@ -899,6 +991,10 @@ async fn run_loop(
             record_policy(&journal, &mut previous_policy, policy);
         }
         live.retain_active(&cfg.nodes);
+        let deselected: Vec<_> = live.active().into_iter().filter(|id| !cfg.node(id).is_some_and(|n| s.includes(n))).collect();
+        if !deselected.is_empty() {
+            live.release_owned(crate::live::Owner::Monitor, &deselected, crate::live::Stop::User);
+        }
         if control.is_some() && !collect {
             release();
         }
@@ -907,14 +1003,14 @@ async fn run_loop(
             let targets: Vec<Node> = cfg
                 .nodes
                 .iter()
-                .filter(|n| n.is_active() && (n.is_mac() || n.is_windows()))
+                .filter(|n| s.includes(n))
                 .filter(|n| {
                     let down = live.brief(&n.id).is_some_and(|b| b["state"] == "stopped" && b["reason"] == "disconnected");
                     disconnected_ready(&n.id, down, now, &mut retry_at, &journal)
                 })
                 .cloned()
                 .collect();
-            let r = if control.is_some() { live.start_owned(crate::live::Owner::Monitor, &targets, &[]) } else { live.start(&targets, &[]) };
+            let r = live.start_owned(crate::live::Owner::Monitor, &targets, &[]);
             // 上限で断られた機体（アプリを開いたあとで台帳に足したなど）は黙って欠かさず知らせる。画面にも注意として出る
             let refused: Vec<&Value> = r["refused"].as_array().into_iter().flatten().filter(|x| x["reason"] == "limit").map(|x| &x["id"]).collect();
             if !refused.is_empty() {
@@ -922,7 +1018,7 @@ async fn run_loop(
             }
             // サンプラーの版が古い・無い Windows の機体へ同梱の物を送り、入れ替わったらつなぎ直す（1 機体 1 時間に 1 回まで）
             if let Some(bytes) = &agent {
-                for n in cfg.nodes.iter().filter(|n| crate::helpers::agent_outdated(n, live.brief(&n.id).as_ref())) {
+                for n in cfg.nodes.iter().filter(|n| s.includes(n) && crate::helpers::agent_outdated(n, live.brief(&n.id).as_ref())) {
                     if pushed_at.get(&n.id).is_some_and(|t| now - t < AGENT_PUSH_EVERY_MS) {
                         continue;
                     }
@@ -939,10 +1035,10 @@ async fn run_loop(
             }
         }
         // ハブの数字を写しているあいだは、手元のライブの点で同じ分を上書きしない
-        if collect || s.hub.is_none() {
+        if !unknown && (collect || s.hub.is_none()) {
             let until_min = now.div_euclid(MINUTE) * MINUTE;
             let mut rows = Vec::new();
-            for n in &cfg.nodes {
+            for n in cfg.nodes.iter().filter(|n| s.includes(n)) {
                 let from = minute_from(&n.id, &rolled, &mut pending_from, until_min);
                 if from >= until_min {
                     continue;
@@ -980,6 +1076,12 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
     for r in &rows {
         by_node.entry(r.node_id.as_str()).or_default().push(r.clone());
     }
+    let eligible = cfg.nodes.iter().filter(|node| s.includes(node)).count();
+    let selected = s.targets.as_ref().map(BTreeSet::len);
+    let collecting = collecting && (selected.is_none() || eligible != 0);
+    let configured: BTreeSet<_> = cfg.nodes.iter().map(|n| n.id.as_str()).collect();
+    let removed = s.targets.iter().flatten().filter(|id| !configured.contains(id.as_str())).count();
+    let scope = json!({"selected":selected,"eligible":eligible,"removed":removed,"inactive":selected.map_or(0,|n|n-eligible-removed)});
     let monitoring = s.enabled || s.hub.is_some();
     let mut nodes = Vec::new();
     for n in &cfg.nodes {
@@ -1004,7 +1106,7 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
             })
         });
         let brief = live.and_then(|l| l.brief(&n.id));
-        let mut al = alerts(&rs, now, monitoring && (collecting || s.hub.is_some()));
+        let mut al = alerts(&rs, now, s.includes(n) && monitoring && (collecting || s.hub.is_some()));
         if brief.as_ref().is_some_and(|b| b["reason"] == "limit") {
             let limit = live.map_or(0, |l| l.opts().max_streams);
             al.push(json!({ "id": "limit", "severity": "warn", "title": "同時に流せる台数の上限で集めていない", "detail": format!("上限 {limit} 台。アプリを開き直すと台帳の台数まで広がる") }));
@@ -1026,7 +1128,7 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
         "auto_update": auto_update.as_ref().and_then(|u| u.get("auto")).and_then(Value::as_bool).unwrap_or(true),
     });
     Ok(json!({
-        "at": now, "minutes": minutes, "monitor": s.json(), "collecting": collecting, "hub_pull": pull, "app": app,
+        "at": now, "minutes": minutes, "monitor": s.json(),"monitor_scope":scope, "collecting": collecting, "hub_pull": pull, "app": app,
         "local_host": crate::nodes::local_host(), "schedule": engine.schedule(), "nodes": nodes,
         "journal": engine.monitor_journal_health(),
     }))
@@ -1271,7 +1373,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings(&db), Settings::default());
-        assert_eq!(set_settings(&db, &cfg, &json!({"enabled": true, "hub": "mac"})).unwrap(), Settings { enabled: true, hub: Some("mac".into()) });
+        assert_eq!(
+            set_settings(&db, &cfg, &json!({"enabled": true, "hub": "mac"})).unwrap(),
+            Settings { enabled: true, hub: Some("mac".into()), targets: None }
+        );
         assert!(set_settings(&db, &cfg, &json!({"hub": "me"})).is_err(), "自分はハブにしない");
         assert!(set_settings(&db, &cfg, &json!({"hub": "nope"})).is_err());
         assert!(set_settings(&db, &cfg, &json!({"hub": "pi"})).is_err());

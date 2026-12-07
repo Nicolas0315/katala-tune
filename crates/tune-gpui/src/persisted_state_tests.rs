@@ -2,18 +2,21 @@
 use super::*;
 use crate::{native_host::NativeHost, os};
 use serde_json::json;
-use std::{path::PathBuf, sync::atomic::AtomicUsize};
+use std::{collections::BTreeMap, path::PathBuf, sync::atomic::AtomicUsize};
 use tune_core::{
     db::Store,
     live::{Opts, Route, Source},
 };
 
-const KEYS: [&str; 5] = ["monitor", "schedule", "hubCursor", "hubPull", "helpers"];
-type RawMeta = Vec<(String, String, i64)>;
+const KEYS: [&str; 6] = ["monitor", "schedule", "hubCursor", "hubPull", "helpers", "hubSnapshotTimes"];
+type RawMeta = BTreeMap<String, (String, i64)>;
 
 fn raw_meta(db: &Store) -> RawMeta {
-    KEYS.into_iter()
-        .map(|key| db.conn().query_row("SELECT k, v, updated_at FROM meta WHERE k = ?", [key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap())
+    let mut stmt = db.conn().prepare("SELECT k, v, updated_at FROM meta").unwrap();
+    stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|(key, _)| KEYS.contains(&key.as_str()))
         .collect()
 }
 
@@ -60,6 +63,7 @@ impl Fixture {
             json!({"hub":"example-hub", "ok":true, "fresh":true, "snapshot_fresh":true,
                 "at":if fresh {now} else {now - 3_600_000}, "rows":7, "next":123456}),
             json!({"at":1234, "version":"synthetic", "tools":[{"name":"tune", "changed":false}]}),
+            json!({"example-node":123456}),
         ];
         let meta = {
             let old = Store::open(&dir.join("data")).unwrap();
@@ -241,16 +245,23 @@ async fn explicit_patches_preserve_unrelated_saved_values_and_do_not_authorize_w
     let session = fixture.open();
     session.host.save_monitor_settings(json!({"hub":null})).unwrap();
     let after_monitor = session.engine.with_db(|db| Ok(raw_meta(db))).unwrap();
-    assert_eq!(&after_monitor[1..], &fixture.meta[1..]);
-    assert_ne!(after_monitor[0].2, fixture.meta[0].2);
+    for key in ["hubCursor", "hubPull", "hubSnapshotTimes"] {
+        assert!(fixture.meta.contains_key(key));
+        assert!(!after_monitor.contains_key(key), "previous hub metadata survived: {key}");
+    }
+    for key in ["schedule", "helpers"] {
+        assert_eq!(after_monitor[key], fixture.meta[key]);
+    }
+    assert_ne!(after_monitor["monitor"].1, fixture.meta["monitor"].1);
     assert_eq!(session.engine.with_db(|db| db.get_meta("monitor")).unwrap(), Some(json!({"enabled":true,"hub":null})));
     fixture.assert_saved(&after_monitor);
     session.host.save_schedule_settings(json!({"probe_minutes":25})).unwrap();
     let after_schedule = session.engine.with_db(|db| Ok(raw_meta(db))).unwrap();
-    for i in [0, 2, 3, 4] {
-        assert_eq!(after_schedule[i], after_monitor[i]);
+    assert!(after_schedule.keys().eq(after_monitor.keys()));
+    for key in ["monitor", "helpers"] {
+        assert_eq!(after_schedule[key], after_monitor[key]);
     }
-    assert_ne!(after_schedule[1].2, after_monitor[1].2);
+    assert_ne!(after_schedule["schedule"].1, after_monitor["schedule"].1);
     assert_eq!(
         session.engine.with_db(|db| db.get_meta("schedule")).unwrap(),
         Some(json!({
