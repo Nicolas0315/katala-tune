@@ -91,7 +91,15 @@ if ($null -ne $nativeOs) {
   $uptimeHours = if ($null -ne $os.LastBootUpTime) { R1 (((Get-Date) - $os.LastBootUpTime).TotalHours) }
   $commitPct = if ($os.TotalVirtualMemorySize -gt 0 -and $null -ne $os.FreeVirtualMemory) { R1 ((1 - $os.FreeVirtualMemory / $os.TotalVirtualMemorySize) * 100) }
 }
-$cpu = Get-CimInstance Win32_Processor -Property Name,MaxClockSpeed | Select-Object -First 1
+$nativeCpu = $null # standalone processor
+if ($null -ne $nativeCpu) {
+  $cpuName = $nativeCpu.name
+  $maxMhz = $nativeCpu.mhz
+} else {
+  $cpu = Get-CimInstance Win32_Processor -Property Name,MaxClockSpeed | Select-Object -First 1
+  $cpuName = if ($null -ne $cpu.Name) { $cpu.Name.Trim() }
+  $maxMhz = $cpu.MaxClockSpeed
+}
 $ncpu = [int]$env:NUMBER_OF_PROCESSORS
 
 # CPU snapshots pair one cumulative read with its own monotonic timestamp.
@@ -303,8 +311,13 @@ try {
 $mxCim = $null; $mxCmd = $null; $gh = $null; $th = $null; $kids = $null
 
 # Virtual commit was sampled with the OS and is independent of physical memory.
-$pf = Get-CimInstance Win32_PageFileUsage | Measure-Object -Property AllocatedBaseSize, CurrentUsage, PeakUsage -Sum
-$pfa = @{}; foreach ($m in $pf) { $pfa[$m.Property] = $m.Sum }
+$nativePageFiles = $null # standalone paging files
+if ($null -ne $nativePageFiles) {
+  $pfa = $nativePageFiles
+} else {
+  $pf = Get-CimInstance Win32_PageFileUsage | Measure-Object -Property AllocatedBaseSize, CurrentUsage, PeakUsage -Sum
+  $pfa = @{}; foreach ($m in $pf) { $pfa[$m.Property] = $m.Sum }
+}
 
 # Power plan
 $scheme = (powercfg /getactivescheme) -join ' '
@@ -1013,12 +1026,12 @@ if (-not $NoNetwork) {
 
 $result = [ordered]@{
   probe = 'windows'; probe_version = 2
-  host = [ordered]@{ hostname = $env:COMPUTERNAME; os = $hostOs; cpu = $cpu.Name.Trim(); cores = $ncpu; max_mhz = $cpu.MaxClockSpeed; uptime_h = $uptimeHours }
+  host = [ordered]@{ hostname = $env:COMPUTERNAME; os = $hostOs; cpu = $cpuName; cores = $ncpu; max_mhz = $maxMhz; uptime_h = $uptimeHours }
   cpu_busy = (R1 $hostCpu.value)
   cpu_busy_availability = $hostCpu.availability
   cpu_busy_samples = $hostCpu.samples
   cpu_perf_pct = (R1 $perfInfo.PercentProcessorPerformance)
-  cpu_clock = [ordered]@{ nominal_mhz = $cpu.MaxClockSpeed; effective_mhz = $cpuEffectiveMhz; source = "Win32_PerfFormattedData_Counters_ProcessorInformation.ProcessorFrequency * PercentProcessorPerformance / 100"; availability = $(if ($null -ne $cpuEffectiveMhz) { "available" } else { "unavailable" }) }
+  cpu_clock = [ordered]@{ nominal_mhz = $maxMhz; effective_mhz = $cpuEffectiveMhz; source = "Win32_PerfFormattedData_Counters_ProcessorInformation.ProcessorFrequency * PercentProcessorPerformance / 100"; availability = $(if ($null -ne $cpuEffectiveMhz) { "available" } else { "unavailable" }) }
   memory = [ordered]@{ total_gb = $physicalMemory.total_gb; free_gb = $physicalMemory.free_gb; available_pct = $physicalMemory.available_pct; commit_pct = $commitPct; pagefile_alloc_mb = $pfa['AllocatedBaseSize']; pagefile_used_mb = $pfa['CurrentUsage']; pagefile_peak_mb = $pfa['PeakUsage'] }
   processes = [ordered]@{
     count = @($list).Count
@@ -1051,9 +1064,12 @@ $result = [ordered]@{
   third_party_services = @($services)
 }
 if ($physicalMemoryNative) {
-  $result.section_implementations = @{ physical_memory = "rust"; disk = "rust"; operating_system = "rust" }
+  $result.section_implementations = @{ physical_memory = "rust"; disk = "rust"; operating_system = "rust"; processor = "rust"; pagefile = "rust" }
   $result.disk_availability = $nativeVolumes.status
   $result.os_availability = $nativeOs.status
+  $result.processor_availability = $nativeCpu.status
+  $result.pagefile_availability = $nativePageFiles.status
+  $result.pagefile_count = $nativePageFiles["count"]
 }
 if ($netsec) { $result.netsec = $netsec }
 $result.elapsed_s = R1 (((Get-Date) - $t0).TotalSeconds)

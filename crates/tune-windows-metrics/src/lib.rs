@@ -1,6 +1,7 @@
 //! Windows physical memory as visible to the OS, sampled once per snapshot.
+mod cpu_pagefile;
 mod operating_system;
-pub mod volumes;
+pub mod snapshot_wmi;
 #[cfg(windows)]
 pub mod wmi;
 
@@ -88,4 +89,10 @@ mod process_tests {
         assert_eq!(pct(10, 49), None);
         assert_eq!(before.one_core_percent(before, Duration::ZERO), None);
     }
+}
+
+// Only numeric UTF-16 units enter the generated PowerShell source.
+fn powershell_text(value: Option<&str>) -> String {
+    value.map(|s| format!("(-join [char[]]@({}))", s.encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(","))).unwrap_or_else(|| "$null".into())
+
 }

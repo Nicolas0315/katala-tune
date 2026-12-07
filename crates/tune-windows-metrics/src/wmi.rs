@@ -3,7 +3,7 @@ use windows::{
     Win32::System::{
         Com::*,
         Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
-        Variant::VARIANT,
+        Variant::{VARIANT, VT_BSTR, VT_I4, VT_UI4},
         Wmi::*,
     },
     core::{BSTR, PCWSTR},
@@ -40,10 +40,38 @@ pub fn with_local_cim<T>(read: impl FnOnce(&IWbemServices) -> Result<T, &'static
 }
 
 #[allow(unsafe_code)]
-pub(crate) fn text(row: &IWbemClassObject, name: &str) -> Option<String> {
+fn field(row: &IWbemClassObject, name: &str) -> Option<VARIANT> {
     let field: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut value = VARIANT::default();
     // SAFETY: field is terminated and value owns initialized VARIANT storage.
     unsafe { row.Get(PCWSTR(field.as_ptr()), 0, &mut value, None, None) }.ok()?;
-    BSTR::try_from(&value).ok().map(|v| v.to_string())
+    Some(value)
+}
+
+#[allow(unsafe_code)]
+pub(crate) fn text(row: &IWbemClassObject, name: &str) -> Option<String> {
+    let v = field(row, name)?;
+    // All selected CIM strings, datetimes and uint64 decimal strings are VT_BSTR.
+    (unsafe { v.Anonymous.Anonymous.vt } == VT_BSTR).then(|| BSTR::try_from(&v).ok().map(|s| s.to_string())).flatten()
+}
+
+#[allow(unsafe_code)]
+pub(crate) fn uint32(row: &IWbemClassObject, name: &str) -> Option<u32> {
+    let v = field(row, name)?;
+    // SAFETY: WMI represents a CIM uint32 as VT_I4 or VT_UI4. Match the tag
+    // before reading its corresponding union member; VT_EMPTY and VT_NULL stay missing.
+    unsafe {
+        let raw = &v.Anonymous.Anonymous;
+        match raw.vt {
+            VT_I4 => Some(raw.Anonymous.lVal as u32),
+            VT_UI4 => Some(raw.Anonymous.ulVal),
+            _ => None,
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+pub(crate) fn query(svc: &IWbemServices, sql: &str) -> windows::core::Result<IEnumWbemClassObject> {
+    // SAFETY: the service, query and returned enumerator belong to the same COM apartment.
+    unsafe { svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None) }
 }

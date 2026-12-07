@@ -107,6 +107,24 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
     assert_eq!(snapshot["host"]["os"], os_reference["label"]);
     assert!((snapshot["host"]["uptime_h"].as_f64().unwrap() - os_reference["hours"].as_f64().unwrap()).abs() < 0.11);
     assert!(snapshot["memory"]["commit_pct"].as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)));
+    assert_eq!(snapshot["section_implementations"]["processor"], "rust");
+    assert_eq!(snapshot["section_implementations"]["pagefile"], "rust");
+    let hardware=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",
+        r#"$c=Get-CimInstance Win32_Processor -Property Name,MaxClockSpeed|Select-Object -First 1;$p=@(Get-CimInstance Win32_PageFileUsage -Property AllocatedBaseSize,CurrentUsage,PeakUsage);$j=@{name=$c.Name.Trim();mhz=$c.MaxClockSpeed;count=$p.Count}|ConvertTo-Json -Compress;$b=[Text.Encoding]::UTF8.GetBytes($j);[Console]::OpenStandardOutput().Write($b,0,$b.Length)"#]).output().unwrap();
+    assert!(hardware.status.success());
+    let hardware: serde_json::Value = serde_json::from_slice(&hardware.stdout).unwrap();
+    assert_eq!(snapshot["host"]["cpu"], hardware["name"]);
+    assert_eq!(snapshot["host"]["max_mhz"].as_u64(), hardware["mhz"].as_u64());
+    assert_eq!(snapshot["cpu_clock"]["nominal_mhz"], snapshot["host"]["max_mhz"]);
+    assert_eq!(snapshot["pagefile_count"].as_u64(), hardware["count"].as_u64());
+    assert_eq!(snapshot["pagefile_availability"], "available");
+    for field in ["pagefile_alloc_mb", "pagefile_used_mb", "pagefile_peak_mb"] {
+        if hardware["count"] == 0 {
+            assert!(snapshot["memory"][field].is_null());
+        } else {
+            assert!(snapshot["memory"][field].as_u64().is_some());
+        }
+    }
     // Free pages change during a full probe. Compare the stable OS-visible
     // total to the original CIM field, and validate the same-sample ratio.
     let baseline = Command::new("powershell.exe")
