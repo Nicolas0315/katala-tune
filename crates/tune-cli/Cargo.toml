@@ -13,6 +13,7 @@ name = "tune"
 path = "src/main.rs"
 
 [dependencies]
+tune-windows-metrics.workspace = true
 tune-core.workspace = true
 tune-link.workspace = true
 zeroize = "1"
