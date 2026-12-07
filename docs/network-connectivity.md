@@ -4,7 +4,9 @@ HTTPSのリダイレクト（Location）は追わない。3xxも到達したHTTP
 
 Tauriアプリの「ネットワーク」と `tune network [--probe] [機体ID ...]` は、機体で軽量な読み取り専用診断を実行する。Nodeランタイムは不要。機体IDを省略したCLIはこの機体だけを調べる。アプリの全機診断も1台ずつ進み、自動スキャンには追加しない。
 
-macOS の GPUI・Tauri・CLI は `tune-agent network-probe` を優先する。ローカルは既存サンプラーと同じ配置、SSH先は `~/.katala-tune/bin/tune-agent` を使う。Rust対応機体にはスクリプトを転送しない。未導入または旧版の場合だけ同梱のPython実装を標準入力で渡し、機体全体の残り時間内で実行する。診断の前に機能の有無だけを確認し、HTTPSを実行した後の再試行を避ける。各行の `implementation` が `legacy_python` なら移行途中の端末。対応する配布物の実行ファイルを `tune agent-push <機体ID> --file <tune-agent>` で更新し、`tune network <機体ID>` の値が `rust` になることを確認する。旧Python経路を削除できる条件は、台帳上の対象Macすべてでこの確認が済み、配布するアプリにも対応helperを同梱できていること。
+macOS の GPUI・Tauri・CLI と npm 互換CLIは `tune-agent network-probe --supported` が成功するhelperを必要とする。GPUIは自身の管理ディレクトリ、CLIは実行ファイルの隣または管理ディレクトリ、SSH先とnpm互換CLIは `~/.katala-tune/bin/tune-agent` を使う。古いhelperや欠落は `native_helper_update_required`（未取得）となり、外部照会を開始しない。
+
+アプリはこのサブコマンドを含む版に更新する。開発previewでは同じソースから `cargo build --release -p tune-agent` で作成できる。SSH先はその端末に対応する実行ファイルを `tune agent-push <機体ID> --file <tune-agent>` で配備する。ローカルでは対応版のapp・CLIに同梱されたhelper、npm互換CLIでは同じ版の管理ディレクトリのhelperを使用する。`tune network <機体ID>` の各行で `ok: true` と `implementation: "rust"` を確認する。Python版は比較テストのfixtureにだけ残している。
 
 基本診断は経路の存在、IP・DNS設定の有無、NIC状態だけを返す。IP、SSID、DNS名、通信本文、通信相手、ログ、サービス、ファイアウォール情報は返さない。取得失敗・未知の形式は `null`（未取得）で、正常や経路なしとは扱わない。
 
