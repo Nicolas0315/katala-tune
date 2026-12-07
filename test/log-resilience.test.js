@@ -21,7 +21,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kt-resil-'));
 function py(code, data) {
   const dataPath = path.join(tmp(), 'input.txt');
   fs.writeFileSync(dataPath, data ?? '');
-  const src = `DATA_PATH = ${JSON.stringify(dataPath)}\n` + `import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location("m", ${JSON.stringify(path.join(PROBES, 'mac_logs.py'))})\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n${code}`;
+  const src = `DATA_PATH = ${JSON.stringify(dataPath)}\n` + `import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location("m", ${JSON.stringify(path.join(__dirname, 'fixtures/reference/mac_logs.py'))})\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n${code}`;
   const r = spawnSync(PY, ['-c', src], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
@@ -377,4 +377,33 @@ test('3 つの正規化（JS の fingerprint・mac_logs.py・win_logs.ps1 の文
   const norm = psNormFromScript();
   assert.equal(partitionOf(pyKeys), js);
   assert.equal(partitionOf(msgs.map((m) => norm(m.length > 1000 ? m.slice(0, 1000) : m))), js);
+});
+
+test('Mac 固定CLIは nonet と数値だけを渡し、再読・旧版・欠けた報告でカーソルを壊さない', async () => {
+  const { syncNode } = require('../lib/logs');
+  const dir = tmp();
+  const db = openDb(dir);
+  const node = {id:'fixture',alias:'fixture',os:'macos',network:false,local:false};
+  const row = {uid:'fixture',ts:1000,provider:'fixture',level:'warn',event_id:'hang',message:'fixture: hang'};
+  const data = {schema:'katala_mac_logs.v1',implementation:'rust',probe:'mac_logs',sources:{
+    mac_kernel:{rows:[],events:0,dropped:0,cursor:'10'},mac_diag:{rows:[row],dropped:0,cursor:'1000'},
+  }};
+  let answer = {code:0,out:JSON.stringify(data),err:''};
+  const run = async (command, args) => {
+    assert.equal(command,'ssh');
+    assert.match(args.at(-1),/^exec ~\/.katala-tune\/bin\/tune logs-local \d+ \d+ 0 nonet$/);
+    return answer;
+  };
+  try {
+    assert.equal((await syncNode(db,node,{run})).sources.mac_diag.inserted,1);
+    assert.equal((await syncNode(db,node,{run})).sources.mac_diag.inserted,0);
+    data.sources.mac_kernel.rows = [{}];
+    answer.out = JSON.stringify(data);
+    assert.equal((await syncNode(db,node,{run})).error,'mac_log_collection_failed');
+    answer = {code:0,out:'',err:'使い方: tune <command>'};
+    assert.equal((await syncNode(db,node,{run})).error,'native_cli_update_required');
+    assert.equal(db.cursor('fixture','mac_diag').cursor,'1000');
+    assert.equal(db.cursor('fixture','mac_kernel').cursor,'10');
+    assert.equal(db.cursor('fixture','mac_auth'),null);
+  } finally { db.db.close(); fs.rmSync(dir,{recursive:true,force:true}); }
 });

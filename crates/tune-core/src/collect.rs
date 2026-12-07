@@ -20,7 +20,6 @@ use crate::js;
 use crate::nodes::Node;
 
 pub const MAC_PROBE: &str = include_str!("../../../probes/mac_probe.py");
-pub const MAC_LOGS: &str = include_str!("../../../probes/mac_logs.py");
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
 pub const WIN_PROBE: &[u8] = include_bytes!("../../../probes/win_probe.ps1");
 pub const WIN_LOGS: &[u8] = include_bytes!("../../../probes/win_logs.ps1");
