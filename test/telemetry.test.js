@@ -12,6 +12,16 @@ function py(code) {
   const r = spawnSync('python3', ['-c', `import importlib.util,json\ns=importlib.util.spec_from_file_location('m',${JSON.stringify(path.join(root,'probes/mac_probe.py'))})\nm=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n${code}`], { encoding:'utf8' });
   assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout);
 }
+test('partial cache subtotals are rounded down and observed zero survives', () => {
+  const rows = py(`from types import SimpleNamespace
+m.os.path.isdir = lambda p: True
+out = []
+for status, value in [(1, '4096'), (1, '1055000'), (1, '0'), (1, ''), (0, '1055000')]:
+    m.subprocess.run = lambda *a, **k: SimpleNamespace(stdout=value, returncode=status)
+    out.append(m.dir_size_gb('fixture'))
+print(json.dumps(out))`);
+  assert.deepEqual(rows.map(r => [r.gb, r.partial_gb]), [[null,0],[null,1],[null,0],[null,null],[1.01,undefined]]);
+});
 test('Apple GPU explicitly shares unified memory and never reports dedicated VRAM zero', () => {
   const gpu = py('print(json.dumps(m.gpu_memory({"name":"Apple GPU","util":None}, True, 123)))');
   assert.equal(gpu.memory_kind, 'unified');

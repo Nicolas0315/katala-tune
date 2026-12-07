@@ -497,7 +497,7 @@ impl Engine {
                 .filter(|n| n.is_mac())
                 .filter_map(|n| {
                     let snapshot = db.last_snapshots(&n.id, 1).ok()?.pop()?;
-                    collect::MeasuredCaches::recent(n, &snapshot.data, now).map(|cache| (n.id.clone(), cache))
+                    collect::MeasuredCaches::recent(n, &snapshot.data, snapshot.at, now).map(|cache| (n.id.clone(), cache))
                 })
                 .collect()
         };

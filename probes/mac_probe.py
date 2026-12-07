@@ -364,11 +364,11 @@ def dir_size_gb(path):
     except OSError:
         return {"path": path, "gb": None}
     value = re.match(r"(\d+)", proc.stdout)
-    size = round(int(value.group(1)) / 2**20, 2) if value else None
+    kib = int(value.group(1)) if value else None
     if proc.returncode:
         # du can emit a partial subtotal even when a protected descendant is unreadable.
-        return {"path": path, "gb": None, "partial_gb": size if size else None}
-    return {"path": path, "gb": size}
+        return {"path": path, "gb": None, "partial_gb": (kib * 100 // 2**20) / 100 if kib is not None else None}
+    return {"path": path, "gb": round(kib / 2**20, 2) if kib is not None else None}
 
 
 def containers():

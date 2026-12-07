@@ -1081,13 +1081,14 @@ pub(crate) struct MeasuredCaches {
 }
 
 impl MeasuredCaches {
-    pub(crate) fn recent(node: &Node, data: &Value, now: i64) -> Option<Self> {
+    pub(crate) fn recent(node: &Node, data: &Value, snapshot_at: i64, now: i64) -> Option<Self> {
         let meta = &data["cache_measurement"];
         let at = meta["at"].as_i64()?;
         if data["cache_sizes_can_skip"] != true
             || meta["alias"] != node.alias
             || meta["local"] != node.local
             || at <= 0
+            || snapshot_at > now
             || !(0..900_000).contains(&now.checked_sub(at)?)
         {
             return None;
@@ -1400,23 +1401,24 @@ mod tests {
         let full = probe_node_with(&LegacyOrCurrent(true), &node).await;
         let d = &full["data"];
         let at = d["cache_measurement"]["at"].as_i64().unwrap();
-        let cached = MeasuredCaches::recent(&node, d, at + 899_999).unwrap();
+        let cached = MeasuredCaches::recent(&node, d, at, at + 899_999).unwrap();
         let reused = probe_with_cache(&LegacyOrCurrent(true), &node, Some(cached.clone())).await;
         assert_eq!(reused["data"]["cache_measurement"]["at"], at);
         assert_eq!(reused["data"]["cache_measurement"]["reused"], true);
         assert_eq!(reused["data"]["caches"], d["caches"]);
         for now in [at - 1, at + 900_000] {
-            assert!(MeasuredCaches::recent(&node, &reused["data"], now).is_none());
+            assert!(MeasuredCaches::recent(&node, &reused["data"], at, now).is_none());
         }
+        assert!(MeasuredCaches::recent(&node, &reused["data"], at + 600_000, at + 300_000).is_none());
         let mut missing = d.clone();
         missing["caches"] = json!([{"gb":null}]);
-        assert!(MeasuredCaches::recent(&node, &missing, at).is_none());
+        assert!(MeasuredCaches::recent(&node, &missing, at, at).is_none());
         let mut changed = node.clone();
         changed.alias = "another".into();
-        assert!(MeasuredCaches::recent(&changed, d, at).is_none());
+        assert!(MeasuredCaches::recent(&changed, d, at, at).is_none());
         let downgraded = probe_with_cache(&LegacyOrCurrent(false), &node, Some(cached)).await;
         assert_eq!(downgraded["data"]["cache_measurement"]["reused"], false);
-        assert!(MeasuredCaches::recent(&node, &downgraded["data"], now_ms()).is_none());
+        assert!(MeasuredCaches::recent(&node, &downgraded["data"], at, now_ms()).is_none());
     }
 
     #[tokio::test]
