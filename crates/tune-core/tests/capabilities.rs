@@ -45,11 +45,11 @@ fn plan_is_never_executable_even_with_successful_evidence() {
     assert_eq!(p["read_only_refresh_available"], true);
 }
 #[test]
-fn transport_uses_strict_hosts_and_sends_only_the_windows_script() {
+fn transport_runs_fixed_collectors_with_strict_hosts() {
     for os in ["macos", "windows"] {
         for local in [true, false] {
             let (cmd, args, input) = capabilities::transport(&node(os, local));
-            assert_eq!(input.is_empty(), os == "macos");
+            assert!(input.is_empty());
             assert!(args.iter().map(String::len).sum::<usize>() < 1200);
             if !local {
                 assert_eq!(cmd, "ssh");
@@ -60,15 +60,18 @@ fn transport_uses_strict_hosts_and_sends_only_the_windows_script() {
                 assert!(args.iter().any(|a| a.contains("capabilities-probe")));
             }
             if os == "windows" {
-                assert!(input.is_ascii());
-                assert_eq!(input.iter().filter(|b| **b == b'\n').count(), 1);
+                assert!(input.is_empty());
+                assert!(args.last().is_some_and(|arg| arg.ends_with("capabilities-probe")));
+                if local {
+                    assert_eq!(args, ["capabilities-probe"]);
+                }
             }
         }
     }
 }
 #[test]
 fn windows_script_is_bom_ascii_without_single_quotes_or_writes() {
-    let p = include_bytes!("../../../probes/win_capabilities.ps1");
+    let p = include_bytes!("../../../test/fixtures/reference/win_capabilities.ps1");
     assert!(p.starts_with(&[239, 187, 191]));
     assert!(p[3..].is_ascii());
     assert!(!p.contains(&b'\''));

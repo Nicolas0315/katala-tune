@@ -19,6 +19,8 @@
 #[cfg(target_os = "macos")]
 mod capabilities_mac;
 #[cfg(windows)]
+mod capabilities_win;
+#[cfg(windows)]
 mod inventory_win;
 mod listen;
 #[cfg(target_os = "macos")]
@@ -396,6 +398,17 @@ fn main() -> ExitCode {
         };
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
         println!("{}", runtime.block_on(tune_repo_hygiene::collect(options, &probe::path_env().to_string_lossy())));
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    if args == ["firmware-worker"] {
+        println!("{}", capabilities_win::report());
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    if args == ["capabilities-probe"] {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
+        println!("{}", rt.block_on(capabilities_win::supervise()));
         return ExitCode::SUCCESS;
     }
     if args == ["codex-limits"] {
