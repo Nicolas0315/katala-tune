@@ -212,13 +212,18 @@ impl EventLog for Windows {
     }
 }
 
-#[allow(unsafe_code)]
 fn visit(channel: &str, xpath: &str, limit: usize, mut observe: impl FnMut(&Handle) -> Option<()>) -> Option<()> {
+    enumerate(&open_query(channel, xpath)?, limit, |handle| observe(&handle))
+}
+
+#[allow(unsafe_code)]
+fn open_query(channel: &str, xpath: &str) -> Option<Handle> {
     let query = unsafe { EvtQuery(0, wide(channel).as_ptr(), wide(xpath).as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
-    if query == 0 {
-        return None;
-    }
-    let query = Handle(query);
+    (query != 0).then(|| Handle(query))
+}
+
+#[allow(unsafe_code)]
+fn enumerate(query: &Handle, limit: usize, mut observe: impl FnMut(Handle) -> Option<()>) -> Option<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut visited = 0;
     while visited < limit && std::time::Instant::now() < deadline {
@@ -242,7 +247,7 @@ fn visit(channel: &str, xpath: &str, limit: usize, mut observe: impl FnMut(&Hand
         let batch: Vec<_> = handles[..n as usize].iter().copied().map(Handle).collect();
         visited += batch.len();
         for handle in batch {
-            observe(&handle)?;
+            observe(handle)?;
         }
     }
     (visited == limit).then_some(())

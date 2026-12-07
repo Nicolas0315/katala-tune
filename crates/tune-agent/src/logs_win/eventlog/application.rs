@@ -1,9 +1,8 @@
 //! Application crash/hang groups for the detailed report. Render localized
 //! messages only for the two IDs whose existing display uses the first line.
 use super::{
-    Windows, calendar_start, configure_provider_locale,
+    Windows, calendar_start, configure_provider_locale, enumerate, open_query,
     system_log::{Fields, Groups},
-    visit,
 };
 use regex::Regex;
 use serde_json::json;
@@ -37,21 +36,35 @@ fn read_events(tx: &mpsc::Sender<Observation>) -> Option<()> {
     let start = calendar_start(1)?.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let filter = format!("*[System[(Level=1 or Level=2) and TimeCreated[@SystemTime >= '{start}']]]");
     let mut fields = Fields::new()?;
-    let mut reader = Windows::default();
-    let mut locale = None;
-    visit("Application", &filter, 2000, |event| {
-        let Some((provider, id)) = fields.read(event) else {
+    let query = open_query("Application", &filter)?;
+    let mut messages = Vec::new();
+    // Keep the parent query alive while its crash event handles are rendered.
+    // The metadata pass can report both totals before touching publishers.
+    let complete = enumerate(&query, 2000, |event| {
+        let Some((provider, id)) = fields.read(&event) else {
             return tx.send(Observation::UnknownId).ok();
         };
-        if !matches!(id, 1000 | 1002) {
-            return tx.send(Observation::Other(provider, id)).ok();
+        if matches!(id, 1000 | 1002) {
+            tx.send(Observation::Crash).ok()?;
+            messages.push((provider, event));
+        } else {
+            tx.send(Observation::Other(provider, id)).ok()?;
         }
-        tx.send(Observation::Crash).ok()?;
-        let ready = *locale.get_or_insert_with(|| configure_provider_locale().is_some());
-        let name = ready.then(|| reader.message(&provider, event)).flatten().as_deref().and_then(crash_name);
-        tx.send(name.map_or(Observation::Unavailable, Observation::Name)).ok()
-    })?;
-    tx.send(Observation::Complete).ok()
+        Some(())
+    });
+    if complete.is_some() {
+        tx.send(Observation::Complete).ok()?;
+    }
+    if messages.is_empty() {
+        return Some(());
+    }
+    let mut reader = Windows::default();
+    let ready = configure_provider_locale().is_some();
+    for (provider, event) in messages {
+        let name = ready.then(|| reader.message(&provider, &event)).flatten().as_deref().and_then(crash_name);
+        tx.send(name.map_or(Observation::Unavailable, Observation::Name)).ok()?;
+    }
+    Some(())
 }
 
 pub(crate) fn report() {
@@ -61,7 +74,7 @@ pub(crate) fn report() {
     let mut others = Groups::default();
     let mut names: Vec<(String, usize)> = Vec::new();
     let mut index = HashMap::new();
-    let (mut crashes, mut other_count, mut errors) = (0usize, 0usize, 0usize);
+    let (mut crashes, mut other_count, mut errors, mut labels_finished) = (0usize, 0usize, 0usize, 0usize);
     let (mut known_ids, mut complete) = (true, false);
     while let Ok(row) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         match row {
@@ -71,6 +84,7 @@ pub(crate) fn report() {
             }
             Observation::Crash => crashes += 1,
             Observation::Name(name) => {
+                labels_finished += 1;
                 let idx = *index.entry(name.clone()).or_insert_with(|| {
                     names.push((name, 0));
                     names.len() - 1
@@ -81,7 +95,10 @@ pub(crate) fn report() {
                 known_ids = false;
                 errors += 1;
             }
-            Observation::Unavailable => errors += 1,
+            Observation::Unavailable => {
+                labels_finished += 1;
+                errors += 1;
+            }
             Observation::Complete => complete = true,
         }
         if Instant::now() >= deadline {
@@ -95,7 +112,7 @@ pub(crate) fn report() {
             "schema":"fleet_light_windows_application_log_v1",
             "crashes":{"rows":names,"count":known.then_some(crashes)},
             "other":{"rows":others.rows,"count":known.then_some(other_count)},
-            "errors":errors + usize::from(!complete),
+            "errors":errors + usize::from(!complete) + crashes - labels_finished,
         })
     );
 }
