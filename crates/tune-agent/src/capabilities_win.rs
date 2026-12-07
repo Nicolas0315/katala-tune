@@ -7,89 +7,63 @@ use tokio::{
     time::{Instant, timeout_at},
 };
 use windows::{
-    Win32::System::{
-        Com::*,
-        Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
-        Variant::VARIANT,
-        Wmi::*,
-    },
+    Win32::System::{Variant::VARIANT, Wmi::*},
     core::{BSTR, PCWSTR},
 };
 
 type Result<T> = std::result::Result<T, &'static str>;
-fn wmi_error(e: windows::core::Error) -> &'static str {
-    match e.code().0 as u32 {
-        0x80070005 | 0x80041003 | 0x80070522 => "permission_denied",
-        0x8004100c | 0x80004001 => "unsupported",
-        _ => "error",
-    }
-}
+use tune_windows_metrics::wmi::{with_local_cim, wmi_error};
 
 // All COM objects and VARIANTs stay on this worker thread. No provider error
 // messages, object paths, or unselected properties reach the report.
 #[allow(unsafe_code)]
 fn inventory(output: &mut Value) -> Result<()> {
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() }
-        }
-    }
-    // SAFETY: this standalone worker initializes COM before creating any COM objects.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }.map_err(wmi_error)?;
-    let _apartment = Apartment;
-    unsafe { CoInitializeSecurity(None, -1, None, None, RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE, None) }.map_err(wmi_error)?;
-    let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }.map_err(wmi_error)?;
-    let empty = BSTR::new();
-    let svc = unsafe { locator.ConnectServer(&BSTR::from(r"ROOT\CIMV2"), &empty, &empty, &empty, 0, &empty, None) }.map_err(wmi_error)?;
-    unsafe {
-        CoSetProxyBlanket(&svc, RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE)
-    }
-    .map_err(wmi_error)?;
-    let mut failure = None;
-    for (sql, properties) in [
-        ("SELECT Manufacturer,Model FROM Win32_ComputerSystem", [("Manufacturer", "manufacturer"), ("Model", "model")]),
-        ("SELECT Manufacturer,Product FROM Win32_BaseBoard", [("Manufacturer", "baseboard_manufacturer"), ("Product", "baseboard_product")]),
-        ("SELECT SMBIOSBIOSVersion,ReleaseDate FROM Win32_BIOS", [("SMBIOSBIOSVersion", "bios_version"), ("ReleaseDate", "bios_date")]),
-    ] {
-        let query = || -> Result<Option<IWbemClassObject>> {
-            let rows = unsafe { svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None) }
-                .map_err(wmi_error)?;
-            let mut rows_out = [None, None];
-            let mut count = 0;
-            let hr = unsafe { rows.Next(5000, &mut rows_out, &mut count) };
-            hr.ok().map_err(wmi_error)?;
-            if hr.0 == WBEM_S_TIMEDOUT.0 {
-                return Err("error");
-            }
-            Ok(if count == 1 { rows_out[0].take() } else { None })
-        };
-        match query() {
-            Ok(Some(row)) => {
-                for (field, key) in properties {
-                    let mut val = VARIANT::default();
-                    let field: Vec<_> = field.encode_utf16().chain(Some(0)).collect();
-                    if unsafe { row.Get(PCWSTR(field.as_ptr()), 0, &mut val, None, None) }.is_err() {
-                        continue;
-                    }
-                    if let Ok(text) = BSTR::try_from(&val) {
-                        let text = text.to_string();
-                        let value = if key == "bios_date" { bios_date(&text, &chrono::Local) } else { Some(text) };
-                        if let Some(s) = value.filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)) {
-                            output[key] = json!(s);
+    with_local_cim(|svc| {
+        let mut failure = None;
+        for (sql, properties) in [
+            ("SELECT Manufacturer,Model FROM Win32_ComputerSystem", [("Manufacturer", "manufacturer"), ("Model", "model")]),
+            ("SELECT Manufacturer,Product FROM Win32_BaseBoard", [("Manufacturer", "baseboard_manufacturer"), ("Product", "baseboard_product")]),
+            ("SELECT SMBIOSBIOSVersion,ReleaseDate FROM Win32_BIOS", [("SMBIOSBIOSVersion", "bios_version"), ("ReleaseDate", "bios_date")]),
+        ] {
+            let query = || -> Result<Option<IWbemClassObject>> {
+                let rows = unsafe { svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None) }
+                    .map_err(wmi_error)?;
+                let mut rows_out = [None, None];
+                let mut count = 0;
+                let hr = unsafe { rows.Next(5000, &mut rows_out, &mut count) };
+                hr.ok().map_err(wmi_error)?;
+                if hr.0 == WBEM_S_TIMEDOUT.0 {
+                    return Err("error");
+                }
+                Ok(if count == 1 { rows_out[0].take() } else { None })
+            };
+            match query() {
+                Ok(Some(row)) => {
+                    for (field, key) in properties {
+                        let mut val = VARIANT::default();
+                        let field: Vec<_> = field.encode_utf16().chain(Some(0)).collect();
+                        if unsafe { row.Get(PCWSTR(field.as_ptr()), 0, &mut val, None, None) }.is_err() {
+                            continue;
+                        }
+                        if let Ok(text) = BSTR::try_from(&val) {
+                            let text = text.to_string();
+                            let value = if key == "bios_date" { bios_date(&text, &chrono::Local) } else { Some(text) };
+                            if let Some(s) = value.filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)) {
+                                output[key] = json!(s);
+                            }
                         }
                     }
                 }
-            }
-            Ok(None) => {}
-            Err(reason) => {
-                if failure.is_none() || reason == "permission_denied" || (reason == "unsupported" && failure != Some("permission_denied")) {
-                    failure = Some(reason)
+                Ok(None) => {}
+                Err(reason) => {
+                    if failure.is_none() || reason == "permission_denied" || (reason == "unsupported" && failure != Some("permission_denied")) {
+                        failure = Some(reason)
+                    }
                 }
             }
         }
-    }
-    failure.map_or(Ok(()), Err)
+        failure.map_or(Ok(()), Err)
+    })
 }
 
 // Get-CimInstance presents a DMTF timestamp as local time before formatting its date.

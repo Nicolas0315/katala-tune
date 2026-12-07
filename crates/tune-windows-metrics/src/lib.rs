@@ -1,4 +1,8 @@
 //! Windows physical memory as visible to the OS, sampled once per snapshot.
+pub mod volumes;
+#[cfg(windows)]
+pub mod wmi;
+
 #[derive(Clone, Copy)]
 pub struct PhysicalMemory {
     pub total_bytes: u64,

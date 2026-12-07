@@ -603,8 +603,9 @@ pub fn analyze(snap: &Value, node: &Value) -> Vec<Value> {
     for d in arr(get(s, "disk")) {
         let mount = d.get("mount");
         let sys = js::is_str(mount, "/") || js::is_c_drive(mount);
-        let free = num(d.get("free_pct"));
-        let title = format!("{} の空きが {}%（{} GB）", string(mount), string(d.get("free_pct")), string(d.get("free_gb")));
+        let Some(free) = d["free_pct"].as_f64() else { continue };
+        let detail_gb = d["free_gb"].as_f64().map_or_else(String::new, |_| format!("（{} GB）", string(d.get("free_gb"))));
+        let title = format!("{} の空きが {}%{detail_gb}", string(mount), string(d.get("free_pct")));
         let detail = format!("容量 {} GB", string(d.get("total_gb")));
         if free < 5.0 && sys {
             out.add(

@@ -83,6 +83,21 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
     assert_eq!(snapshot["probe"], "windows");
     assert_eq!(snapshot["probe_version"], 2);
     assert_eq!(snapshot["section_implementations"]["physical_memory"], "rust");
+    assert_eq!(snapshot["section_implementations"]["disk"], "rust");
+    assert_eq!(snapshot["disk_availability"], "available");
+    let fixed = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", r#"ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Where-Object Size | ForEach-Object { @{ mount=$_.DeviceID; total=[int]($_.Size/1GB) } })"#])
+        .output().unwrap();
+    assert!(fixed.status.success());
+    let legacy: Vec<serde_json::Value> = serde_json::from_slice(&fixed.stdout).unwrap();
+    let actual = snapshot["disk"].as_array().unwrap();
+    assert_eq!(actual.len(), legacy.len());
+    for volume in legacy {
+        let row = actual.iter().find(|r| r["mount"] == volume["mount"]).expect("fixed drive present");
+        assert_eq!(row["total_gb"], volume["total"]);
+        assert!(row["free_gb"].as_f64().is_some_and(|n| n >= 0.0));
+        assert!(row["free_pct"].as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)));
+    }
     // Free pages change during a full probe. Compare the stable OS-visible
     // total to the original CIM field, and validate the same-sample ratio.
     let baseline = Command::new("powershell.exe")

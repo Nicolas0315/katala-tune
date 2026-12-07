@@ -8119,6 +8119,9 @@ dependencies = [
 name = "tune-windows-metrics"
 version = "0.7.0-rc.1"
 dependencies = [
+ "serde",
+ "serde_json",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
 ]
 
