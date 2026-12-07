@@ -96,7 +96,11 @@ fn valid_collection(v: &Value) -> bool {
             && matches!(row["mode"].as_str(), Some("add" | "replace"))
             && crate::db::provenance::SpanIn::from_probe(file, row.get("span")).is_some()
             && ["session_id", "parent_id", "cwd", "version", "origin", "model"].iter().all(|k| row[k].is_null() || row[k].is_string())
-            && ["tool_counts", "tool_error_counts", "tokens"].iter().all(|k| row[k].as_object().is_some_and(|m| m.values().all(Value::is_u64)))
+            && matches!(row["tokens_mode"].as_str(), Some("add" | "max"))
+            && ["prompts", "assistant_msgs", "tool_calls", "tool_errors", "turn_errors", "hook_errors", "api_errors"].iter().all(|k| row[k].is_u64())
+            && ["in", "out", "cache_read", "cache_write", "reasoning"].iter().all(|k| row["tokens"][k].is_u64())
+            && ["first_ts", "last_ts"].iter().all(|k| row.get(k).is_some_and(|v| v.is_null() || v.is_i64()))
+            && ["tool_counts", "tool_error_counts"].iter().all(|k| row[k].as_object().is_some_and(|m| m.values().all(Value::is_u64)))
             && row["hours"].as_object().is_some_and(|m| m.values().all(|b| b.as_array().is_some_and(|a| a.len() == 7 && a.iter().all(Value::is_u64))))
             && row["prs"].as_array().is_some_and(|a| a.iter().all(Value::is_string))
     };
@@ -188,6 +192,22 @@ mod tests {
         let mut report = json!({"files_total":0,"files_changed":0,"bytes_pending":0,"bytes_read":0,"truncated":false,
             "elapsed_s":0.0,"sessions":[],"gone":[],"errors":[],"cursors":{},"claude_usage":[],"claude_tools":[],"claude_errors":[]});
         assert!(valid_collection(&report));
+        let row = json!({"tool":"claude","file":"claude:a.jsonl","mode":"replace","span":{"start":0,"end":3,"lines":1,"used":1,"skipped":0,"sha256":"a".repeat(64)},"tokens_mode":"add","tokens":{"in":3,"out":0,"cache_read":0,"cache_write":0,"reasoning":0},"prompts":0,"assistant_msgs":1,"tool_calls":0,"tool_errors":0,"turn_errors":0,"hook_errors":0,"api_errors":0,"tool_counts":{},"tool_error_counts":{},"first_ts":null,"last_ts":null,"hours":{},"prs":[]});
+        report["sessions"] = json!([row]);
+        assert!(valid_collection(&report));
+        for field in
+            ["tokens_mode", "prompts", "assistant_msgs", "tool_calls", "tool_errors", "turn_errors", "hook_errors", "api_errors", "first_ts", "last_ts"]
+        {
+            let mut malformed = report.clone();
+            malformed["sessions"][0].as_object_mut().unwrap().remove(field);
+            assert!(!valid_collection(&malformed), "{field}");
+        }
+        for field in ["in", "out", "cache_read", "cache_write", "reasoning"] {
+            let mut malformed = report.clone();
+            malformed["sessions"][0]["tokens"].as_object_mut().unwrap().remove(field);
+            assert!(!valid_collection(&malformed), "{field}");
+        }
+        report["sessions"] = json!([]);
         for (field, value) in [
             ("sessions", json!([null])),
             ("errors", json!([{"message":"private fixture"}])),
