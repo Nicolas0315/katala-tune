@@ -77,26 +77,28 @@ def cpu_busy():
 
 
 def memory():
-    page = int(sysctl("hw.pagesize") or 16384)
+    page = num(sysctl("hw.pagesize"))
     vm = run(["vm_stat"])
     pages = {}
     for line in vm.splitlines():
         m = re.match(r'(?:"?)(.+?)(?:"?):\s+(\d+)\.', line)
         if m:
             pages[m.group(1)] = int(m.group(2))
-    gb = lambda k: round(pages.get(k, 0) * page / 2**30, 2)
+    def gb(key):
+        return round(pages[key] * page / 2**30, 2) if key in pages and page else None
+    total = num(sysctl("hw.memsize"))
     swap = sysctl("vm.swapusage")  # total = 2048.00M  used = 1003.75M  free = ...
     sw = dict(re.findall(r"(total|used|free) = ([\d.]+)M", swap))
     level = {"1": "normal", "2": "warn", "4": "critical"}.get(sysctl("kern.memorystatus_vm_pressure_level"), "unknown")
     return {
-        "total_gb": round(int(sysctl("hw.memsize") or 0) / 2**30, 1),
+        "total_gb": round(total / 2**30, 1) if total is not None else None,
         "free_gb": gb("Pages free"),
         "wired_gb": gb("Pages wired down"),
         "compressed_gb": gb("Pages occupied by compressor"),
         "available_pct": num(sysctl("kern.memorystatus_level")),
         "pressure": level,
-        "swap_used_gb": round(num(sw.get("used"), 0) / 1024, 2),
-        "swap_total_gb": round(num(sw.get("total"), 0) / 1024, 2),
+        "swap_used_gb": round(float(sw["used"]) / 1024, 2) if "used" in sw else None,
+        "swap_total_gb": round(float(sw["total"]) / 1024, 2) if "total" in sw else None,
     }
 
 
