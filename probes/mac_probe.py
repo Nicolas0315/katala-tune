@@ -357,9 +357,18 @@ def dir_size_gb(path):
     p = os.path.expanduser(path)
     if not os.path.isdir(p):
         return None
-    out = run(["du", "-sk", p], timeout=6)
-    m = re.match(r"(\d+)", out)
-    return {"path": path, "gb": round(int(m.group(1)) / 2**20, 2)} if m else {"path": path, "gb": None, "timeout": True}
+    try:
+        proc = subprocess.run(["du", "-sk", p], capture_output=True, text=True, timeout=6)
+    except subprocess.TimeoutExpired:
+        return {"path": path, "gb": None, "timeout": True}
+    except OSError:
+        return {"path": path, "gb": None}
+    value = re.match(r"(\d+)", proc.stdout)
+    size = round(int(value.group(1)) / 2**20, 2) if value else None
+    if proc.returncode:
+        # du can emit a partial subtotal even when a protected descendant is unreadable.
+        return {"path": path, "gb": None, "partial_gb": size if size else None}
+    return {"path": path, "gb": size}
 
 
 def containers():
@@ -762,7 +771,8 @@ def main():
         f_jobs = ex.submit(launchd_jobs)
         f_tm = ex.submit(lambda: "Running = 1" in run(["tmutil", "status"]))
         f_sp = ex.submit(lambda: run(["mdutil", "-s", "/"]).strip().splitlines()[-1:] or [""])
-        f_dirs = [ex.submit(dir_size_gb, d) for d in CACHE_DIRS]
+        skip_cache_sizes = "--skip-cache-sizes" in sys.argv[1:]
+        f_dirs = [] if skip_cache_sizes else [ex.submit(dir_size_gb, d) for d in CACHE_DIRS]
         f_ns = ex.submit(netsec) if network else None
         # 他の調査と並べると計測が乱れるので、ベンチは最後に単独で回す
         if not native_system:
@@ -804,7 +814,11 @@ def main():
         result["jobs"] = f_jobs.result()
         result["time_machine_running"] = f_tm.result()
         result["spotlight"] = f_sp.result()[0].strip()
-        result["caches"] = [r for r in (f.result() for f in f_dirs) if r]
+        result["cache_sizes_can_skip"] = True
+        if skip_cache_sizes:
+            result["cache_sizes_skipped"] = True
+        else:
+            result["caches"] = [r for r in (f.result() for f in f_dirs) if r]
         if f_ns:
             result["netsec"] = f_ns.result()
     skip_benchmark = "--skip-benchmark" in sys.argv[1:]

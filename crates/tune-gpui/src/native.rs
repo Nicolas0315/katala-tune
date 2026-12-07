@@ -1297,6 +1297,9 @@ impl TuneApp {
         if let Some(u) = n.uptime_h {
             facts = facts.child(chip(format!("稼働 {}", model::uptime(u)), palette::muted()));
         }
+        if let Some(cache) = &n.cache_size {
+            facts = facts.child(chip(cache.clone(), palette::muted()));
+        }
         let on = self.live.on(id);
         let toggle = div()
             .id("live-toggle")

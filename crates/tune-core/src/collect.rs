@@ -3,7 +3,8 @@
 //! Windows: ssh（既定シェルは Git Bash）で ~/.katala-tune/ に置いて PowerShell 5.1 で実行。この機体が Windows ならローカルで実行。
 //! 機体で動くのは probes/ の読めるスクリプトだけ（ビルド時に埋め込む）。
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -1041,14 +1042,14 @@ fn mac_probe_flags(benchmark: bool, network: bool) -> Vec<String> {
     f
 }
 
-fn mac_probe_args(benchmark: bool, network: bool) -> Vec<String> {
+fn mac_probe_args(flags: &[String]) -> Vec<String> {
     let mut args = vec!["python3".to_string(), "-".to_string()];
-    args.extend(mac_probe_flags(benchmark, network));
+    args.extend_from_slice(flags);
     args
 }
 
-fn mac_ssh_command(benchmark: bool, network: bool) -> String {
-    let suffix: String = mac_probe_flags(benchmark, network).iter().map(|a| format!(" {a}")).collect();
+fn mac_ssh_command(flags: &[String]) -> String {
+    let suffix: String = flags.iter().map(|a| format!(" {a}")).collect();
     format!("command -v python3 >/dev/null && exec python3 -{suffix} || exec /usr/bin/python3 -{suffix}")
 }
 
@@ -1070,6 +1071,48 @@ pub async fn probe_node(node: &Node) -> Value {
 
 /// `probe_node` の子プロセスの実行口を差し替えられる版（テストは偽の ssh を渡す）
 pub async fn probe_node_with(runner: &dyn Runner, node: &Node) -> Value {
+    probe_with_cache(runner, node, None).await
+}
+
+#[derive(Clone)]
+pub(crate) struct MeasuredCaches {
+    at: i64,
+    rows: Value,
+}
+
+impl MeasuredCaches {
+    pub(crate) fn recent(node: &Node, data: &Value, now: i64) -> Option<Self> {
+        let meta = &data["cache_measurement"];
+        let at = meta["at"].as_i64()?;
+        if data["cache_sizes_can_skip"] != true
+            || meta["alias"] != node.alias
+            || meta["local"] != node.local
+            || at <= 0
+            || !(0..900_000).contains(&now.checked_sub(at)?)
+        {
+            return None;
+        }
+        let rows = data["caches"].as_array()?;
+        rows.iter().any(|r| r["gb"].as_f64().is_some_and(|gb| gb >= 0.0)).then(|| Self { at, rows: data["caches"].clone() })
+    }
+}
+
+async fn mac_snapshot(runner: &dyn Runner, node: &Node, helper: Option<&Path>, flags: &[String], limit: Duration) -> RunResult {
+    if let Some(helper) = helper {
+        let mut args = vec!["snapshot".into()];
+        args.extend_from_slice(flags);
+        runner.run(&helper.to_string_lossy(), &args, None, limit).await
+    } else {
+        let mut cmd = format!("exec {} snapshot", crate::live::NATIVE_REMOTE_MAC);
+        for flag in flags {
+            cmd.push(' ');
+            cmd.push_str(flag);
+        }
+        runner.run("ssh", &node_ssh_args(node, &cmd), None, limit).await
+    }
+}
+
+async fn probe_with_cache(runner: &dyn Runner, node: &Node, cached: Option<MeasuredCaches>) -> Value {
     // 運用対象でない機体（retired など）には ssh も probe も実行しない。失敗ではなく「対象外」として返す
     if let Some(refused) = node.refusal() {
         return json!({ "node_id": node.id, "ok": false, "skipped": true, "reason": "excluded", "reason_text": refused, "error": refused, "at": now_ms() });
@@ -1080,20 +1123,16 @@ pub async fn probe_node_with(runner: &dyn Runner, node: &Node) -> Value {
     let observe_wsl = node.is_windows() && node.get("wsl") == Some(&Value::Bool(true));
     let res = if node.is_mac() {
         let deadline = Duration::from_secs(90);
-        let flags = mac_probe_flags(benchmark, network);
+        let mut flags = mac_probe_flags(benchmark, network);
         let helper = node.local.then(crate::live::local_native_command);
-        let result = if let Some(helper) = &helper {
-            let mut args = vec!["snapshot".into()];
-            args.extend_from_slice(&flags);
-            runner.run(&helper.to_string_lossy(), &args, None, deadline).await
-        } else {
-            let mut cmd = format!("exec {} snapshot", crate::live::NATIVE_REMOTE_MAC);
-            for flag in &flags {
-                cmd.push(' ');
-                cmd.push_str(flag);
-            }
-            runner.run("ssh", &node_ssh_args(node, &cmd), None, deadline).await
-        };
+        if cached.is_some() {
+            flags.push("--skip-cache-sizes".into());
+        }
+        let mut result = mac_snapshot(runner, node, helper.as_deref(), &flags, deadline).await;
+        // Older native helpers reject new switches before sampling. Keep their full native snapshot.
+        if cached.is_some() && result.code == Some(2) {
+            result = mac_snapshot(runner, node, helper.as_deref(), &flags[..flags.len() - 1], deadline.saturating_sub(started.elapsed())).await;
+        }
         // An unknown subcommand exits before collecting. Preserve the full old probe only for those hosts.
         let missing = matches!(result.code, Some(2 | 126 | 127)) || (result.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native));
         if !missing {
@@ -1101,9 +1140,9 @@ pub async fn probe_node_with(runner: &dyn Runner, node: &Node) -> Value {
         } else {
             let remaining = deadline.saturating_sub(started.elapsed());
             if node.local {
-                runner.run("/usr/bin/env", &mac_probe_args(benchmark, network), Some(MAC_PROBE.as_bytes()), remaining).await
+                runner.run("/usr/bin/env", &mac_probe_args(&flags), Some(MAC_PROBE.as_bytes()), remaining).await
             } else {
-                runner.run("ssh", &node_ssh_args(node, &mac_ssh_command(benchmark, network)), Some(MAC_PROBE.as_bytes()), remaining).await
+                runner.run("ssh", &node_ssh_args(node, &mac_ssh_command(&flags)), Some(MAC_PROBE.as_bytes()), remaining).await
             }
         }
     } else {
@@ -1135,6 +1174,20 @@ pub async fn probe_node_with(runner: &dyn Runner, node: &Node) -> Value {
     {
         m.insert("bench".into(), bj);
     }
+    if node.is_mac() && data["probe"] == "mac" {
+        let skipped = data.as_object_mut().and_then(|o| o.remove("cache_sizes_skipped")) == Some(Value::Bool(true));
+        let at = if skipped {
+            cached.map(|saved| {
+                data["caches"] = saved.rows;
+                saved.at
+            })
+        } else {
+            data["caches"].is_array().then(now_ms)
+        };
+        if let Some(at) = at {
+            data["cache_measurement"] = json!({"at":at,"reused":skipped,"alias":node.alias,"local":node.local});
+        }
+    }
     if !benchmark {
         data["bench"] = Value::Null;
         data["benchmark_skipped"] = Value::Bool(true);
@@ -1158,6 +1211,13 @@ pub async fn probe_all_with<F>(runner: std::sync::Arc<dyn Runner>, nodes: &[Node
 where
     F: Fn(&Value) + Send + Sync + 'static,
 {
+    probe_all_cached(runner, nodes, HashMap::new(), on_result).await
+}
+
+pub(crate) async fn probe_all_cached<F>(runner: Arc<dyn Runner>, nodes: &[Node], mut caches: HashMap<String, MeasuredCaches>, on_result: F) -> Vec<Value>
+where
+    F: Fn(&Value) + Send + Sync + 'static,
+{
     let on_result = std::sync::Arc::new(on_result);
     let (nodes, _excluded) = crate::nodes::partition(nodes);
     let nodes = nodes.as_slice();
@@ -1165,8 +1225,9 @@ where
     for (i, n) in nodes.iter().cloned().enumerate() {
         let cb = on_result.clone();
         let runner = runner.clone();
+        let cache = caches.remove(&n.id);
         set.spawn(async move {
-            let r = probe_node_with(runner.as_ref(), &n).await;
+            let r = probe_with_cache(runner.as_ref(), &n, cache).await;
             cb(&r);
             (i, r)
         });
@@ -1320,6 +1381,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cache_size_refresh_preserves_vintage_missing_values_and_full_probe() {
+        struct LegacyOrCurrent(bool);
+        impl Runner for LegacyOrCurrent {
+            fn run<'a>(&'a self, _: &'a str, args: &'a [String], _: Option<&'a [u8]>, _: Duration) -> RunFuture<'a> {
+                Box::pin(async move {
+                    let skip = args.last().unwrap().contains("--skip-cache-sizes");
+                    let report = if skip {
+                        json!({"probe":"mac","cache_sizes_skipped":true,"cache_sizes_can_skip":true})
+                    } else {
+                        json!({"probe":"mac","caches":[{"gb":12.5},{"gb":null}],"cache_sizes_can_skip":self.0})
+                    };
+                    RunResult { code: Some(if skip && !self.0 { 2 } else { 0 }), out: report.to_string(), err: String::new() }
+                })
+            }
+        }
+        let node = Node::from_value(&json!({"id":"n","alias":"mac","os":"macos"}), "other");
+        let full = probe_node_with(&LegacyOrCurrent(true), &node).await;
+        let d = &full["data"];
+        let at = d["cache_measurement"]["at"].as_i64().unwrap();
+        let cached = MeasuredCaches::recent(&node, d, at + 899_999).unwrap();
+        let reused = probe_with_cache(&LegacyOrCurrent(true), &node, Some(cached.clone())).await;
+        assert_eq!(reused["data"]["cache_measurement"]["at"], at);
+        assert_eq!(reused["data"]["cache_measurement"]["reused"], true);
+        assert_eq!(reused["data"]["caches"], d["caches"]);
+        for now in [at - 1, at + 900_000] {
+            assert!(MeasuredCaches::recent(&node, &reused["data"], now).is_none());
+        }
+        let mut missing = d.clone();
+        missing["caches"] = json!([{"gb":null}]);
+        assert!(MeasuredCaches::recent(&node, &missing, at).is_none());
+        let mut changed = node.clone();
+        changed.alias = "another".into();
+        assert!(MeasuredCaches::recent(&changed, d, at).is_none());
+        let downgraded = probe_with_cache(&LegacyOrCurrent(false), &node, Some(cached)).await;
+        assert_eq!(downgraded["data"]["cache_measurement"]["reused"], false);
+        assert!(MeasuredCaches::recent(&node, &downgraded["data"], now_ms()).is_none());
+    }
+
+    #[tokio::test]
     async fn probe_rejects_failed_commands_with_json_and_empty_snapshots() {
         struct FixtureRunner(Option<i32>, &'static str);
         impl Runner for FixtureRunner {
@@ -1438,17 +1538,17 @@ mod tests {
         assert!(!disabled.contains(BENCH_MARK));
         assert!(!disabled.contains("3000000"));
         assert!(!disabled.contains("command -v python"));
-        assert_eq!(mac_probe_args(false, true), vec!["python3", "-", "--skip-benchmark"]);
-        assert_eq!(mac_ssh_command(false, true).matches("--skip-benchmark").count(), 2);
-        assert!(!mac_ssh_command(true, true).contains("--skip-benchmark"));
+        assert_eq!(mac_probe_args(&mac_probe_flags(false, true)), vec!["python3", "-", "--skip-benchmark"]);
+        assert_eq!(mac_ssh_command(&mac_probe_flags(false, true)).matches("--skip-benchmark").count(), 2);
+        assert!(!mac_ssh_command(&mac_probe_flags(true, true)).contains("--skip-benchmark"));
     }
 
     #[test]
     fn network_false_skips_netsec_independently_of_benchmark() {
-        assert_eq!(mac_probe_args(true, false), vec!["python3", "-", "nonet"]);
-        assert_eq!(mac_probe_args(false, false), vec!["python3", "-", "--skip-benchmark", "nonet"]);
-        assert_eq!(mac_ssh_command(false, false).matches(" --skip-benchmark nonet").count(), 2);
-        assert!(!mac_ssh_command(true, true).contains("nonet"));
+        assert_eq!(mac_probe_args(&mac_probe_flags(true, false)), vec!["python3", "-", "nonet"]);
+        assert_eq!(mac_probe_args(&mac_probe_flags(false, false)), vec!["python3", "-", "--skip-benchmark", "nonet"]);
+        assert_eq!(mac_ssh_command(&mac_probe_flags(false, false)).matches(" --skip-benchmark nonet").count(), 2);
+        assert!(!mac_ssh_command(&mac_probe_flags(true, true)).contains("nonet"));
         assert!(windows_ssh_command(true, false, false).contains("--network 0"));
         assert!(windows_ssh_command(true, false, false).contains("--benchmark 1"));
         assert!(windows_ssh_command(false, true, false).contains("--network 1"));
