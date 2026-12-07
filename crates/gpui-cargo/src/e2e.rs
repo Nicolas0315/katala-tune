@@ -6,20 +6,31 @@ use std::{
     ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus},
 };
+
+#[derive(Debug)]
+enum Failure {
+    Io(io::Error),
+    Child(ExitStatus),
+}
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
+    }
+}
 
 fn explicit(name: &str) -> io::Result<OsString> {
     env::var_os(name).filter(|value| !value.is_empty()).ok_or_else(|| io::Error::other(format!("set {name} to an explicit path")))
 }
 
-fn selftest(bin: &Path, config: &Path, data: &Path, extra: &[&OsStr]) -> io::Result<String> {
+fn selftest(bin: &Path, config: &Path, data: &Path, extra: &[&OsStr]) -> Result<String, Failure> {
     let output =
         Command::new(bin).arg("--selftest").args(extra).arg("--config").arg(config).arg("--data").arg(data).stderr(std::process::Stdio::inherit()).output()?;
     let text = String::from_utf8(output.stdout).map_err(io::Error::other)?;
     print!("{text}");
     if !output.status.success() {
-        return Err(io::Error::other(format!("selftest exited with {}", output.status)));
+        return Err(Failure::Child(output.status));
     }
     Ok(text)
 }
@@ -28,7 +39,7 @@ fn expect(ok: bool, expected: &str) -> io::Result<()> {
     if ok { Ok(()) } else { Err(io::Error::other(format!("expected {expected}"))) }
 }
 
-fn run() -> io::Result<i32> {
+fn run() -> Result<i32, Failure> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("workspace root");
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let runtime = runtime_shaders();
@@ -47,13 +58,13 @@ fn run() -> io::Result<i32> {
     let bin = bin?;
     let tmp = tempfile::tempdir()?;
     let config = tmp.path().join("nodes.json");
-    let mut fixture: Value = serde_json::from_slice(&fs::read(root.join("config/nodes.example.json"))?)?;
+    let mut fixture: Value = serde_json::from_slice(&fs::read(root.join("config/nodes.example.json"))?).map_err(io::Error::from)?;
     let nodes = fixture["nodes"].as_array_mut().ok_or_else(|| io::Error::other("invalid example ledger"))?;
     let count = nodes.len();
     for node in nodes {
         node["connectivity"] = false.into();
     }
-    fs::write(&config, serde_json::to_vec(&fixture)?)?;
+    fs::write(&config, serde_json::to_vec(&fixture).map_err(io::Error::from)?)?;
     let out = selftest(&bin, &config, &tmp.path().join("data"), &[])?;
     let expected = format!("selftest ok nodes={count} views=17");
     expect(out.trim_end_matches(['\r', '\n']) == expected, &expected)?;
@@ -81,17 +92,24 @@ fn run() -> io::Result<i32> {
         println!("e2e-gpui logs OK");
     }
     let out = selftest(&bin, &config, &tmp.path().join("confirm-data"), &["--confirm-demo".as_ref()])?;
-    expect(out.lines().any(|s| s == "selftest confirm shown=true approved=false"), "confirmation shown and cancelled")?;
+    expect(out.lines().filter(|s| s.starts_with("selftest confirm")).eq(["selftest confirm shown=true approved=false"]), "confirmation shown and cancelled")?;
     println!("e2e-gpui confirm OK");
     let review = root.join("test/fixtures/review/task-completion.json");
     let out = selftest(&bin, &config, &tmp.path().join("review-data"), &["--review".as_ref(), review.as_os_str()])?;
-    expect(out.lines().any(|s| s == "selftest review rows=3"), "three review rows")?;
+    expect(out.lines().filter(|s| s.starts_with("selftest review")).eq(["selftest review rows=3"]), "three review rows")?;
     println!("e2e-gpui review OK");
     Ok(0)
 }
 fn main() {
-    std::process::exit(run().unwrap_or_else(|e| {
-        eprintln!("cargo gpui e2e: {e}");
-        1
-    }));
+    std::process::exit(match run() {
+        Ok(code) => code,
+        Err(Failure::Child(status)) => {
+            eprintln!("cargo gpui e2e: selftest exited with {status}");
+            status.code().unwrap_or(1)
+        }
+        Err(Failure::Io(error)) => {
+            eprintln!("cargo gpui e2e: {error}");
+            1
+        }
+    });
 }
