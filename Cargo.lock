@@ -2716,6 +2716,10 @@ dependencies = [
 [[package]]
 name = "gpui-cargo"
 version = "0.7.0-rc.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "gpui-macros"
