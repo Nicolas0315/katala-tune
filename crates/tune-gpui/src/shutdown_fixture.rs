@@ -11,8 +11,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         let args: Vec<_> = std::env::args().skip(1).collect();
-        if args.first().is_some_and(|s| s == "--selftest") && args.iter().any(|s| s == "--shutdown-check") {
-            run_app();
+        if let [flag, mode, dir] = args.as_slice()
+            && flag == "--fixture-child"
+        {
+            shutdown_cases::run_child(mode, std::path::Path::new(dir));
         } else {
             shutdown_cases::run_from_cargo(&args);
         }
