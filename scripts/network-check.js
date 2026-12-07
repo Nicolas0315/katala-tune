@@ -62,8 +62,8 @@ function macReport(active, run = execute) {
   for (const key of flags) report[key] = null;
   if (!active) report.active_probes = false;
   const helper = join(homedir(), '.katala-tune', 'bin', 'tune-agent');
-  if (run(helper, ['network-probe', '--supported']).status !== 0) return { ...report, error: 'native_helper_update_required' };
   const result = run(helper, active ? ['network-probe', '--probe'] : ['network-probe'], 35000);
+  if ([2, 126, 127].includes(result.status) || ['ENOENT', 'EACCES'].includes(result.error?.code)) return { ...report, error: 'native_helper_update_required' };
   if (result.status !== 0) return { ...report, error: 'unavailable' };
   let data;
   try { data = JSON.parse(result.stdout); } catch { return { ...report, error: 'invalid_report' }; }

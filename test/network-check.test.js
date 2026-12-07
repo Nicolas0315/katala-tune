@@ -71,7 +71,7 @@ test('Mac compatibility CLI requests exactly one native observation and keeps on
         default_route_present:true,interface_up:false,ip_address_present:'private',https:{named:{state:'reachable',http_status:403,extra:'private'},fixed_ip:{state:'tls_failed'}}}));
     };
     const report = macReport(active, run);
-    assert.deepEqual(calls, [['network-probe','--supported'], active ? ['network-probe','--probe'] : ['network-probe']]);
+    assert.deepEqual(calls, [active ? ['network-probe','--probe'] : ['network-probe']]);
     assert.equal(report.default_route_present,true);
     assert.equal(report.ip_address_present,null);
     if (active) assert.deepEqual(report.https,{named:{state:'reachable',http_status:403},fixed_ip:{state:'tls_failed'}});
@@ -83,7 +83,7 @@ test('Mac compatibility CLI requests exactly one native observation and keeps on
 test('Mac compatibility CLI reports an older helper without probing', () => {
   const calls = [];
   const report = macReport(true, (_,args) => { calls.push(args); return result('',2); });
-  assert.deepEqual(calls,[['network-probe','--supported']]);
+  assert.deepEqual(calls,[['network-probe','--probe']]);
   assert.equal(report.error,'native_helper_update_required');
   assert.equal(report.default_route_present,null);
 });
