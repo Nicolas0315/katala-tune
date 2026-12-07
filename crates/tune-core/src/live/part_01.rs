@@ -682,11 +682,30 @@ pub(crate) fn local_native() -> Option<PathBuf> {
     [beside, Some(managed)].into_iter().flatten().find(|p| p.is_file())
 }
 
-/// 機体ごとの起動方法。macOS / Windows とも標準入力でスクリプトを渡す。
-/// 渡した後も stdin を開き、停止時に閉じる。SSH は多重化しない。
+/// native 指定では固定のサンプラーに直接つなぎ、auto では既存のスクリプト fallback を使う。
+/// どちらも stdin を EOF 監視用に開き、停止時に閉じる。SSH は多重化しない。
 pub fn launch(node: &Node, o: &Opts) -> Result<Launch, String> {
     if let Some(refused) = node.refusal() {
         return Err(refused);
+    }
+    if node.native_live() {
+        let path = if node.is_mac() {
+            NATIVE_REMOTE_MAC
+        } else if node.is_windows() {
+            NATIVE_REMOTE
+        } else {
+            return Err(format!("この OS（{}）はライブ表示に対応していない", node.os));
+        };
+        let args = native_args(o);
+        if node.local {
+            let exe = local_native().ok_or_else(|| "native-sampler-unavailable: このデータ領域に tune-agent がありません".to_string())?;
+            return Ok(Launch { program: exe.to_string_lossy().into_owned(), args, keep_stdin: true, ..Launch::default() });
+        }
+        let remote = format!("[ -x {path} ] || {{ echo native-sampler-unavailable >&2; exit 127; }}; exec {path} {}", args.join(" "));
+        if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
+            return Err(format!("台帳の SSH シェルが cmd のため、ライブ表示を開始できません（reason={}）", refusal.token()));
+        }
+        return Ok(Launch { program: "ssh".into(), args: live_ssh_args(node, &remote), keep_stdin: true, ..Launch::default() });
     }
     if node.is_mac() {
         let a = format!("interval={} procs={} max={} watch=1", secs(o.interval), secs(o.procs_every), secs(o.sampler_max_age));

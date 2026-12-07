@@ -481,6 +481,19 @@ fn launch_follows_the_probe_conventions() {
     assert!(win.cleanup.is_none());
     let mut local_node = node("local", "windows");
     local_node.local = true;
+    let mut strict = local_node.clone();
+    strict.raw["live_sampler"] = json!("native");
+    for os in ["macos", "windows"] {
+        strict.os = os.into();
+        if let Some(path) = native.as_ref() {
+            let result = launch(&strict, &o).unwrap();
+            assert_eq!(result.program, path.to_str().unwrap());
+            assert!(result.stdin.is_empty() && result.keep_stdin);
+            assert_eq!(result.args, native_args(&o));
+        } else {
+            assert!(launch(&strict, &o).unwrap_err().contains("native-sampler-unavailable"));
+        }
+    }
     let local = launch(&local_node, &o).unwrap();
     assert!(local.cleanup.is_none() && local.keep_stdin);
     if let Some(native) = native.as_ref() {
@@ -655,6 +668,27 @@ impl Route for InMemoryRoute {
     }
 }
 
+#[test]
+fn native_live_keeps_stdin_open_without_sending_a_sampler_script() {
+    for (os, path) in [("macos", NATIVE_REMOTE_MAC), ("windows", NATIVE_REMOTE)] {
+        let mut n = node("demo", os);
+        let legacy = launch(&n, &Opts::default()).unwrap();
+        assert!(!legacy.stdin.is_empty());
+        n.raw["live_sampler"] = json!("native");
+        let direct = launch(&n, &Opts::default()).unwrap();
+        assert!(direct.keep_stdin && direct.stdin.is_empty());
+        let remote = direct.args.last().unwrap();
+        assert!(remote.contains(&format!("exec {path} sample ")) && remote.ends_with("watch=1"));
+        assert!(!remote.contains("python") && !remote.contains("powershell"));
+        n.raw["status"] = json!("paused");
+        assert!(launch(&n, &Opts::default()).is_err());
+    }
+    let mut n = node("demo", "windows");
+    n.raw["live_sampler"] = json!("native");
+    n.raw["ssh_shell"] = json!("cmd");
+    assert!(launch(&n, &Opts::default()).unwrap_err().contains("cmd-non-neutral-command"));
+}
+
 #[tokio::test]
 async fn cmd_shell_live_admission_refuses_without_consuming_a_slot() {
     let route = Arc::new(InMemoryRoute::default());
@@ -691,6 +725,17 @@ async fn cmd_shell_live_retention_stops_the_existing_bash_stream() {
     assert!(active.is_empty(), "stale stream is still active: {active:?}");
     assert_eq!(state(&live, "fixture"), ("stopped".into(), "excluded".into()));
     assert_eq!(route.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn changing_sampler_policy_invalidates_the_running_route() {
+    let live = Live::new(Arc::new(InMemoryRoute::default()), quick(), Box::new(|_| {}));
+    let mut target = node("fixture", "windows");
+    assert_eq!(live.start(std::slice::from_ref(&target), &[])["started"], json!(["fixture"]));
+    target.raw["live_sampler"] = json!("native");
+    live.retain_active(&[target]);
+    assert!(live.active().is_empty());
+    live.shutdown(Duration::from_secs(1)).await;
 }
 
 #[tokio::test]

@@ -94,6 +94,10 @@ impl Node {
         self.raw.get("topology").unwrap_or(&Value::Null)
     }
 
+    pub fn native_live(&self) -> bool {
+        self.get("live_sampler").and_then(Value::as_str) == Some("native")
+    }
+
     pub fn is_mac(&self) -> bool {
         self.os == "macos"
     }
@@ -345,6 +349,9 @@ pub fn parse_config(text: &str, file: &Path, host: &str) -> Result<Config, Strin
     if nodes.iter().any(|n| n.get("protect_gpu").is_some_and(|v| !v.is_boolean())) {
         return Err(format!("{}: protect_gpu は true/false", file.display()));
     }
+    if nodes.iter().any(|n| n.get("live_sampler").is_some_and(|v| !matches!(v.as_str(), Some("auto" | "native")))) {
+        return Err(format!("{}: live_sampler は auto または native", file.display()));
+    }
     let protect = match v.get("protect") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(a)) => a.iter().map(|x| js::string(Some(x))).collect(),
@@ -431,6 +438,17 @@ mod tests {
     #[test]
     fn parse_config_does_not_group_empty_aliases() {
         assert_eq!(parsed_shells(&[("", "bash"), ("", "cmd")]), [RemoteShell::Bash, RemoteShell::Cmd]);
+    }
+
+    #[test]
+    fn live_sampler_mode_defaults_to_auto_and_rejects_typos() {
+        let parse = |row| parse_config(&json!({"nodes":[row]}).to_string(), Path::new("nodes.json"), "other");
+        assert!(!parse(json!({})).unwrap().nodes[0].native_live());
+        assert!(!parse(json!({"live_sampler":"auto"})).unwrap().nodes[0].native_live());
+        assert!(parse(json!({"live_sampler":"native"})).unwrap().nodes[0].native_live());
+        for mode in [json!("nativ"), json!(false), Value::Null] {
+            assert!(parse(json!({"live_sampler":mode})).unwrap_err().contains("live_sampler"));
+        }
     }
 
     #[test]
