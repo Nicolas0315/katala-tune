@@ -8,7 +8,7 @@
 | Tauri 2 | Mac / Windows のアプリ化、画面と Rust の橋渡し、常駐・通知・ダイアログ | `src-tauri/` |
 | 分析エンジン（Rust ライブラリ） | 台帳、保存（SQLite）、調査の実行（SSH・ローカル）、判定、状態、ログ、道具の台帳、AI エージェントのセッション、変更操作の計画と検証 | `crates/tune-core`（Tauri に依存しない） |
 | 検証用 CLI | Tauri なしで分析エンジンを動かす | `crates/tune-cli` |
-| 各機体での調査 | 読み取り専用。1 行の JSON を返す | 今は `probes/`（Python・PowerShell）、後で `tune-agent`（Rust の単一バイナリ） |
+| 各機体での調査 | 読み取り専用。1 行の JSON を返す | macOS は Rust サンプラー、Windows は台帳が承認した固定ヘルパー |
 | 機体どうしの接続 | 機体鍵・ペアリング（SPAKE2）・端末間暗号化（Noise）・要求と応答。経路に依存しない（docs/connectivity.md） | `crates/tune-link` |
 | 各機体の常駐 | ペア済みの操作卓だけに読み取り専用の調査を返す。OpenTelemetry の受け口（docs/observability.md） | `crates/tune-agent` |
 
@@ -130,3 +130,5 @@ Mac の定期分析と GPUI の「分析」は、同じ台帳の機体・接続�
 新しい `tune-agent snapshot-native` はホスト情報・CPU・メモリ・ディスクに加えて、プロセス、launchd、コンテナ、電力、任意の接続状況を Rust で採取する。ネットワーク禁止時は防御・接続状況のコマンドも実行しない。キャッシュの再利用指定ではディレクトリ測定を省略する。
 
 ベンチは通常の採取を終えた後、単一スレッドで固定量の整数計算を5回行う。Rust版の `bench.method` は計算の世代・対象アーキテクチャ・ビルド種別を表す。従来の Python 計測は保存データに method を持たない。前回比は同じ method の組だけで計算し、履歴には旧測定値も残す。`benchmark: false` の台帳では両世代ともベンチを実行しない。
+
+Macの手動分析は `snapshot-native` を持つ固定のサンプラーに接続する。ローカルCLI・GPUI・Tauriは、導入前または旧版なら自分の実行ファイル内の読取り専用収集器を使う。JSとSSHは固定の `tune --local-mac-snapshot` でも復旧できる。両方が旧版のリモート機体には `tune agent-push <機体> --file <macOS用tune-agent>` を案内する。これらの経路はスクリプトを送らず、Pythonは比較試験用fixtureにのみ残る。

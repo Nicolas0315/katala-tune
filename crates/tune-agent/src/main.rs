@@ -22,7 +22,10 @@ mod listen;
 #[cfg(target_os = "macos")]
 mod network_mac;
 mod otlp;
+#[cfg(not(target_os = "macos"))]
 mod probe;
+#[cfg(target_os = "macos")]
+use tune_agent::probe;
 mod server;
 
 use std::io::Write;
@@ -384,14 +387,8 @@ fn usage() -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(target_os = "macos")]
-    if let [mode] = args.as_slice()
-        && matches!(mode.as_str(), "snapshot-launchd-jobs" | "snapshot-netsec")
-    {
-        return probe::snapshot_mac::filesystem_worker(mode);
-    }
-    #[cfg(target_os = "macos")]
-    if args.first().is_some_and(|s| s == "snapshot-important-capacity") {
-        return probe::snapshot_mac::important_capacity(&args[1..]);
+    if args.first().is_some_and(|a| a == "--mac-snapshot-worker") {
+        return probe::snapshot_mac::worker_mode(&args[1..]);
     }
     #[cfg(target_os = "macos")]
     if args.first().is_some_and(|s| matches!(s.as_str(), "snapshot" | "snapshot-native")) {

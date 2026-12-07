@@ -117,10 +117,10 @@ test('WSL 内部観測はリモート Windows にも明示 opt-in でだけ渡�
 });
 
 test('benchmark:false をローカル・リモート Mac に同じく渡す', () => {
-  assert.deepEqual(macProbeArgs(true), ['python3', '-']);
-  assert.deepEqual(macProbeArgs(false), ['python3', '-', '--skip-benchmark']);
+  assert.deepEqual(macProbeArgs(true), ['snapshot-native']);
+  assert.deepEqual(macProbeArgs(false), ['snapshot-native', '--skip-benchmark']);
   assert.doesNotMatch(macSshCommand(true), /skip-benchmark/);
-  assert.equal(macSshCommand(false).match(/--skip-benchmark/g).length, 2);
+  assert.equal(macSshCommand(false).match(/--skip-benchmark/g).length, 1);
 });
 
 test('Windows probe は v2 helper と固定 named transport だけを使い、stdin は空である', async () => {
@@ -184,17 +184,20 @@ test('local Windows probe uses isolated QA helpers instead of the live HOME help
   }
 });
 
-test('Mac snapshot flags reach the native agent once; only an older helper receives the legacy script', async () => {
+test('Mac snapshot flags reach the native agent once; only an older helper tries a second fixed native command with empty stdin', async () => {
   for (const local of [true,false]) for (const status of [0,2,1]) {
     const calls=[];
     await probeNode({ id:'dev', alias:'sample', os:'macos', local, network:false, benchmark:false }, {
       run: async (cmd,args,opts) => { calls.push({cmd,args,opts}); return { code:calls.length===1 ? status : 0,out:'{"probe":"mac"}',err:'' }; }
     });
     assert.equal(calls.length,status===2 ? 2 : 1);
-    if (local) assert.deepEqual(calls[0].args,['snapshot','--skip-benchmark','nonet']);
-    else assert.equal(calls[0].args.at(-1),'exec ~/.katala-tune/bin/tune-agent snapshot --skip-benchmark nonet');
+    if (local) assert.deepEqual(calls[0].args,['snapshot-native','--skip-benchmark','nonet']);
+    else assert.equal(calls[0].args.at(-1),'exec ~/.katala-tune/bin/tune-agent snapshot-native --skip-benchmark nonet');
     assert.equal(calls[0].opts.input,undefined);
-    if (status===2) assert.ok(calls[1].opts.input.includes('def main():'));
+    if (status===2) {
+      assert.equal(calls[1].opts.input,undefined);
+      assert.match(calls[1].args.join(' '),/--local-mac-snapshot --skip-benchmark nonet$/);
+    }
   }
 });
 
@@ -203,7 +206,7 @@ test('native snapshot excludes all migrated reads and preserves benchmark/networ
   const python = process.platform === 'win32' ? 'python' : 'python3';
   if (spawnSync(python, ['--version']).status !== 0) return t.skip('Python fixture unavailable');
   const source = `import json,sys
-sys.path.insert(0, 'probes')
+sys.path.insert(0, 'test/fixtures')
 import mac_probe as m
 def forbidden(*args): raise AssertionError("duplicate collection")
 def native_only(name):
@@ -239,7 +242,7 @@ test('Mac memory collector preserves a measured zero and marks absent sources mi
   const py = process.platform === 'win32' ? 'python' : 'python3';
   if (spawnSync(py, ['--version']).status !== 0) return t.skip('Python fixture unavailable');
   const p = spawnSync(py, ['-c', `import json,sys
-sys.path.insert(0,'probes')
+sys.path.insert(0,'test/fixtures')
 import mac_probe as m
 m.sysctl=lambda key:'4096' if key=='hw.pagesize' else ''
 m.run=lambda *args,**kwargs:'Pages free: 0.'
