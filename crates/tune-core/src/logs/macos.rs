@@ -83,7 +83,9 @@ fn diag(dirs: &[PathBuf], cursor: i64, now: i64) -> Value {
                     };
                 }
             }
-            rows.push(json!({"uid":name,"ts":ms,"level":level,"provider":super::redact(&provider),"event_id":kind,"message":super::redact(&format!("{provider}: {kind}"))}));
+            // Preserve legacy identifiers for ordinary files; never transport a secret-bearing name.
+            let uid = if super::redact(&name) == name { name } else { format!("diag:sha256:{}", crate::db::sha256_hex(name.as_bytes())) };
+            rows.push(json!({"uid":uid,"ts":ms,"level":level,"provider":super::redact(&provider),"event_id":kind,"message":super::redact(&format!("{provider}: {kind}"))}));
         }
     }
     finish(rows, newest)
@@ -117,11 +119,11 @@ fn project(bytes: &[u8], auth: bool, start: i64, now: i64) -> Value {
         let raw = v["eventMessage"].as_str().unwrap_or("");
         if auth {
             let Some(m) = FAIL.captures(raw) else { continue };
-            let ip = &m[3];
+            let ip = super::redact(&m[3]);
             let uid = format!("ssh:{ip}:{}:{}:{}", &m[4], (t * 1_000_000.0) as i64, &crate::db::sha256_hex(raw.as_bytes())[..12]);
             if seen.insert(uid.clone()) {
-                let account = if m[2].is_empty() { "?".into() } else { m[2].chars().take(64).collect::<String>() };
-                let method: String = m[1].chars().take(40).collect();
+                let account = if m[2].is_empty() { "?".into() } else { super::redact(&m[2]).chars().take(64).collect::<String>() };
+                let method: String = super::redact(&m[1]).chars().take(40).collect();
                 rows.push(json!({"uid":uid,"ts":ms,"level":"warn","provider":ip.chars().take(120).collect::<String>(),"event_id":"ssh-fail",
                     "message":super::redact(&format!("ssh login failed: account {account}, from {ip}, {method}"))}));
             }
@@ -129,7 +131,7 @@ fn project(bytes: &[u8], auth: bool, start: i64, now: i64) -> Value {
             let basename = |k: &str| v[k].as_str().and_then(|p| p.rsplit('/').next()).filter(|s| !s.is_empty());
             let provider = super::redact(basename("senderImagePath").or_else(|| basename("processImagePath")).unwrap_or("kernel"));
             let subsystem = v["subsystem"].as_str().filter(|s| !s.is_empty()).map(super::redact);
-            let message = super::redact(&raw.chars().take(1000).collect::<String>());
+            let message = super::redact(raw);
             let key = (provider.clone(), subsystem.clone(), super::normalized_message(&message));
             if let Some(&idx) = groups.get(&key) {
                 let row: &mut Value = &mut rows[idx];
@@ -256,6 +258,28 @@ mod tests {
         assert_eq!(row["message"], "ssh login failed: account fixture, from 192.0.2.4, password");
         assert!(!report.to_string().contains("extra-body"));
         assert_eq!(report["cursor"], (t as i64 + 140).to_string());
+    }
+
+    #[test]
+    fn redacts_before_field_limits_and_hashes_only_sensitive_filenames() {
+        let token = format!("ghp_{}", "B".repeat(30));
+        let ts = "2026-01-15 12:00:00.123456";
+        let now = stamp(ts).unwrap() as i64;
+        let kernel = project(event(ts, &format!("{} {token}", "x".repeat(990)), 1).as_bytes(), false, now - 1, now);
+        assert!(!kernel.to_string().contains("ghp_"));
+        let auth = project(
+            event(ts, &format!("Failed {}{token} for {} {token} from 192.0.2.1 port 80", "x-".repeat(17), "x".repeat(55)), 2).as_bytes(),
+            true,
+            now - 1,
+            now,
+        );
+        assert!(!auth.to_string().contains("ghp_"));
+        let dir = tempfile::tempdir().unwrap();
+        let name = format!("App-2026-01-15-secret={token}.crash");
+        fs::write(dir.path().join(&name), "ignored").unwrap();
+        let result = diag(&[dir.path().into()], 1, now);
+        assert_eq!(result["rows"][0]["uid"], format!("diag:sha256:{}", crate::db::sha256_hex(name.as_bytes())));
+        assert!(!result.to_string().contains(&token));
     }
 
     #[test]
