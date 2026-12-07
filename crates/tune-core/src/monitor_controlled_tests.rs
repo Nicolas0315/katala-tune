@@ -1309,6 +1309,14 @@ async fn selected_hub_snapshots_stay_fresh_across_empty_incremental_pages() {
     let next = pull_with(&engine, &Page(page.clone()), true).await.unwrap();
     assert_eq!(next["latest_snapshot"], at - MINUTE);
     assert_eq!(next["snapshot_fresh"], true);
+    engine.with_db(|d| Ok(set_settings(d, &cfg, &json!({"enabled":false})))).unwrap().unwrap();
+    assert!(engine.with_db(|d| d.get_meta("hubSnapshotTimes")).unwrap().is_some());
+    engine.with_db(|d| Ok(set_settings(d, &cfg, &json!({"hub":"failed"})))).unwrap().unwrap();
+    for key in ["hubSnapshotTimes", "hubCursor", "hubPull"] {
+        assert!(engine.with_db(|d| d.get_meta(key)).unwrap().is_none());
+    }
+    let another_hub = pull_with(&engine, &Page(page.clone()), true).await.unwrap();
+    assert!(another_hub["latest_snapshot"].is_null());
     engine.with_db(|d| Ok(set_settings(d, &cfg, &json!({"targets":["failed"]})))).unwrap().unwrap();
     let different = pull_with(&engine, &Page(page), true).await.unwrap();
     assert!(different["latest_snapshot"].is_null());
