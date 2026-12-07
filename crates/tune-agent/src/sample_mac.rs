@@ -6,7 +6,7 @@
 //! - ネットワーク: getifaddrs の en* の if_data（utun・bridge などは同じ通信を二重に数えるので除く）
 //! - プロセス: 自分のプロセスは libproc で毎回。root や他のユーザーのプロセスは libproc では読めないので、
 //!   setuid の /bin/ps を PS_EVERY 秒ごとに読む（Python 版と同じ間隔）
-//! - 電力・GPU: 任意の macmon があるときだけ 1 子プロセス（`macmon pipe`）を読む。終わるときに子も止める
+//! - 電力・GPU: 任意の macmon の計測値を利用。Apple GPU の使用率がないときは IOKit から直接読む。
 //!
 //! 取り出すのは数と、上位プロセスの PID・実行ファイル名・アプリ名だけ（引数・環境・パス・ファイルの中身は出さない）。
 //! 丸めは Python の round と同じ（小数は正確な値の偶数丸め、整数は偶数丸め）。Python 版との突き合わせは
@@ -862,10 +862,10 @@ impl Drop for Macmon {
 
 /// GPU の欄を live_mac.py と同じに埋める（macmon が無ければ欠測の印だけ）
 pub fn fill_gpu(s: &mut Map<String, Value>, apple: bool, t: i64) {
-    gpu_rows(s, apple, t, None);
+    gpu_rows(s, apple, t, |_| {});
 }
 
-fn gpu_rows(s: &mut Map<String, Value>, apple: bool, t: i64, accelerators: Option<&gpu_utilization::Accelerators>) {
+fn gpu_rows(s: &mut Map<String, Value>, apple: bool, t: i64, enrich: impl FnOnce(&mut Vec<Value>)) {
     if !s.contains_key("gpu") {
         s.insert("gpu".into(), json!([]));
         s.insert("power".into(), json!({"available": false}));
@@ -874,7 +874,7 @@ fn gpu_rows(s: &mut Map<String, Value>, apple: bool, t: i64, accelerators: Optio
     if gpus.is_empty() {
         gpus.push(json!({"name": if apple { "Apple GPU" } else { "GPU" }, "source": "sysctl hw.optional.arm64"}));
     }
-    gpu_utilization::enrich(gpus, accelerators);
+    enrich(gpus);
     for (index, g) in gpus.iter_mut().filter_map(Value::as_object_mut).enumerate() {
         g.insert("adapter_index".into(), json!(index));
         g.insert("memory_kind".into(), json!(if apple { "unified" } else { "unknown" }));
@@ -984,7 +984,7 @@ impl Sampler {
             s.extend(m);
         }
         // 明示的な欠測。以前の GPU 値を画面に残さない
-        gpu_rows(&mut s, self.apple, t, self.accelerators.as_ref());
+        gpu_rows(&mut s, self.apple, t, |gpus| gpu_utilization::enrich(gpus, self.accelerators.as_ref()));
 
         let cur = self.cpu_prev.as_ref().and_then(|_| cpu_ticks(self.host));
         let (cpu, cores) = cpu_pct(self.cpu_prev.as_ref(), cur.as_ref());
