@@ -912,6 +912,9 @@ async fn owned_refused_start_never_claims_a_later_legacy_stream() {
     assert_eq!(live.release_owned(Owner::Ui, &["b".into()], Stop::User)["stopped"], json!([]));
     assert_eq!(live.active(), ["b"]);
     assert!(live.heartbeat("b"), "legacy heartbeat still renews a legacy stream");
+    live.start_owned(Owner::Monitor, &[node("b", "macos")], &[]);
+    assert_eq!(live.release_owned(Owner::Monitor, &["b".into()], Stop::User)["stopped"], json!([]));
+    assert!(live.heartbeat("b"), "removing a history target preserves the existing legacy Live request");
     assert_eq!(live.stop(None, Stop::User)["stopped"], json!(["b"]));
     live.shutdown(Duration::from_secs(1)).await;
     let _ = std::fs::remove_dir_all(dir);
