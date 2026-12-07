@@ -40,6 +40,11 @@ pub fn bind_physical_memory(script: &str, memory: Option<PhysicalMemory>) -> Opt
     Some(format!("{before}$physicalMemory = @{{{values}}}{after}"))
 }
 
+// Only numeric UTF-16 units enter the generated PowerShell source.
+fn powershell_text(value: Option<&str>) -> String {
+    value.map(|s| format!("(-join [char[]]@({}))", s.encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(","))).unwrap_or_else(|| "$null".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,9 +60,4 @@ mod tests {
         assert!(bind(Some(PhysicalMemory { total_bytes: 0, available_bytes: 0 })).contains("total_gb=$null;free_gb=$null;available_pct=$null"));
         assert!(bind(None).contains("total_gb=$null;free_gb=$null;available_pct=$null"));
     }
-}
-
-// Only numeric UTF-16 units enter the generated PowerShell source.
-fn powershell_text(value: Option<&str>) -> String {
-    value.map(|s| format!("(-join [char[]]@({}))", s.encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(","))).unwrap_or_else(|| "$null".into())
 }
