@@ -29,6 +29,10 @@ fn run_both() -> (Vec<Value>, Vec<Value>) {
 /// 欄の名前と型の形（数は数、文字列は文字列）。配列は最初の要素だけ見る。
 /// センサーとdiskの数は、そのときの読みで欠測（null）になりうるので区別しない
 fn shape(v: &Value, path: &str, out: &mut BTreeSet<String>) {
+    // Native Live additionally reports the origin of its measured utilization.
+    if path == ".gpu[].util_source" || path == ".gpu[].util" {
+        return;
+    }
     let sensor = path.starts_with(".power") || path.starts_with(".gpu") || path.starts_with(".disk.");
     let kind = match v {
         Value::Null | Value::Number(_) if sensor => "number|null",
@@ -67,8 +71,15 @@ fn native_sampler_matches_live_mac_py() {
     let (nh, ph) = (&n[0], &p[0]);
     assert_eq!((nh["type"].as_str(), ph["type"].as_str()), (Some("hello"), Some("hello")));
     assert_eq!(nh["impl"], "rust");
-    for k in ["v", "os", "cores", "interval", "procs_every", "mem_total_gb", "has"] {
+    for k in ["v", "os", "cores", "interval", "procs_every", "mem_total_gb"] {
         assert_eq!(nh[k], ph[k], "hello.{k}");
+    }
+    for (k, v) in ph["has"].as_object().unwrap() {
+        if k == "gpu" && !v.as_bool().unwrap() {
+            assert!(nh["has"][k].is_boolean());
+        } else {
+            assert_eq!(&nh["has"][k], v);
+        }
     }
     // 取れなかったものの名前（「power: …」の前）だけ比べる。例外の型名は Python にしか無い
     let names = |h: &Value| h["errors"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().split(':').next().unwrap().to_string()).collect::<Vec<_>>();
@@ -106,7 +117,12 @@ fn native_sampler_matches_live_mac_py() {
         assert!((0.0..=100.0).contains(&f(&a["cpu"])));
         assert_eq!(a["mem"]["swap_total_gb"], b["mem"]["swap_total_gb"]);
         assert!((f(&a["mem"]["used_pct"]) - f(&b["mem"]["used_pct"])).abs() <= 5.0, "{} {}", a["mem"], b["mem"]);
-        assert_eq!(a["gpu"][0]["name"], b["gpu"][0]["name"]);
+        let gpu = &a["gpu"][0];
+        if let Some(util) = gpu["util"].as_f64() {
+            assert!((0.0..=100.0).contains(&util));
+            assert!(matches!(gpu["util_source"].as_str(), Some("macmon gpu_scaled_ratio" | "IOKit IOAccelerator Device Utilization %")));
+        }
+        assert!(gpu["name"].as_str().unwrap().starts_with(b["gpu"][0]["name"].as_str().unwrap()));
         assert_eq!(a["gpu"][0]["memory_kind"], b["gpu"][0]["memory_kind"]);
         for k in ["read_bps", "write_bps"] {
             assert!(a["disk"][k].is_null() || a["disk"][k].is_u64(), "{}", a["disk"]);

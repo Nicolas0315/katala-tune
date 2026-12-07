@@ -120,6 +120,8 @@ pub struct Gpu {
     pub uuid: Option<String>,
     pub name: Option<String>,
     pub util: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub util_source: Option<String>,
     pub mem_used_mb: Option<f64>,
     pub mem_total_mb: Option<f64>,
     pub mem_free_mb: Option<f64>,
@@ -313,6 +315,7 @@ impl Sample {
                     uuid: x.uuid.map(|s| short(&s)),
                     name: x.name.map(|n| short(&n)),
                     util: pct(x.util),
+                    util_source: x.util_source.map(|s| short(&s)),
                     mem_used_mb: nonneg(x.mem_used_mb),
                     mem_total_mb: nonneg(x.mem_total_mb),
                     mem_free_mb: nonneg(x.mem_free_mb),

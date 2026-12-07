@@ -1504,7 +1504,8 @@ impl TuneApp {
                                 .flex_col()
                                 .gap_1()
                                 .child(div().text_xs().text_color(palette::muted()).child("GPU 使用率"))
-                                .child(div().text_xl().font_weight(FontWeight::BOLD).child(live_percent(l.latest_gpu))),
+                                .child(div().text_xl().font_weight(FontWeight::BOLD).child(live_percent(l.latest_gpu)))
+                                .when_some(l.gpu_util_source, |d, source| d.child(div().text_xs().text_color(palette::muted()).child(source))),
                         )
                         .child(trend(&l.gpu, 100.0, palette::ok(), 48.0)),
                 )
