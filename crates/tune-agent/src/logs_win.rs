@@ -246,7 +246,7 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
 }
 
 #[cfg(windows)]
-pub(crate) use eventlog::{boot_history, system_log};
+pub(crate) use eventlog::{application, boot_history, system_log};
 
 #[cfg(windows)]
 pub(crate) fn health_counts() -> impl Iterator<Item = (&'static str, Option<usize>)> {
