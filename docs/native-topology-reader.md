@@ -1,4 +1,6 @@
-# Native topology reader source stage
+# Native topology readers
+
+## Windows native reader source stage
 
 The native reader reads only an explicitly approved Windows checkout/file selection. It does not enumerate directories, open the application ledger/database, collect selected settings, or start PowerShell. The entire approved selection is atomic: errors return no capture, and non-null continuation cursors are rejected before IO.
 
@@ -22,6 +24,14 @@ Executable pinning supports local NTFS: single-component parent-handle-relative 
 
 Legacy-v1 PowerShell framing remains separate. Its dedicated early entry uses the strict diagnostic Windows backend with a complete OS-derived environment and only fixed inbox module imports. Its PS-root diagnostic receipt is never relabeled as native Rust processing completion or an outer exit witness. Existing generic collector behavior and Electron compatibility are preserved.
 
-Native continuation cursors, settings selectors, WSL/Posix native execution and ordinary remote activation remain unsupported in this stage. A whole approved selection must fit the finite caps or fail atomically; a legacy continuation cursor is rejected before IO. Root-owned deployment, real fleet acceptance and formal merge are separate from fixture/CI results.
+Native continuation cursors, settings selectors and ordinary remote activation of this Windows native chain remain unsupported in this stage. A whole approved selection must fit the finite caps or fail atomically; a legacy continuation cursor is rejected before IO. Root-owned deployment, real fleet acceptance and formal merge are separate from fixture/CI results.
 
 The source-file path is anchored through retained checkout handles. Git metadata uses the approved DOS checkout spelling to preserve existing Git-directory hash semantics; changing the drive alias itself is outside this stage's stable local-drive assumption. Its metadata path is not a handle/GUID binding. A hostile OS/drive-namespace model and dependency DLL attestation are not claimed solved.
+
+## POSIX SSH reader
+
+An enabled topology environment with `transport: "ssh"`, `platform: "posix"`, and `posix_reader: "managed"` invokes the managed target CLI at `~/.katala-tune/bin/tune topology-posix-reader` over the existing strict SSH alias. Existing ledgers with an explicitly configured absolute `python_program` retain their opt-in. The target needs a CLI that implements this command. A missing reader reports collection failure and preserves previous observations. Local collection continues to use its existing Rust adapter.
+
+The request on stdin lists approved roots, relative checkout paths, Git HEADs and the byte lengths and SHA-256 hashes of individual manifests. The reader opens only these paths, requires a real checkout, and checks all HEADs again at the end. Symlinks and the existing skipped directory names are excluded. Fixed local Git metadata operations use the selected system Git with a clean environment. Direct WSL aliases additionally verify the kernel and distribution identity before reading checkouts.
+
+The managed reader addresses the approved files directly. A previous directory-walk cursor causes the controller to start the approved selection afresh. The new cursor binds the ordered checkout and manifest selection, runtime, identity and limits to an index and a page size. The controller saves the cursor only after the observations are stored. A repository-count limit resumes at the next approved item. If a page exceeds its time or byte budget, the next run retries its first item with a smaller page. A single item that cannot fit remains an explicit failure. An incomplete checkout never replaces its previous complete inventory.

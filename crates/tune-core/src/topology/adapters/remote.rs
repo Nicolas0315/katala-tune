@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-pub const POSIX_PROBE: &str = include_str!("../../../../../probes/topology_posix.py");
+pub const POSIX_READER: &str = "exec ~/.katala-tune/bin/tune topology-posix-reader --budget-ms";
 pub const WINDOWS_PROBE: &str = include_str!("../../../../../probes/topology_win.ps1");
 
 /// Existing Windows bootstrap pattern: consume exactly the bounded script bytes, without waiting for EOF.
@@ -63,6 +63,7 @@ pub struct RemoteRequest {
     pub roots: Vec<String>,
     pub configs: Vec<Value>,
     pub source_allowlist: Option<Vec<RemoteSourceCheckout>>,
+    /// Legacy absolute interpreter choice or the fixed `managed` marker. Never executed.
     pub python_program: String,
     pub windows_reader_program: Option<String>,
     pub git_program: Option<String>,
@@ -219,7 +220,7 @@ pub(super) fn validate_collection(request: &RemoteRequest) -> Result<(), Failure
     if request.roots.len() > request.limits.roots_per_environment {
         return Err(Failure::new(FailureCode::LimitReached, "root budget exceeded"));
     }
-    if request.cursor.as_ref().is_some_and(|cursor| !valid_cursor(cursor, request.roots.len(), request.limits.depth)) {
+    if request.cursor.as_ref().is_some_and(|cursor| !valid_remote_cursor(request, cursor)) {
         return Err(Failure::new(FailureCode::PermissionDenied, "invalid continuation cursor"));
     }
     Ok(())
@@ -233,8 +234,11 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
     let mut failed = empty_capture(request);
     let alias_ok =
         !request.alias.is_empty() && !request.alias.starts_with('-') && request.alias.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    let python_ok = request.python_program.starts_with('/') && request.python_program.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b));
-    if !alias_ok || (request.platform == RemotePlatform::Posix && !python_ok) {
+    // Existing ledgers explicitly selected an absolute interpreter. Keep that
+    // previous opt-in as a compatibility marker without executing its value.
+    let selected = request.python_program == "managed"
+        || (request.python_program.starts_with('/') && request.python_program.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)));
+    if !alias_ok || (request.platform == RemotePlatform::Posix && !selected) {
         failed.failures.push(Failure::new(FailureCode::Unsupported, "invalid existing SSH surface or roots"));
         return failed;
     }
@@ -250,11 +254,7 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
     }
     let mut reader_binding = None;
     let (command, stdin) = if request.platform == RemotePlatform::Posix {
-        let encoded_config = crate::logs::base64(&serialized);
-        (
-            format!("exec {} -B -", request.python_program),
-            format!("import base64,json\nCONFIG=json.loads(base64.b64decode(\"{encoded_config}\"))\n{POSIX_PROBE}").into_bytes(),
-        )
+        (format!("{POSIX_READER} {}", request.limits.remote_timeout_seconds.saturating_mul(1000)), serialized)
     } else {
         use super::windows_reader::{ReaderRequest, encode_request, fresh_nonce, valid_program_path};
         let Some(program) = request.windows_reader_program.as_deref().filter(|p| valid_program_path(p)) else {
@@ -302,6 +302,20 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
         request.limits.stdout_bytes
     };
     let output = runner.run("ssh", &args, &stdin, Duration::from_secs(request.limits.remote_timeout_seconds), stdout_limit, request.limits.stderr_bytes).await;
+    if request.platform == RemotePlatform::Posix && !output.spawn_failed && !output.timed_out && !output.output_limited {
+        let error = match output.code {
+            Some(2 | 126 | 127) => Some((FailureCode::ToolMissing, "managed POSIX reader requires update")),
+            Some(65) => Some((FailureCode::PermissionDenied, "approved checkout or manifest unavailable")),
+            Some(75) => Some((FailureCode::LimitReached, "approved selection exceeds reader budget")),
+            Some(77) => Some((FailureCode::PermissionDenied, "reader policy or target identity mismatch")),
+            Some(124) => Some((FailureCode::Timeout, "POSIX reader timed out")),
+            _ => None,
+        };
+        if let Some((code, message)) = error {
+            failed.failures.push(Failure::new(code, message));
+            return failed;
+        }
+    }
     if let Some(failure) = failure_from_process(&output) {
         failed.failures.push(failure);
         return failed;
@@ -356,7 +370,7 @@ pub(super) fn validate_capture_bytes(request: &RemoteRequest, bytes: &[u8]) -> R
     {
         return Err(Failure::new(FailureCode::PermissionDenied, "remote identity or request mismatch"));
     }
-    if !valid_capture(&capture) || capture.progress.as_ref().is_some_and(|cursor| !valid_cursor(cursor, request.roots.len(), request.limits.depth)) {
+    if !valid_capture(&capture) || capture.progress.as_ref().is_some_and(|cursor| !valid_remote_cursor(request, cursor)) {
         return Err(Failure::new(FailureCode::ParseError, "remote report violates bounded schema"));
     }
     match validate_sources(request, &mut capture) {
@@ -474,7 +488,7 @@ pub(crate) fn safe_relative(value: &str) -> bool {
         && !value.split('/').any(|component| component == ".." || component.is_empty())
         && !value.chars().any(char::is_control)
 }
-fn empty_capture(request: &RemoteRequest) -> RawCapture {
+pub(super) fn empty_capture(request: &RemoteRequest) -> RawCapture {
     RawCapture {
         scope_id: request.scope_id.clone(),
         adapter: "remote".into(),
@@ -505,6 +519,33 @@ fn safe_failure_message(message: &str, repository: bool) -> String {
 }
 
 /// Cursor contents are private root-relative directory boundaries, never arbitrary paths.
+/// Index and width refer only to the flattened, ordered allowlist. A checkout
+/// with no manifests occupies one slot of its own.
+pub(crate) fn selection_fingerprint(r: &RemoteRequest) -> String {
+    let value = json!([
+        r.scope_id,
+        r.roots,
+        r.source_allowlist,
+        r.expected_identity_hash,
+        r.expected_runtime,
+        r.expected_distro,
+        r.limits,
+        r.git_program.as_deref().unwrap_or("/usr/bin/git")
+    ]);
+    crate::db::sha256_hex(&serde_json::to_vec(&value).unwrap_or_default())
+}
+pub(crate) fn native_cursor(r: &RemoteRequest, v: &Value) -> Option<(usize, usize)> {
+    if r.platform != RemotePlatform::Posix || v.as_object()?.len() != 4 || v["version"] != 2 || v["fingerprint"].as_str()? != selection_fingerprint(r) {
+        return None;
+    }
+    let units = r.source_allowlist.as_ref()?.iter().map(|c| c.manifests.len().max(1)).sum::<usize>();
+    let index = usize::try_from(v["index"].as_u64()?).ok()?;
+    let width = usize::try_from(v["width"].as_u64()?).ok()?;
+    (index < units && width > 0 && width <= units).then_some((index, width))
+}
+fn valid_remote_cursor(request: &RemoteRequest, cursor: &Value) -> bool {
+    native_cursor(request, cursor).is_some() || valid_cursor(cursor, request.roots.len(), request.limits.depth)
+}
 fn valid_cursor(value: &Value, roots: usize, depth: usize) -> bool {
     let Some(object) = value.as_object() else {
         return false;
