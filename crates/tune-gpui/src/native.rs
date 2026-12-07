@@ -61,7 +61,7 @@ actions!(
     ]
 );
 
-actions!(tune, [BeginPairing, ReviewPairing, ApprovePairing]);
+actions!(tune, [BeginPairing, ReviewPairing, ApprovePairing, ChooseSampler, ApproveSampler, CancelSampler]);
 
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
@@ -2130,7 +2130,7 @@ impl TuneApp {
     /// 変更操作の確認。1 番目（既定）は「やめる」。「実行する」を押したときだけ進む。背景を押しても進まない
     fn confirm_modal(&self, p: gate::Pending, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = p.id;
-        let pairing = p.title == collection::PAIR_TITLE;
+        let keyboard = p.title == collection::PAIR_TITLE || (self.page == Page::Tools && self.selected.is_none() && p.title == sampler_install::CONFIRM_TITLE);
         div()
             .id("confirm-overlay")
             .absolute()
@@ -2185,7 +2185,7 @@ impl TuneApp {
                                     .cursor_pointer()
                                     .bg(palette::accent())
                                     .text_color(rgb(0xffffff))
-                                    .child(if pairing { "やめる (Esc)" } else { "やめる" })
+                                    .child(if keyboard { "やめる (Esc)" } else { "やめる" })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |app, _, _, cx| {
@@ -2205,7 +2205,7 @@ impl TuneApp {
                                     .border_1()
                                     .border_color(palette::crit())
                                     .text_color(palette::crit())
-                                    .child(if pairing { "実行する (Alt+Y)" } else { "実行する" })
+                                    .child(if keyboard { "実行する (Alt+Y)" } else { "実行する" })
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |app, _, _, cx| {
@@ -2219,7 +2219,8 @@ impl TuneApp {
     }
 
     fn choose_sampler(&mut self, cx: &mut Context<Self>) {
-        if self.monitor.native_install_snapshot().unavailable.is_some() {
+        if self.page != Page::Tools || self.selected.is_some() || self.gate.pending().is_some() || self.monitor.native_install_snapshot().unavailable.is_some()
+        {
             return;
         }
         if !self.sampler_ui.lock().unwrap_or_else(std::sync::PoisonError::into_inner).choose() {
@@ -2289,7 +2290,7 @@ impl TuneApp {
                             .text_sm()
                             .bg(if disabled { palette::card() } else { palette::accent() })
                             .text_color(if disabled { palette::muted() } else { palette::text() })
-                            .child("収集ヘルパーを導入…")
+                            .child("収集ヘルパーを導入… (Alt+I)")
                             .when(!disabled, |button| {
                                 button.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.choose_sampler(cx)))
                             }),
@@ -2387,6 +2388,9 @@ impl TuneApp {
 
 impl Render for TuneApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pending = self.gate.pending();
+        let tools = self.page == Page::Tools && self.selected.is_none();
+        let sampler_confirmation = pending.as_ref().filter(|p| tools && p.title == sampler_install::CONFIRM_TITLE).map(|p| p.id);
         let main = match self.selected.clone() {
             Some(id) => self.detail(&id, cx).into_any_element(),
             None if self.page == Page::Overview => self.overview(cx).into_any_element(),
@@ -2406,10 +2410,13 @@ impl Render for TuneApp {
             None => self.record_panel(cx).into_any_element(),
         };
         let root = div()
-            .key_context(if self.selected.is_some() {
+            .key_context(if sampler_confirmation.is_some() {
+                "SamplerConfirmation"
+            } else if self.selected.is_some() {
                 "Browser NodeDetail"
             } else {
                 match self.page {
+                    Page::Tools => "Browser SamplerTools",
                     Page::Overview => "Browser FleetOverview",
                     Page::Link => "Browser PeerList",
                     _ => "Browser",
@@ -2471,8 +2478,13 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &BeginPairing, win, cx| app.begin_pair(win, cx)))
             .on_action(cx.listener(|app, _: &ReviewPairing, win, cx| app.submit_pair(win, cx)))
-            .when_some(self.gate.pending().filter(|p| p.title == collection::PAIR_TITLE), |d, p| {
-                d.on_action(cx.listener(move |app, _: &ApprovePairing, _, _| app.gate.answer_shown(p.id, true)))
+            .on_action(cx.listener(|app, _: &ChooseSampler, _, cx| app.choose_sampler(cx)))
+            .when_some(sampler_confirmation, |d, shown| {
+                d.on_action(cx.listener(move |app, _: &ApproveSampler, _, _| app.gate.answer_shown(shown, true)))
+                    .on_action(cx.listener(move |app, _: &CancelSampler, _, _| app.gate.answer_shown(shown, false)))
+            })
+            .when_some(pending.as_ref().filter(|p| p.title == collection::PAIR_TITLE).map(|p| p.id), |d, shown| {
+                d.on_action(cx.listener(move |app, _: &ApprovePairing, _, _| app.gate.answer_shown(shown, true)))
             })
             .on_action(cx.listener(|app, _: &ToggleFocus, window, cx| {
                 if let Some((host, code)) = &app.pair_form {
@@ -2568,7 +2580,7 @@ impl Render for TuneApp {
                     })
                     .child(main),
             )
-            .when_some(self.gate.pending(), |d, p| d.child(self.confirm_modal(p, cx)))
+            .when_some(pending, |d, p| d.child(self.confirm_modal(p, cx)))
     }
 }
 
@@ -2885,6 +2897,9 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("alt-g", ReadGpuOnce, Some("Browser && !SearchInput")),
+            KeyBinding::new("alt-i", ChooseSampler, Some("SamplerTools")),
+            KeyBinding::new("alt-y", ApproveSampler, Some("SamplerConfirmation")),
+            KeyBinding::new("escape", CancelSampler, Some("SamplerConfirmation")),
             KeyBinding::new("alt-p", BeginPairing, Some("PeerList")),
             KeyBinding::new("alt-enter", ReviewPairing, Some("PeerList")),
             KeyBinding::new("alt-y", ApprovePairing, Some("PeerList")),

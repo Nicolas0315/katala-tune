@@ -54,7 +54,7 @@ fn catalog_describes_all_public_commands_and_their_effects() {
         assert!(help.contains(c["summary"].as_str().unwrap()));
     }
     let entry = |name: &str| commands.iter().find(|c| c["name"] == name).unwrap();
-    for name in ["help", "cli-info", "ledger", "analyze", "probe", "live"] {
+    for name in ["help", "cli-info", "ledger", "analyze", "probe", "live", "inventory-local", "logs-local"] {
         assert_eq!(entry(name)["effects"]["writes_db"], false, "{name}");
     }
     for name in ["last", "status", "export", "power", "topology-export", "monitor", "schedule", "update"] {
