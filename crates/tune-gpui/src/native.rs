@@ -469,6 +469,7 @@ struct TuneApp {
     dashboard_minutes: i64,
     dashboard_details: bool,
     dashboard_clock: Instant,
+    diagnostic_gpu_click: std::rc::Rc<std::cell::Cell<bool>>,
     query: String,
     log_level: LogLevel,
     search: Entity<SearchInput>,
@@ -568,6 +569,7 @@ impl TuneApp {
             dashboard_minutes: 60,
             dashboard_details: false,
             dashboard_clock: Instant::now(),
+            diagnostic_gpu_click: Default::default(),
             query: String::new(),
             log_level: LogLevel::All,
             search,
@@ -1215,6 +1217,22 @@ impl TuneApp {
             let node_id = id.to_owned();
             facts = facts.child(
                 div()
+                    .when(self.diagnostic_gpu_click.get(), |button| {
+                        let pending = self.diagnostic_gpu_click.clone();
+                        button.on_children_prepainted(move |children, window, _| {
+                            if let Some(label) = children.first()
+                                && pending.replace(false)
+                            {
+                                let position = label.center();
+                                window.on_next_frame(move |window, cx| {
+                                    let down = gpui::MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() };
+                                    window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                                    let up = gpui::MouseUpEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() };
+                                    window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                                });
+                            }
+                        })
+                    })
                     .id("gpu-reading")
                     .px_3()
                     .py_1p5()
@@ -2499,7 +2517,8 @@ fn finish_shutdown(rt: &tokio::runtime::Runtime, host: &crate::monitor_host::Mon
 }
 
 pub fn run(options: startup::Options) {
-    let startup::Options { config, data, selftest, resident, hidden, open, live_id, logs, confirm_demo, review: review_path, shutdown_check } = options;
+    let startup::Options { config, data, selftest, resident, hidden, open, live_id, gpu_reading, logs, confirm_demo, review: review_path, shutdown_check } =
+        options;
     // No Engine, DB, runtime producer, OS permission or tray exists in a secondary.
     let instance = if selftest {
         None
@@ -2835,6 +2854,38 @@ pub fn run(options: startup::Options) {
                         }
                         if visit % 2 == 1 {
                             count += 1;
+                        }
+                    }
+                    if let Some(id) = gpu_reading {
+                        window
+                            .update(cx, |app, _, cx| {
+                                app.diagnostic_gpu_click.set(true);
+                                app.navigate(Page::Overview, Some(id.clone()), cx);
+                            })
+                            .map_err(|e| e.to_string())?;
+                        let deadline = Instant::now() + Duration::from_secs(22);
+                        loop {
+                            cx.background_executor().timer(Duration::from_millis(150)).await;
+                            let row = window
+                                .update(cx, |app, _, _| {
+                                    let job = app.collection.borrow();
+                                    job.result
+                                        .as_ref()
+                                        .filter(|r| r.kind == Kind::GpuReading)
+                                        .and_then(|r| r.rows.first())
+                                        .map(|r| (r.title.clone(), r.tone, r.detail.lines().next().unwrap_or_default().to_owned()))
+                                })
+                                .map_err(|e| e.to_string())?;
+                            if let Some((node, tone, detail)) = row {
+                                if node != id || !matches!(tone, Tone::Good | Tone::Warning) {
+                                    return Err(format!("GPU reading failed: {detail}"));
+                                }
+                                println!("selftest gpu reading {detail}");
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                return Err("selftest GPU button did not return a reading".into());
+                            }
                         }
                     }
                     if let Some(id) = live_id {
