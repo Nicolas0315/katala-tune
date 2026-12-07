@@ -19,7 +19,14 @@ pub fn run_local_sample_mode() {
         Some(mode @ ("--local-mac-snapshot" | "--mac-snapshot-worker")) => {
             let Some(rest) = args.map(|s| s.into_string().ok()).collect::<Option<Vec<_>>>() else { std::process::exit(2) };
             let code = if mode == "--local-mac-snapshot" { probe::snapshot_mac::main(&rest) } else { probe::snapshot_mac::worker_mode(&rest) };
-            std::process::exit(i32::from(code));
+            let status = if code == std::process::ExitCode::SUCCESS {
+                0
+            } else if code == std::process::ExitCode::from(2) {
+                2
+            } else {
+                1
+            };
+            std::process::exit(status);
         }
         Some("--local-live-sample") => {}
         _ => return,
