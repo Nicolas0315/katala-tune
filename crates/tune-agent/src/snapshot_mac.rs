@@ -175,7 +175,7 @@ async fn collect(with_benchmark: bool, network: bool, skip_cache_sizes: bool) ->
         report["benchmark_skipped"] = json!(true);
     }
     if let Some(netsec) = netsec {
-        report["netsec"] = netsec.unwrap_or_else(|reason| json!({"v":1,"errors":{"collection":reason}}));
+        report["netsec"] = netsec.unwrap_or_else(netsec::failed);
     }
     report["processes"] = processes;
     let mut jobs = jobs?;
