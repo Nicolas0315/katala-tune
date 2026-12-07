@@ -215,7 +215,11 @@ mod tests {
         for private in ["192.0.2.33", "fixture-private-ssid", "resolver.fixture.invalid", "fixture-private-body"] {
             assert!(!result.detail.contains(private));
         }
-        assert_eq!(*calls.lock().unwrap(), ["/bin/sh"]);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let helper = std::path::Path::new(&calls[0]);
+        assert!(helper.is_absolute());
+        assert_eq!(helper.file_name().and_then(|n| n.to_str()), Some(tune_core::helpers::exe("tune-agent").as_str()));
     }
     #[test]
     fn null_flags_and_windows_zero_interfaces_are_not_filled_with_success() {
