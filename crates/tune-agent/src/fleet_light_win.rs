@@ -15,6 +15,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+pub(super) mod network;
+
 type Fields = Vec<(&'static str, u64)>;
 const EXEMPT: [&str; 16] = [
     "csrss.exe",
@@ -116,9 +118,8 @@ fn hung_windows() -> Option<u64> {
 }
 
 #[allow(unsafe_code)]
-fn tcp_counts() -> Option<Fields> {
+fn tcp_rows(mut visit: impl FnMut(u32, u32)) -> Option<()> {
     use std::mem::size_of;
-    let mut counts = [0u64; 3];
     for ipv6 in [false, true] {
         let read = |p: *mut u32, n: &mut u32| unsafe { if ipv6 { GetTcp6Table2(p.cast(), n, 0) } else { GetTcpTable2(p.cast(), n, 0) } };
         let mut bytes = 0;
@@ -136,16 +137,25 @@ fn tcp_counts() -> Option<Fields> {
             let n = *storage.first()? as usize;
             let words = if ipv6 { size_of::<MIB_TCP6ROW2>() } else { size_of::<MIB_TCPROW2>() } / 4;
             let offset = if ipv6 { std::mem::offset_of!(MIB_TCP6ROW2, State) } else { std::mem::offset_of!(MIB_TCPROW2, dwState) } / 4;
+            let owner = if ipv6 { std::mem::offset_of!(MIB_TCP6ROW2, dwOwningPid) } else { std::mem::offset_of!(MIB_TCPROW2, dwOwningPid) } / 4;
             let rows = storage.get(1..1 + n.checked_mul(words)?)?;
             for row in rows.chunks_exact(words) {
-                if let Some(i) = [MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_TIME_WAIT, MIB_TCP_STATE_CLOSE_WAIT].iter().position(|s| *s == row[offset] as i32) {
-                    counts[i] += 1;
-                }
+                visit(row[offset], row[owner]);
             }
             Some(())
         });
         states?;
     }
+    Some(())
+}
+
+fn tcp_counts() -> Option<Fields> {
+    let mut counts = [0u64; 3];
+    tcp_rows(|state, _| {
+        if let Some(i) = [MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_TIME_WAIT, MIB_TCP_STATE_CLOSE_WAIT].iter().position(|s| *s == state as i32) {
+            counts[i] += 1;
+        }
+    })?;
     Some(["established", "time_wait", "close_wait"].into_iter().zip(counts).collect())
 }
 
