@@ -68,7 +68,8 @@
 - この機体: アプリは起動のたびに、隣に同梱した `tune`・`tune-agent` を `~/.katala-tune/bin` へ写す（Mac の .app は universal の `tune-agent` を同梱）
 - 同じ OS のほかの機体: 常時監視のハブが、hello の版が古い・ネイティブが無い機体へ同梱のサンプラーを SSH の標準入力で送り、SHA-256 を確かめてから入れ替える（1 機体 1 時間に 1 回まで）
 - 違う OS の機体（Windows のハブから Mac など）: `tune agent-push <機体> --file <その OS 用の tune-agent>` で手で送る。中身がその OS の実行ファイル（PE・Mach-O）でなければ送らない。除外・SSH 禁止の機体へは送らない
-- 送らなくても動く: 無ければ macOS は live_mac.py、Windows は live_win.ps1 に戻る
+- 台帳の `live_sampler` を省略または `auto` にすると、macOS は live_mac.py、Windows は live_win.ps1 を代替に使える。
+- `live_sampler: "native"` は固定の tune-agent を直接起動し、stdin のスクリプト本文は0バイト。接続中は stdin を開き、停止は従来どおり EOF を伝える。欠損時は Live にエラーが出る。SSH の接続・コマンド・サンプル出力の転送は発生する。
 
 ## 電力・Clockと手動の接続診断
 
