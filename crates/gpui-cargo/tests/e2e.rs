@@ -62,5 +62,5 @@ exit "${GUI_STATUS:-0}"
     let result = cmd.env("TEST_STATUS", "37").output().unwrap();
     assert_eq!(result.status.code(), Some(37));
     let result = cmd.env_remove("TEST_STATUS").env("GUI_STATUS", "9").output().unwrap();
-    assert!(!result.status.success());
+    assert_eq!(result.status.code(), Some(9));
 }
