@@ -10,10 +10,17 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
+#[cfg(target_os = "macos")]
+#[path = "snapshot_mac.rs"]
+pub(super) mod snapshot_mac;
+
+#[cfg(any(target_os = "macos", test))]
 pub const MAC_PROBE: &str = include_str!("../../../probes/mac_probe.py");
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
+#[cfg(any(not(target_os = "macos"), test))]
 pub const WIN_PROBE: &[u8] = include_bytes!("../../../probes/win_probe.ps1");
 /// Windows の調査には 1 スレッドの計測が入っていないので、python があれば足す（tune-core の collect.rs の BENCH_PY と同じ）
+#[cfg(not(target_os = "macos"))]
 const BENCH_PY: &str = "import time,json,statistics as s\nr=[]\nfor _ in range(5):\n t=time.perf_counter();sum(i*i for i in range(3000000));r.append(round((time.perf_counter()-t)*1000,1))\nprint(json.dumps({'runs_ms':r,'median_ms':s.median(r)}))";
 
 /// Finder・launchd から起動すると PATH が最小なので、python3 が見えるよう足す（collect.rs と同じ）
@@ -85,6 +92,7 @@ async fn run(cmd: &str, args: &[&str], input: Option<&[u8]>, limit: Duration) ->
 }
 
 /// 出力の最後の JSON 行（collect.rs の last_json_line と同じ）
+#[cfg(any(not(target_os = "macos"), test))]
 pub fn last_json_line(text: &str) -> Option<Value> {
     text.lines().map(str::trim).filter(|l| l.starts_with('{')).collect::<Vec<_>>().into_iter().rev().find_map(|l| serde_json::from_str(l).ok())
 }
@@ -92,17 +100,14 @@ pub fn last_json_line(text: &str) -> Option<Value> {
 /// 調べて、(probe の JSON, かかった秒)
 pub async fn probe() -> Result<(Value, f64), String> {
     let started = Instant::now();
-    let data = if cfg!(target_os = "macos") {
-        let r = run("/usr/bin/env", &["python3", "-"], Some(MAC_PROBE.as_bytes()), Duration::from_secs(90)).await;
-        last_json_line(&r.out).ok_or_else(|| if r.err.is_empty() { format!("調査の結果が無い（ok={}）", r.ok) } else { r.err.clone() })?
-    } else if cfg!(windows) {
-        windows_probe().await?
-    } else {
-        return Err("この OS の調査はまだ無い（macOS と Windows だけ）".into());
-    };
+    #[cfg(target_os = "macos")]
+    let data = snapshot_mac::snapshot(true, true).await?;
+    #[cfg(not(target_os = "macos"))]
+    let data = if cfg!(windows) { windows_probe().await? } else { return Err("この OS の調査はまだ無い（macOS と Windows だけ）".into()) };
     Ok((data, started.elapsed().as_secs_f64()))
 }
 
+#[cfg(not(target_os = "macos"))]
 async fn windows_probe() -> Result<Value, String> {
     let dir = std::env::temp_dir().join("katala-tune");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -111,7 +116,11 @@ async fn windows_probe() -> Result<Value, String> {
     let path = f.to_string_lossy().into_owned();
     let r = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path], None, Duration::from_secs(120)).await;
     let _ = std::fs::remove_file(&f);
-    let mut data = last_json_line(&r.out).ok_or_else(|| if r.err.is_empty() { "調査の結果が無い".to_string() } else { r.err.clone() })?;
+    let mut data = last_json_line(&r.out).ok_or_else(|| match (r.err.is_empty(), r.ok) {
+        (false, _) => r.err,
+        (true, false) => "Windows の調査に失敗した".to_string(),
+        (true, true) => "調査の結果が無い".to_string(),
+    })?;
     if data.get("bench").is_none_or(Value::is_null) {
         let b = run("python", &["-c", BENCH_PY], None, Duration::from_secs(60)).await;
         if let (Some(bj), Value::Object(m)) = (last_json_line(&b.out), &mut data) {

@@ -389,6 +389,10 @@ fn usage() -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|s| s == "snapshot") {
+        return probe::snapshot_mac::main(&args[1..]);
+    }
+    #[cfg(target_os = "macos")]
     if args == ["capabilities-probe"] {
         return capabilities_mac::main();
     }

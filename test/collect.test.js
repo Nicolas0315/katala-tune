@@ -183,3 +183,69 @@ test('local Windows probe uses isolated QA helpers instead of the live HOME help
     else process.env.KATALA_TUNE_DATA_DIR = previous;
   }
 });
+
+test('Mac snapshot flags reach the native agent once; only an older helper receives the legacy script', async () => {
+  for (const local of [true,false]) for (const status of [0,2,1]) {
+    const calls=[];
+    await probeNode({ id:'dev', alias:'sample', os:'macos', local, network:false, benchmark:false }, {
+      run: async (cmd,args,opts) => { calls.push({cmd,args,opts}); return { code:calls.length===1 ? status : 0,out:'{"probe":"mac"}',err:'' }; }
+    });
+    assert.equal(calls.length,status===2 ? 2 : 1);
+    if (local) assert.deepEqual(calls[0].args,['snapshot','--skip-benchmark','nonet']);
+    else assert.equal(calls[0].args.at(-1),'exec ~/.katala-tune/bin/tune-agent snapshot --skip-benchmark nonet');
+    assert.equal(calls[0].opts.input,undefined);
+    if (status===2) assert.ok(calls[1].opts.input.includes('def main():'));
+  }
+});
+
+test('native snapshot excludes all migrated reads and preserves benchmark/network opt-outs in the remaining collector', (t) => {
+  const { spawnSync } = require('node:child_process');
+  const python = process.platform === 'win32' ? 'python' : 'python3';
+  if (spawnSync(python, ['--version']).status !== 0) return t.skip('Python fixture unavailable');
+  const source = `import json,sys
+sys.path.insert(0, 'probes')
+import mac_probe as m
+def forbidden(*args): raise AssertionError("duplicate collection")
+def native_only(name):
+    assert name == 'hw.optional.arm64', name
+    return '1'
+m.memory=m.os.getloadavg=m.socket.gethostname=forbidden
+m.sysctl=native_only
+m.cpu_busy=lambda:0
+m.processes=m.containers=m.power=m.macmon_static=lambda:{}
+m.launchd_jobs=m.launchd_failing=lambda:[]
+m.CACHE_DIRS=[]
+m.run=lambda *args,**kwargs:''
+m.important_available=lambda mount:None
+m.netsec=lambda:{"fixture":True}
+m.bench=lambda:{"runs_ms":[1,2,3,4,5],"median_ms":3}
+for flags in [[],['--skip-benchmark','nonet']]:
+    sys.argv=['fixture','--native-system',*flags]
+    m.main()
+`;
+  const p=spawnSync(python,['-c',source],{encoding:'utf8',windowsHide:true});
+  assert.equal(p.status,0,p.stderr);
+  const [enabled,disabled]=p.stdout.trim().split(/\r?\n/).map(JSON.parse);
+  for (const row of [enabled,disabled]) for (const key of ['host','load','memory']) assert.ok(!(key in row));
+  assert.deepEqual(enabled.bench,{runs_ms:[1,2,3,4,5],median_ms:3});
+  assert.deepEqual(enabled.netsec,{fixture:true});
+  assert.equal(disabled.benchmark_skipped,true);
+  assert.equal(disabled.bench,null);
+  assert.ok(!('netsec' in disabled));
+});
+
+test('Mac memory collector preserves a measured zero and marks absent sources missing', (t) => {
+  const { spawnSync } = require('node:child_process');
+  const py = process.platform === 'win32' ? 'python' : 'python3';
+  if (spawnSync(py, ['--version']).status !== 0) return t.skip('Python fixture unavailable');
+  const p = spawnSync(py, ['-c', `import json,sys
+sys.path.insert(0,'probes')
+import mac_probe as m
+m.sysctl=lambda key:'4096' if key=='hw.pagesize' else ''
+m.run=lambda *args,**kwargs:'Pages free: 0.'
+print(json.dumps(m.memory()))`], {encoding:'utf8',windowsHide:true});
+  assert.equal(p.status,0,p.stderr);
+  const row=JSON.parse(p.stdout);
+  assert.equal(row.free_gb,0);
+  for (const key of ['wired_gb','compressed_gb','swap_used_gb','swap_total_gb','total_gb','available_pct']) assert.equal(row[key],null,key);
+});
