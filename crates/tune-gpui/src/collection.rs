@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, mpsc};
 pub type Progress = Arc<Mutex<Option<Panel>>>;
 use tune_core::{engine::Engine, nodes::Node};
 
+pub const PAIR_TITLE: &str = "tune-agent とペアリング";
 const MAX_ROWS: usize = 24;
 const MAX_DETAIL: usize = 2048;
 
@@ -146,7 +147,7 @@ impl Receipt {
     pub async fn link_pair(dir: &std::path::Path, addr: String, code: tune_link::pair::Code, confirm: tune_core::engine::Confirm) -> Self {
         let mut receipt = Self::from_result(Kind::LinkPair, &json!({"results":[]}), vec![]);
         let endpoint = json!({"node_id":addr});
-        if !confirm("tune-agent とペアリング".into(), format!("送信先 {addr}。相手機に表示されたコードを使い、双方の機体名と公開鍵をペア登録します。")).await
+        if !confirm(PAIR_TITLE.into(), format!("送信先 {addr}。相手機に表示されたコードを使い、双方の機体名と公開鍵をペア登録します。")).await
         {
             receipt.add(&endpoint, Outcome::Skipped, "取り消しました");
             return receipt;

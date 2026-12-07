@@ -61,6 +61,8 @@ actions!(
     ]
 );
 
+actions!(tune, [BeginPairing, ReviewPairing, ApprovePairing]);
+
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
 
@@ -2133,6 +2135,8 @@ impl TuneApp {
 
     /// 変更操作の確認。1 番目（既定）は「やめる」。「実行する」を押したときだけ進む。背景を押しても進まない
     fn confirm_modal(&self, p: gate::Pending, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = p.id;
+        let pairing = p.title == collection::PAIR_TITLE;
         div()
             .id("confirm-overlay")
             .absolute()
@@ -2146,8 +2150,8 @@ impl TuneApp {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|app, _, _, cx| {
-                    app.gate.answer(false);
+                cx.listener(move |app, _, _, cx| {
+                    app.gate.answer_shown(shown, false);
                     cx.notify();
                 }),
             )
@@ -2187,11 +2191,11 @@ impl TuneApp {
                                     .cursor_pointer()
                                     .bg(palette::accent())
                                     .text_color(rgb(0xffffff))
-                                    .child("やめる")
+                                    .child(if pairing { "やめる (Esc)" } else { "やめる" })
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|app, _, _, cx| {
-                                            app.gate.answer(false);
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.gate.answer_shown(shown, false);
                                             cx.notify();
                                         }),
                                     ),
@@ -2207,11 +2211,11 @@ impl TuneApp {
                                     .border_1()
                                     .border_color(palette::crit())
                                     .text_color(palette::crit())
-                                    .child("実行する")
+                                    .child(if pairing { "実行する (Alt+Y)" } else { "実行する" })
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|app, _, _, cx| {
-                                            app.gate.answer(true);
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.gate.answer_shown(shown, true);
                                             cx.notify();
                                         }),
                                     ),
@@ -2319,11 +2323,23 @@ impl TuneApp {
         }
     }
 
-    fn submit_pair(&mut self, cx: &mut Context<Self>) {
+    fn begin_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Link || self.pair_form.is_some() || self.probing || self.collection.borrow().running.is_some() || self.gate.pending().is_some() {
+            return;
+        }
+        let host = cx.new(|cx| SearchInput::field("相手機のホスト名または IP[:port]", false, cx));
+        let code = cx.new(|cx| SearchInput::field("一時コード", true, cx));
+        host.focus_handle(cx).focus(window);
+        self.pair_form = Some((host, code));
+        cx.notify();
+    }
+
+    fn submit_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((host, code)) = self.pair_form.as_ref() else { return };
         let addr = host.read(cx).text().trim().to_owned();
         let code = code.update(cx, |field, cx| field.take_code(cx));
         self.clear_pair_form(cx);
+        self.focus.focus(window);
         let endpoint = tune_link::client::split_addr(&addr, tune_link::PAIR_PORT).ok().filter(|(host, port)| {
             !host.is_empty() && *port != 0 && addr.len() <= 255 && addr.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-:[]".contains(&c))
         });
@@ -2351,29 +2367,20 @@ impl TuneApp {
                     div()
                         .flex()
                         .gap_2()
-                        .child(button("やめる").on_mouse_down(
+                        .child(button("やめる (Esc)").on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|app, _, _, cx| {
                                 app.clear_pair_form(cx);
                                 cx.notify();
                             }),
                         ))
-                        .child(button("送信先を確認").on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.submit_pair(cx)))),
+                        .child(
+                            button("送信先を確認 (Alt+Enter)").on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.submit_pair(window, cx))),
+                        ),
                 )
         } else {
-            section.child(div().child(button("機体をペア登録…").on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|app, _, window, cx| {
-                    if app.probing || app.collection.borrow().running.is_some() {
-                        return;
-                    }
-                    let host = cx.new(|cx| SearchInput::field("相手機のホスト名または IP[:port]", false, cx));
-                    let code = cx.new(|cx| SearchInput::field("一時コード", true, cx));
-                    host.read(cx).focus_handle(cx).focus(window);
-                    app.pair_form = Some((host, code));
-                    cx.notify();
-                }),
-            )))
+            section
+                .child(div().child(button("機体をペア登録… (Alt+P)").on_mouse_down(MouseButton::Left, cx.listener(|app, _, win, cx| app.begin_pair(win, cx)))))
         }
     }
 
@@ -2458,7 +2465,21 @@ impl Render for TuneApp {
                     app.search.focus_handle(cx).focus(window);
                 }
             }))
-            .on_action(cx.listener(|app, _: &FocusContent, window, _| app.focus.focus(window)))
+            .on_action(cx.listener(|app, _: &FocusContent, window, cx| {
+                if let Some(p) = app.gate.pending().filter(|p| p.title == collection::PAIR_TITLE) {
+                    app.gate.answer_shown(p.id, false);
+                }
+                if app.pair_form.is_some() {
+                    app.clear_pair_form(cx);
+                    cx.notify();
+                }
+                app.focus.focus(window);
+            }))
+            .on_action(cx.listener(|app, _: &BeginPairing, win, cx| app.begin_pair(win, cx)))
+            .on_action(cx.listener(|app, _: &ReviewPairing, win, cx| app.submit_pair(win, cx)))
+            .when_some(self.gate.pending().filter(|p| p.title == collection::PAIR_TITLE), |d, p| {
+                d.on_action(cx.listener(move |app, _: &ApprovePairing, _, _| app.gate.answer_shown(p.id, true)))
+            })
             .on_action(cx.listener(|app, _: &ToggleFocus, window, cx| {
                 if let Some((host, code)) = &app.pair_form {
                     if host.focus_handle(cx).is_focused(window) {
@@ -2870,6 +2891,9 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("alt-g", ReadGpuOnce, Some("Browser && !SearchInput")),
+            KeyBinding::new("alt-p", BeginPairing, Some("PeerList")),
+            KeyBinding::new("alt-enter", ReviewPairing, Some("PeerList")),
+            KeyBinding::new("alt-y", ApprovePairing, Some("PeerList")),
             KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
@@ -3185,6 +3209,7 @@ pub fn run(options: startup::Options) {
                                         window.on_next_frame(|window, cx| {
                                             window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("static peer shortcut"), cx);
                                         });
+                                        cx.notify();
                                         requested = true;
                                     }
                                     Ok(app.collection.borrow().result.as_ref().filter(|r| r.kind == Kind::LinkHello).map(|r| (r.complete, r.copy_text())))
