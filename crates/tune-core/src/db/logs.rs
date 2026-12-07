@@ -278,10 +278,9 @@ mod tests {
         db.cursor_ok("node", "mac_diag", Some(&json!("1234")), 2, &json!(0), None).unwrap();
         assert_eq!(db.insert_logs("node", "mac_diag", &[row(&hashed, 1), row("ordinary.crash", 1)], 2).unwrap(), 0);
         assert_eq!(db.cursor("node", "mac_diag").unwrap().unwrap()["cursor"], "1234");
-        let stored = db.query_logs(&json!({})).unwrap();
-        assert_eq!(stored.len(), 2);
-        assert!(!stored.iter().any(|r| r["uid"] == original));
-        assert!(stored.iter().any(|r| r["uid"] == hashed));
+        let stored: Vec<String> =
+            db.conn.prepare("SELECT uid FROM logs ORDER BY uid").unwrap().query_map([], |r| r.get(0)).unwrap().collect::<Result<_>>().unwrap();
+        assert_eq!(stored, [hashed, "ordinary.crash".to_string()]);
         assert_eq!(db.signatures(&json!({"since":0})).unwrap()[0]["total"], 2);
     }
 
