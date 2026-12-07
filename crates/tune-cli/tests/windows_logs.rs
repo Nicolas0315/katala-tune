@@ -26,7 +26,7 @@ esac
     .unwrap();
     fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
     let row = json!({"uid":"42","ts":tune_core::db::now_ms(),"level":"warn","provider":"Display","event_id":"41","message":"device fixture","count":1});
-    fs::write(dir.join("events"),json!({"probe":"win_logs","implementation":"rust","sources":{"win_system":{"cursor":"42","rows":[row],"dropped":0},"win_application":{"cursor":"0","rows":[],"dropped":0},"neonmonitor":{"cursor":"0","note":"not-found-for-account","rows":[],"dropped":0}}}).to_string()).unwrap();
+    fs::write(dir.join("events"),json!({"probe":"win_logs","implementation":"rust","sources":{"win_system":{"cursor":"42","rows":[row],"dropped":0},"win_application":{"cursor":"0","rows":[],"dropped":0},"neonmonitor":{"error":"account-directory-unavailable"}}}).to_string()).unwrap();
     let run = |network, security: serde_json::Value| {
         fs::write(
             dir.join("nodes.json"),

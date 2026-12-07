@@ -208,7 +208,10 @@ fn checked_windows_report(result: RunResult, security: bool) -> RunResult {
 
 fn valid_windows_log_source(source: &Value, security: bool) -> bool {
     if let Some(error) = source.get("error") {
-        return matches!(error.as_str(), Some("no-permission" | "event-log-read-failed" | "event-log-render-failed" | "neon-read-failed"));
+        return matches!(
+            error.as_str(),
+            Some("no-permission" | "event-log-read-failed" | "event-log-render-failed" | "neon-read-failed" | "account-directory-unavailable")
+        );
     }
     let Some(cursor) = source["cursor"].as_str() else { return false };
     let Some(rows) = source["rows"].as_array() else { return false };
