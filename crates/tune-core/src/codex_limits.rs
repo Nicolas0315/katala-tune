@@ -15,7 +15,9 @@ use crate::ai_sessions;
 use crate::collect;
 use crate::db::LimitWindow;
 use crate::nodes::Node;
-pub use tune_codex_limits::collect as local_report;
+pub async fn local_report() -> Value {
+    tune_codex_limits::collect(&collect::PATH).await
+}
 
 /// 同じ機体に問い合わせる間隔の下限（分）。取り込み（既定 30 分ごと）のたびに 1 回で、続きの取り込みでは呼ばない
 pub const MIN_INTERVAL_MINUTES: i64 = 25;
@@ -40,28 +42,38 @@ pub enum Limits {
     Ok {
         windows: Vec<LimitWindow>,
         empty: bool,
+        version: String,
+    },
+    NoCodex(String),
+    Error {
+        message: String,
         version: Option<String>,
     },
-    NoCodex,
-    Error(String),
 }
 
 impl Limits {
+    fn error(reason: &str) -> Self {
+        Self::Error { message: reason.into(), version: None }
+    }
     /// 保存する状態の名前（ai_limits_status.state）
     pub fn state(&self) -> &'static str {
         match self {
             Limits::Ok { empty: true, .. } => "empty",
             Limits::Ok { .. } => "ok",
-            Limits::NoCodex => "no_codex",
-            Limits::Error(_) => "error",
+            Limits::NoCodex(_) => "no_codex",
+            Limits::Error { .. } => "error",
         }
     }
 }
 
 /// 出力を結果にする。窓は長さ・使用率・リセット時刻だけを取り出す（ほかの項目があっても使わない）
 fn parse(v: &Value) -> Limits {
-    let invalid = || Limits::Error("invalid_native_limits_report".into());
-    if v["schema"] != "katala_codex_limits.v1" || v["implementation"] != "rust" || !v["version"].is_string() {
+    let invalid = || Limits::error("invalid_native_limits_report");
+    let Some(version) = v["version"].as_str().filter(|v| !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b)))
+    else {
+        return invalid();
+    };
+    if v["schema"] != "katala_codex_limits.v1" || v["implementation"] != "rust" {
         return invalid();
     }
     let (Some(codex), Some(empty), Some(window_rows)) = (v["codex"].as_bool(), v["empty"].as_bool(), v["windows"].as_array()) else { return invalid() };
@@ -72,13 +84,13 @@ fn parse(v: &Value) -> Limits {
         if !codex || empty || !window_rows.is_empty() || !tune_codex_limits::ERRORS.contains(&error) {
             return invalid();
         }
-        return Limits::Error(error.into());
+        return Limits::Error { message: error.into(), version: Some(version.into()) };
     }
     if !v["error"].is_null() || empty != (codex && window_rows.is_empty()) {
         return invalid();
     }
     if !codex {
-        return if window_rows.is_empty() { Limits::NoCodex } else { invalid() };
+        return if window_rows.is_empty() { Limits::NoCodex(version.into()) } else { invalid() };
     }
     let mut windows = Vec::new();
     for w in window_rows {
@@ -90,16 +102,16 @@ fn parse(v: &Value) -> Limits {
         }
         windows.push(LimitWindow { mins: mins.as_i64().filter(|m| *m > 0), used_pct: used.clamp(0.0, 1000.0), resets_at: reset.as_i64().filter(|t| *t > 0) });
     }
-    Limits::Ok { windows, empty, version: v["version"].as_str().map(str::to_owned) }
+    Limits::Ok { windows, empty, version: version.into() }
 }
 
 /// The normal scheduling gate is shared by manual and periodic entry points.
 pub async fn fetch(node: &Node) -> Limits {
     if !enabled(node) {
-        return Limits::Error("limits_collection_disabled".into());
+        return Limits::error("limits_collection_disabled");
     }
     if node.local {
-        return parse(&tune_codex_limits::collect().await);
+        return parse(&local_report().await);
     }
     let remote = if node.is_mac() {
         "exec ~/.katala-tune/bin/tune codex-limits-local".into()
@@ -111,21 +123,21 @@ pub async fn fetch(node: &Node) -> Limits {
         format!("exec {} codex-limits", crate::live::NATIVE_REMOTE)
     };
     if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
-        return Limits::Error(refusal.token().into());
+        return Limits::error(refusal.token());
     }
     let result = collect::run_bounded("ssh", &collect::node_ssh_args(node, &remote), b"", TIMEOUT, 64 * 1024, 16 * 1024).await;
     if result.timed_out || result.output_limited {
-        return Limits::Error("limits_transport_failed".into());
+        return Limits::error("limits_transport_failed");
     }
     let output = String::from_utf8(result.stdout).unwrap_or_default();
     let error = String::from_utf8(result.stderr).unwrap_or_default();
     if matches!(result.code, Some(2 | 126 | 127)) || (output.trim().is_empty() && error.trim_start().starts_with("使い方: tune")) {
-        return Limits::Error("native_limits_update_required".into());
+        return Limits::error("native_limits_update_required");
     }
     if result.code != Some(0) {
-        return Limits::Error("limits_transport_failed".into());
+        return Limits::error("limits_transport_failed");
     }
-    collect::last_json_line(&output).as_ref().map(parse).unwrap_or_else(|| Limits::Error("invalid_native_limits_report".into()))
+    collect::last_json_line(&output).as_ref().map(parse).unwrap_or_else(|| Limits::error("invalid_native_limits_report"))
 }
 
 #[cfg(test)]
@@ -141,7 +153,7 @@ mod tests {
         assert_eq!(parse(&v).state(), "error");
         v["windows"] = json!([]);
         v["error"] = json!("fixture private details");
-        assert_eq!(parse(&v), Limits::Error("invalid_native_limits_report".into()));
+        assert_eq!(parse(&v), Limits::error("invalid_native_limits_report"));
         v["error"] = Value::Null;
         v["empty"] = json!(true);
         assert_eq!(parse(&v).state(), "empty");

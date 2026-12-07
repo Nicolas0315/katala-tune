@@ -31,7 +31,15 @@ rl.on('line',line=>{
     {
         use std::os::unix::fs::PermissionsExt;
         let wrapper = bin.join("codex");
-        std::fs::write(&wrapper, "#!/bin/sh\nexec node \"$(dirname \"$0\")/fake.cjs\" \"$@\"\n").unwrap();
+        // Finder can find the Codex shim before it can find its interpreter.
+        let supplement = root.path().join(".local/bin");
+        std::fs::create_dir_all(&supplement).unwrap();
+        let interpreter = supplement.join("kt-fixture-node");
+        std::fs::write(&interpreter, "#!/bin/sh\nexec node \"$@\"\n").unwrap();
+        std::fs::set_permissions(interpreter, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut script = b"#!/usr/bin/env kt-fixture-node\n".to_vec();
+        script.extend(std::fs::read(&fake).unwrap());
+        std::fs::write(&wrapper, script).unwrap();
         std::fs::set_permissions(wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let conf = root.path().join("nodes.json");
@@ -52,6 +60,7 @@ rl.on('line',line=>{
     for (mode, state, reads) in [("normal", "ok", "rr"), ("error", "error", "rrr")] {
         let out = Command::new(env!("CARGO_BIN_EXE_tune"))
             .arg("ai-limits")
+            .env("HOME", root.path())
             .env("KT_MODE", mode)
             .env("KT_CALLS", &calls)
             .env("KATALA_TUNE_CONFIG", &conf)
@@ -66,9 +75,47 @@ rl.on('line',line=>{
         assert_eq!(r["results"], json!([{"node_id":"synthetic","state":state}]));
         assert_eq!(r["limits"][0]["windows"].as_array().unwrap().len(), 2);
         assert_eq!(r["limits"][0]["windows"][0]["used_pct"], 25.0);
+        assert!(r["limits"][0]["probe_version"].is_string());
         if mode == "error" {
             assert_eq!(r["limits"][0]["error"], "authentication required to read rate limits");
         }
         assert_eq!(std::fs::read_to_string(&calls).unwrap(), reads);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_version_is_reported_and_transport_failure_has_no_version() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let ssh = d.path().join("ssh");
+    std::fs::write(
+        &ssh,
+        r#"#!/bin/sh
+case "$*" in *"exec ~/.katala-tune/bin/tune codex-limits-local") ;; *) exit 42;; esac
+if [ "$KT_FAILED" = yes ]; then exit 255; fi
+echo '{"schema":"katala_codex_limits.v1","implementation":"rust","version":"fixture-1","codex":true,"windows":[],"empty":true,"error":null}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let cfg = d.path().join("nodes.json");
+    std::fs::write(&cfg, r#"{"nodes":[{"id":"remote","os":"macos","alias":"fixture"}]}"#).unwrap();
+    let mut paths = vec![d.path().to_owned()];
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap()));
+    for fail in [false, true] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tune"))
+            .args(["ai-limits", "remote"])
+            .env("KATALA_TUNE_CONFIG", &cfg)
+            .env("KT_FAILED", if fail { "yes" } else { "no" })
+            .env("KATALA_TUNE_DATA_DIR", d.path().join("db"))
+            .env("PATH", std::env::join_paths(&paths).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let status = &v["limits"][0];
+        assert_eq!(status["state"], if fail { "error" } else { "empty" });
+        assert_eq!(status["probe_version"], if fail { Value::Null } else { json!("fixture-1") });
     }
 }
