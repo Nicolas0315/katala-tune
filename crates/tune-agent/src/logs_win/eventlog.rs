@@ -134,7 +134,9 @@ impl EventLog for Windows {
                             }
                         }
                     }
-                } else {
+                } else if channel != "System" || super::include_system_event(&e) {
+                    // Discarded warnings still count toward the original 2,000-event
+                    // query limit. They do not need localized publisher messages.
                     let msg = self.message(provider, &handle).filter(|m| !m.is_empty()).unwrap_or_else(|| {
                         let values: Vec<_> = section("EventData")
                             .or_else(|| section("UserData"))

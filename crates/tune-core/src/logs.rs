@@ -221,6 +221,8 @@ fn valid_windows_log_source(source: &Value, security: bool) -> bool {
 async fn native_windows(node: &Node, args: Vec<String>) -> RunResult {
     let mut command = if node.local {
         let mut command = tokio::process::Command::new(crate::live::local_native_command());
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW for GUI callers.
         command.args(&args);
         command
     } else {

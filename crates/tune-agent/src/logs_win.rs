@@ -41,6 +41,9 @@ const WARN: &[&str] = &[
     "volmgr",
     "BugCheck",
 ];
+fn include_system_event(event: &Event) -> bool {
+    event.level != 3 || WARN.iter().any(|provider| event.provider.eq_ignore_ascii_case(provider))
+}
 fn after(record: i64) -> String {
     if record > 0 { format!("EventRecordID > {record}") } else { FIRST_WINDOW.to_string() }
 }
@@ -50,7 +53,7 @@ fn system_events(log: &mut impl EventLog, system: bool, cursor: i64) -> Value {
         Ok(events) => events,
         Err(error) => return json!({"error":error}),
     };
-    events.retain(|e| !system || e.level != 3 || WARN.iter().any(|p| e.provider.eq_ignore_ascii_case(p)));
+    events.retain(|e| !system || include_system_event(e));
     events.sort_by_key(|e| e.record);
     let next = events.last().map(|e| (e.record as i128).max(cursor.into())).unwrap_or(cursor.into());
     let shutdown: Vec<_> = events.iter().filter(|e| e.id == 6006 && e.provider.eq_ignore_ascii_case("EventLog")).map(|e| e.stamp).collect();
