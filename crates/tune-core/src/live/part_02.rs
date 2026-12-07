@@ -554,6 +554,7 @@ impl Live {
             "load": n.load.map(|x| (x * 100.0).round() / 100.0),
             "rss_mb": n.rss_mb,
             "point": n.ring.last().map(Sample::point),
+            "procs_at": n.procs.as_ref().and_then(|p| p["at"].as_i64()),
             "top_cpu": top("top_cpu"),
             "top_mem": top("top_mem"),
         }))

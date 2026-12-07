@@ -36,7 +36,7 @@ pub fn load_saved(engine: &Engine, minutes: i64) -> Result<DashboardView, String
 }
 
 struct CurrentValues<'a> {
-    live: Option<&'a Value>,
+    live_procs: Option<&'a Value>,
     saved: &'a Value,
     future_minute: Option<i64>,
     values: Value,
@@ -50,11 +50,13 @@ fn current_values<'a>(node: &'a DashboardNode, brief: Option<&'a Value>, now: i6
     let future_minute = node.saved["future_minute"].as_i64().or(minute).filter(|t| *t > now);
     let at = minute.filter(|t| *t <= now);
     let saved = if at.is_some() { latest } else { &Value::Null };
+    let is_fresh = |t| (0..=10_000).contains(&now.saturating_sub(t));
     if let Some(point) = brief.and_then(|b| b.get("point"))
         && let Some(t) = point["t"].as_i64()
-        && (0..=10_000).contains(&now.saturating_sub(t))
+        && is_fresh(t)
     {
-        return CurrentValues { live: brief, saved, future_minute, values: point.clone(), at: Some(t), source: "Live（10秒以内）" };
+        let live_procs = brief.filter(|b| b["procs_at"].as_i64().is_some_and(is_fresh));
+        return CurrentValues { live_procs, saved, future_minute, values: point.clone(), at: Some(t), source: "Live（10秒以内）" };
     }
     let values = saved["v"]
         .as_object()
@@ -75,7 +77,7 @@ fn current_values<'a>(node: &'a DashboardNode, brief: Option<&'a Value>, now: i6
         Some(t) if now.saturating_sub(t) > 180_000 => "古い保存分平均（温度は最大）",
         _ => "保存分平均（温度は最大）",
     };
-    CurrentValues { live: None, saved, future_minute, values: Value::Object(values), at, source }
+    CurrentValues { live_procs: None, saved, future_minute, values: Value::Object(values), at, source }
 }
 
 // Rendering reads only the shared Live memory. It never starts or renews a stream.
@@ -253,7 +255,7 @@ pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bo
             }
         }
         for (key, label, unit) in [("top_cpu", "CPU上位", "%（1コア比）"), ("top_mem", "メモリ上位", " MB")] {
-            let top = current.live.and_then(|b| b[key].as_array());
+            let top = current.live_procs.and_then(|b| b[key].as_array());
             if let Some(top) = top {
                 for p in top.iter().take(3) {
                     card = card.child(div().text_xs().child(format!(
@@ -440,8 +442,7 @@ mod tests {
     fn range_clamp_and_ui_node_bound_keep_the_core_bucket_series() {
         let f = Fixture::new(Value::Array((0..203).map(|i| json!({"id":format!("example-{i}"),"os":"macos","alias":"unused"})).collect()));
         let now = tune_core::db::now_ms();
-        // A future-dated saved row is returned by the existing core accessor.
-        // Preserve it too, rather than silently imposing a final 60-point cap.
+        // The future row remains in storage and is reported independently of the chart.
         f.engine
             .with_db(|d| {
                 d.add_metrics(
@@ -454,7 +455,9 @@ mod tests {
         let view = load_saved(&f.engine, 60).unwrap();
         assert_eq!(view.total_nodes, 203);
         assert_eq!(view.nodes.len(), 200);
-        assert!(view.nodes[0].saved["series"]["t"].as_array().unwrap().len() > 60, "60 buckets is a target, not a final array cap");
+        assert_eq!(view.nodes[0].saved["series"]["t"].as_array().unwrap().len(), 60);
+        assert_eq!(view.nodes[0].saved["future_minute"], now + 60_000);
+        assert_eq!(view.nodes[0].saved["latest"]["v"]["cpu"], json!([59, 59]));
         assert_eq!(load_saved(&f.engine, 1).unwrap().saved["minutes"], 10);
         assert_eq!(load_saved(&f.engine, 9999).unwrap().saved["minutes"], 1440);
         let db = Store::open_read_only(&f.dir.join("data")).unwrap();
@@ -500,19 +503,25 @@ mod tests {
         for (offset, live) in [(-10_001, false), (-10_000, true), (0, true), (1, false)] {
             let brief = json!({"point":{"t":now+offset,"cpu":7},"top_cpu":[{"name":"live"}]});
             let selected = current_values(&node, Some(&brief), now);
-            assert_eq!(selected.live.is_some(), live);
+            assert_eq!(selected.source == "Live（10秒以内）", live);
             assert_eq!(selected.values["cpu"], if live { 7 } else { 45 });
             assert_eq!(selected.future_minute, None);
         }
         assert_eq!(current_values(&node, None, now + 180_000).source, "保存分平均（温度は最大）");
         assert_eq!(current_values(&node, None, now + 180_001).source, "古い保存分平均（温度は最大）");
+        for (offset, expected) in [(-10_001, false), (-10_000, true), (0, true), (1, false)] {
+            let point = json!({"point":{"t":now,"cpu":7},"procs_at":now+offset,"top_cpu":[{"name":"previous"}]});
+            let selected = current_values(&node, Some(&point), now);
+            assert_eq!(selected.values["cpu"], 7);
+            assert_eq!(selected.live_procs.is_some(), expected);
+        }
         node.saved["latest"]["minute"] = json!(now + 1);
         for brief in [None, Some(&brief)] {
             let selected = current_values(&node, brief, now);
             assert_eq!(selected.future_minute, Some(now + 1));
             assert!(selected.saved.is_null());
             assert_eq!(selected.values["cpu"], if brief.is_some() { json!(7) } else { Value::Null });
-            assert_eq!(selected.live.is_some(), brief.is_some());
+            assert_eq!(selected.source == "Live（10秒以内）", brief.is_some());
         }
     }
 }
