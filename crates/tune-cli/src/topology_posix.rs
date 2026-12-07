@@ -37,7 +37,7 @@ pub fn main(args: &[String], started: Instant) -> ExitCode {
         };
         let _ = tx.send(Some(result));
     });
-    let finish = |code| {
+    let finish = |code| -> ! {
         gate.close();
         // SAFETY: this is a standalone CLI process with no application state.
         // _exit also bounds a worker blocked writing to an unread stdout pipe.
