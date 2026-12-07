@@ -29,13 +29,13 @@ async fn cache_size(home: PathBuf, name: &'static str) -> Option<Value> {
 }
 
 fn cache_row(name: &str, result: &crate::probe::Out) -> Value {
-    let size = result.out.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()).and_then(|v| py_round(v as f64 / 1_048_576.0, 2).as_f64());
+    let size = result.out.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()).map(|v| v as f64 / 1_048_576.0);
     if result.timed_out {
         json!({"path":name,"gb":null,"timeout":true})
     } else if result.ok {
-        json!({"path":name,"gb":size})
+        json!({"path":name,"gb":size.map(|v| py_round(v,2))})
     } else if result.started {
-        json!({"path":name,"gb":null,"partial_gb":size.filter(|v| *v>0.0)})
+        json!({"path":name,"gb":null,"partial_gb":size})
     } else {
         json!({"path":name,"gb":null})
     }
@@ -78,14 +78,26 @@ pub(super) async fn containers() -> Value {
         }).collect();
         result["colima"] = json!(vms);
     }
-    let settings = std::env::home_dir()
-        .map(|h| h.join("Library/Group Containers/group.com.docker/settings-store.json"))
-        .and_then(|p| std::fs::File::open(p).ok())
-        .and_then(|file| serde_json::from_reader::<_, Value>(file).ok());
-    if let Some(settings) = settings.filter(|s| s.is_object() && s.get("MemoryMiB").is_none_or(Value::is_number)) {
-        result["docker_desktop"] = json!({"memory_gb":gib(&settings["MemoryMiB"],1024.0),"cpus":settings["Cpus"]});
+    if let Some(home) = std::env::home_dir()
+        && let Some(settings) = docker(&home, Duration::from_secs(6)).await
+    {
+        result["docker_desktop"] = settings;
     }
     result
+}
+
+async fn docker(home: &Path, timeout: Duration) -> Option<Value> {
+    let path = home.join("Library/Group Containers/group.com.docker/settings-store.json");
+    // Keep even a blocked open on a FIFO or network mount outside the sampling runtime.
+    let output = crate::probe::run_os("/bin/cat", [path.as_os_str()], None, timeout).await;
+    if !output.ok {
+        return None;
+    }
+    let s: Value = serde_json::from_str(&output.out).ok()?;
+    if !s.is_object() || !s.get("MemoryMiB").is_none_or(Value::is_number) {
+        return None;
+    }
+    Some(json!({"memory_gb":gib(&s["MemoryMiB"],1024.0),"cpus":s["Cpus"]}))
 }
 
 #[cfg(test)]
@@ -93,12 +105,31 @@ mod tests {
     use super::*;
     use crate::probe::Out;
 
+    #[tokio::test]
+    async fn stalled_docker_settings_leave_other_snapshot_timers_running() {
+        let home = std::env::temp_dir().join(format!("kt-docker-fifo-{}", std::process::id()));
+        let settings = home.join("Library/Group Containers/group.com.docker/settings-store.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        assert!(std::process::Command::new("/usr/bin/mkfifo").arg(&settings).status().unwrap().success());
+        let began = std::time::Instant::now();
+        let (settings, tick) = tokio::join!(docker(&home, Duration::from_millis(200)), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            began.elapsed()
+        });
+        assert!(settings.is_none() && tick < Duration::from_secs(1) && began.elapsed() < Duration::from_secs(2));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
     #[test]
     fn missing_partial_zero_and_timeout_are_distinct_cache_observations() {
         let mut sample = Out { started: true, timed_out: false, ok: true, out: "0\tpath".into(), err: String::new() };
         assert_eq!(cache_row("folder", &sample), json!({"path":"folder","gb":0.0}));
         sample.ok = false;
+        assert_eq!(cache_row("folder", &sample), json!({"path":"folder","gb":null,"partial_gb":0.0}));
+        sample.out.clear();
         assert_eq!(cache_row("folder", &sample), json!({"path":"folder","gb":null,"partial_gb":null}));
+        sample.out = "6292\tpath".into();
+        assert_eq!(cache_row("folder", &sample)["partial_gb"], 6292.0 / 1_048_576.0);
         sample.out = "1048576\tpath".into();
         assert_eq!(cache_row("folder", &sample), json!({"path":"folder","gb":null,"partial_gb":1.0}));
         sample.timed_out = true;
