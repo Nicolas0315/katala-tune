@@ -229,7 +229,7 @@ pub fn report() -> Value {
         section(source, root("USERPROFILE", path).and_then(|base| executables(source, &base)));
     }
     section("platform", platform());
-    json!({"os":"windows","implementation":"rust","items":items,"errors":errors,"failed_sources":failed,"elapsed_s":start.elapsed().as_secs_f64()})
+    json!({"schema":"katala_inventory.v1","os":"windows","implementation":"rust","items":items,"errors":errors,"failed_sources":failed,"elapsed_s":start.elapsed().as_secs_f64()})
 }
 
 #[cfg(test)]
