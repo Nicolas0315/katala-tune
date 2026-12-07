@@ -212,17 +212,6 @@ impl EventLog for Windows {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::terminated;
-    #[test]
-    fn decodes_one_windows_string_within_reported_units() {
-        assert_eq!(terminated(&[65, 0, 0, 88], 3), Some([65].as_slice()));
-        assert_eq!(terminated(&[65, 66, 0], 2), None);
-        assert_eq!(terminated(&[65, 0], 3), None);
-    }
-}
-
 /// Health counters need event IDs only. Do not format messages or retain event bodies.
 #[allow(unsafe_code)]
 pub(super) fn health_count(channel: &str, xpath: &str, limit: usize, crashes_only: bool) -> Option<usize> {
@@ -258,4 +247,15 @@ pub(super) fn health_count(channel: &str, xpath: &str, limit: usize, crashes_onl
         }
     }
     (visited == limit).then_some(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminated;
+    #[test]
+    fn decodes_one_windows_string_within_reported_units() {
+        assert_eq!(terminated(&[65, 0, 0, 88], 3), Some([65].as_slice()));
+        assert_eq!(terminated(&[65, 66, 0], 2), None);
+        assert_eq!(terminated(&[65, 0], 3), None);
+    }
 }
