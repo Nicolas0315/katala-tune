@@ -106,7 +106,7 @@ pub async fn dispatch(agent: &Agent, req: Request) -> Response {
             }
             #[cfg(any(target_os = "macos", windows))]
             {
-                let _guard = agent.probe_lock.lock().await;
+                let Ok(_guard) = agent.probe_lock.try_lock() else { return Response::err(req.id, "別の診断が実行中です") };
                 Response::ok(req.id, crate::network_probe::inspect(false).await)
             }
             #[cfg(not(any(target_os = "macos", windows)))]

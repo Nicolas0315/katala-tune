@@ -2006,7 +2006,7 @@ impl TuneApp {
                                         .bg(palette::card())
                                         .text_sm()
                                         .cursor_pointer()
-                                        .child("接続設定を確認")
+                                        .child("接続設定を確認 (Shift+Enter)")
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(CheckPeerNetwork), cx)),
@@ -2786,6 +2786,7 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("alt-enter", ReviewPairing, Some("PeerList")),
             KeyBinding::new("alt-y", ApprovePairing, Some("PeerList")),
             KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
+            KeyBinding::new("shift-enter", CheckPeerNetwork, Some("PeerList && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
         ]);
@@ -3027,7 +3028,7 @@ pub fn run(options: startup::Options) {
                     for (fingerprint, kind) in [(hello_peer, Kind::LinkHello), (network_peer, Kind::LinkNetwork)] {
                         let Some(fingerprint) = fingerprint else { continue };
                         window.update(cx, |app, _, cx| app.navigate(Page::Link, None, cx)).map_err(|e| e.to_string())?;
-                        let deadline = Instant::now() + Duration::from_secs(20);
+                        let deadline = Instant::now() + Duration::from_secs(if kind == Kind::LinkNetwork { 55 } else { 20 });
                         let mut requested = false;
                         loop {
                             cx.background_executor().timer(Duration::from_millis(100)).await;
@@ -3053,7 +3054,7 @@ pub fn run(options: startup::Options) {
                                         app.focus.focus(window);
                                         window.on_next_frame(move |window, cx| {
                                             if kind == Kind::LinkNetwork {
-                                                window.dispatch_action(Box::new(CheckPeerNetwork), cx);
+                                                window.dispatch_keystroke(gpui::Keystroke::parse("shift-enter").expect("static network shortcut"), cx);
                                             } else {
                                                 window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("static peer shortcut"), cx);
                                             }
