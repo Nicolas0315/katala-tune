@@ -1,10 +1,11 @@
+const { windowsRemoteTransport } = require('./fixtures/reference/windows-log-transport.cjs');
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { redact, fingerprint, normalize, logFindings, windowsRemoteTransport, sourceError } = require('../lib/logs');
+const { redact, fingerprint, normalize, logFindings, sourceError } = require('../lib/logs');
 const { openDb } = require('../lib/db');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'kt-test-'));
@@ -53,7 +54,7 @@ test('Windows リモートログは固定bootstrapと検証付きstdinで実行�
   assert.ok(Buffer.byteLength(transport.command) < 8191);
   assert.deepEqual(transport.input.split('\n').slice(0, 5), ['KTLOG1', 'events', '42', '7', '0']);
   assert.match(transport.bootstrap, /UTF8Encoding\(\$false\)/);
-  const fullScript = fs.readFileSync(path.join(__dirname, '..', 'probes', 'win_logs.ps1'));
+  const fullScript = fs.readFileSync(path.join(__dirname, '..', 'test', 'fixtures', 'reference', 'win_logs.ps1'));
   const maxCursors = { win_system: '9007199254740991', win_application: '9007199254740991', neonmonitor: '9007199254740991' };
   assert.equal(windowsRemoteTransport(maxCursors, fullScript).command, transport.command);
   const lf = Buffer.from(fullScript.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');

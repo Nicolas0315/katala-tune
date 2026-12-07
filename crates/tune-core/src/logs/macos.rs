@@ -132,7 +132,7 @@ fn project(bytes: &[u8], auth: bool, start: i64, now: i64) -> Value {
             let provider = super::redact(basename("senderImagePath").or_else(|| basename("processImagePath")).unwrap_or("kernel"));
             let subsystem = v["subsystem"].as_str().filter(|s| !s.is_empty()).map(super::redact);
             let message = super::redact(raw);
-            let key = (provider.clone(), subsystem.clone(), super::normalized_message(&message));
+            let key = (provider.clone(), subsystem.clone(), tune_log_text::normalized_message(&message));
             if let Some(&idx) = groups.get(&key) {
                 let row: &mut Value = &mut rows[idx];
                 row["ts"] = json!(ms.max(row["ts"].as_i64().unwrap()));

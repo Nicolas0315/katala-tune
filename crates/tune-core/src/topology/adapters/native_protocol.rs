@@ -112,6 +112,38 @@ pub fn derive_inner(original: &ReaderRequest, nonce: String, budget_ms: u64) -> 
     let frame = reader::encode_request(&inner)?;
     Ok((inner, frame))
 }
+/// Bind the verifier's returned bytes to the controller's exact request. This envelope
+/// crosses SSH after the verifier consumed its OS witness; it cannot issue one.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedCapture {
+    request_sha256: String,
+    helper_sha256: String,
+    capture_sha256: String,
+}
+const VERIFIED_MAGIC: &[u8; 8] = b"KTVRF002";
+
+#[cfg(windows)]
+pub(crate) fn encode_verified_capture(body: &[u8], artifact: &str, capture: &[u8]) -> Result<Vec<u8>, ReaderError> {
+    let header =
+        VerifiedCapture { request_sha256: crate::db::sha256_hex(body), helper_sha256: artifact.into(), capture_sha256: crate::db::sha256_hex(capture) };
+    write_frame(VERIFIED_MAGIC, &serde_json::to_vec(&header).map_err(|_| ReaderError)?, capture)
+}
+
+pub fn decode_verified_capture<'a>(bytes: &'a [u8], request: &ReaderRequest, body: &[u8], artifact: &str) -> Result<&'a [u8], ReaderError> {
+    exact_body(request, body)?;
+    let (header, capture) = parts(bytes, VERIFIED_MAGIC, MAX_PROCESSING_HEADER_BYTES, request.limits.stdout_bytes)?;
+    let header: VerifiedCapture = reader::strict_json(header)?;
+    if !is_lower_hex(artifact, 64)
+        || header.helper_sha256 != artifact
+        || header.request_sha256 != crate::db::sha256_hex(body)
+        || header.capture_sha256 != crate::db::sha256_hex(capture)
+    {
+        return Err(ReaderError);
+    }
+    Ok(capture)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ProcessingHeader {

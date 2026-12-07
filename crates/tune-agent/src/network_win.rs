@@ -101,33 +101,20 @@ fn routes() -> Option<bool> {
             return None;
         }
         let rows = std::slice::from_raw_parts(ptr::addr_of!((*table).Table).cast::<MIB_IPFORWARD_ROW2>(), (*table).NumEntries as usize);
-        let mut v4 = false;
-        let mut v6 = false;
-        let mut default = false;
-        for row in rows {
-            let family = row.DestinationPrefix.Prefix.si_family;
-            if family == AF_INET || family == AF_INET6 {
-                v4 |= family == AF_INET;
-                v6 |= family == AF_INET6;
-                default |= row.DestinationPrefix.PrefixLength == 0;
-            }
-        }
+        let default = rows.iter().any(|row| matches!(row.DestinationPrefix.Prefix.si_family, AF_INET | AF_INET6) && row.DestinationPrefix.PrefixLength == 0);
         FreeMibTable(table.cast());
-        if default {
-            Some(true)
-        } else if v4 && v6 {
-            Some(false)
-        } else {
-            None
-        }
+        Some(default)
     }
 }
 
-async fn bounded<T: Send + 'static>(read: fn() -> Option<T>) -> Option<T> {
+async fn bounded<T: Send + 'static>(slot: &'static tokio::sync::Semaphore, read: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    // The native call cannot be interrupted. Keep its permit until the thread returns,
+    // even when this request has timed out and its receiver has been dropped.
+    let permit = slot.try_acquire().ok()?;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    // This CLI is a one-shot child. An OS call that stalls cannot delay the result or process exit.
     std::thread::Builder::new()
         .spawn(move || {
+            let _permit = permit;
             let _ = tx.send(read());
         })
         .ok()?;
@@ -135,7 +122,9 @@ async fn bounded<T: Send + 'static>(read: fn() -> Option<T>) -> Option<T> {
 }
 
 pub(super) async fn inspect() -> Value {
-    let (nic, route) = tokio::join!(bounded(adapters), bounded(routes));
+    static ADAPTERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    static ROUTES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let (nic, route) = tokio::join!(bounded(&ADAPTERS, adapters), bounded(&ROUTES, routes));
     json!({"schema":"katala_network_check.v1","platform":"win32","interfaces_up":nic.as_ref().map(|n| n.up),
         "ip_address_present":nic.as_ref().map(|n| n.ip),"dns_configured":nic.as_ref().map(|n| n.dns),
         "gateway_configured":nic.as_ref().map(|n| n.gateway),"default_route_present":route})
@@ -144,6 +133,24 @@ pub(super) async fn inspect() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cancelling_a_read_keeps_the_slot_until_the_native_thread_returns() {
+        static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let task = tokio::spawn(bounded(&SLOT, move || {
+            let _ = entered.send(());
+            wait.recv().ok()
+        }));
+        started.await.unwrap();
+        task.abort();
+        let _ = task.await;
+        assert!(bounded(&SLOT, || -> Option<()> { panic!("previous native read is still running") }).await.is_none());
+        release.send(()).unwrap();
+        let permit = tokio::time::timeout(Duration::from_secs(5), SLOT.acquire()).await.unwrap().unwrap();
+        drop(permit);
+        assert_eq!(bounded(&SLOT, || Some(3)).await, Some(3));
+    }
     #[test]
     fn windows_addresses_match_the_reference_including_reserved_v4() {
         for s in ["0.0.0.0", "127.0.0.1", "169.254.1.1", "224.1.1.1", "240.1.2.3", "255.255.255.255", "fe90::1", "::ffff:169.254.1.1", "::1", "::"] {

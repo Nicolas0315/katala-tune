@@ -19,10 +19,10 @@ use windows_sys::Win32::System::Performance::{
     PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
 use crate::sample::{Args, GpuQuery as Gpus, ProcRow, display_name, procs_json, round, virtual_adapter};
+use tune_windows_metrics::ProcessCpu;
 
 /// 100 を超える値をそのまま返す（コアの % は丸めない側で収める）
 const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
@@ -162,7 +162,11 @@ struct SpiHead {
 }
 
 #[cfg(target_pointer_width = "64")]
-const _: () = assert!(std::mem::offset_of!(SpiHead, image_name) == 56 && std::mem::offset_of!(SpiHead, working_set_size) == 144);
+const _: () = assert!(
+    std::mem::offset_of!(SpiHead, create_time) == 32
+        && std::mem::offset_of!(SpiHead, image_name) == 56
+        && std::mem::offset_of!(SpiHead, working_set_size) == 144
+);
 
 #[derive(Clone, Debug)]
 struct ProcRaw {
@@ -170,7 +174,7 @@ struct ProcRaw {
     ppid: u32,
     image: String,
     /// CPU 時間（100ns 単位。カーネル＋ユーザー）
-    cpu: i64,
+    cpu: ProcessCpu,
     ws: u64,
 }
 
@@ -214,7 +218,7 @@ fn processes(buf: &mut Vec<u64>) -> Result<Vec<ProcRaw>, String> {
                 pid,
                 ppid: e.inherited_from_unique_process_id as u32,
                 image,
-                cpu: e.user_time.saturating_add(e.kernel_time),
+                cpu: ProcessCpu { created: e.create_time, ticks_100ns: e.user_time.saturating_add(e.kernel_time) },
                 ws: e.working_set_size as u64,
             });
         }
@@ -226,21 +230,21 @@ fn processes(buf: &mut Vec<u64>) -> Result<Vec<ProcRaw>, String> {
     Ok(out)
 }
 
-/// 前回との差から 1 コア換算の % を出す（同じ PID で名前が変わっていたら別のプロセス）
+/// 同じ PID・作成時刻・イメージの累積時間から、1 コア換算の使用率を出す。
 struct ProcRates {
-    prev: HashMap<u32, (String, i64)>,
+    prev: HashMap<u32, (String, ProcessCpu)>,
     at: Option<Instant>,
 }
 
 impl ProcRates {
     fn rows(&mut self, raw: &[ProcRaw], now: Instant) -> Vec<ProcRow> {
-        let dt = self.at.map(|t| now.duration_since(t).as_secs_f64() * 1e7).filter(|d| *d > 0.0);
+        let elapsed = self.at.and_then(|t| now.checked_duration_since(t));
         let mut next = HashMap::with_capacity(raw.len());
         let rows = raw
             .iter()
             .map(|p| {
-                let cpu = match (self.prev.get(&p.pid), dt) {
-                    (Some((img, c)), Some(dt)) if *img == p.image => Some(((p.cpu - c).max(0) as f64 / dt * 100.0).max(0.0)),
+                let cpu = match (self.prev.get(&p.pid), elapsed) {
+                    (Some((image, previous)), Some(elapsed)) if *image == p.image => p.cpu.one_core_percent(*previous, elapsed),
                     _ => None,
                 };
                 next.insert(p.pid, (p.image.clone(), p.cpu));
@@ -297,12 +301,6 @@ pub struct Sampler {
     started_ms: i64,
 }
 
-fn total_physical() -> Option<f64> {
-    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    // SAFETY: dwLength を入れた MEMORYSTATUSEX への書き込み
-    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0 && m.ullTotalPhys > 0).then_some(m.ullTotalPhys as f64)
-}
-
 /// Energy Meter の RAPL パッケージ（rapl_package0_pkg など）だけ
 fn rapl_package(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -333,7 +331,7 @@ impl Sampler {
             // 無い機体（Energy Meter を持たない CPU・VM）では電力を出さないだけ。エラーには数えない
             energy: pdh.add("\\Energy Meter(*)\\Power").ok(),
         };
-        let total_bytes = total_physical();
+        let total_bytes = tune_windows_metrics::physical_memory().map(|m| m.total_bytes as f64);
         if total_bytes.is_none() {
             errors.push("memory: total unknown".into());
         }
@@ -484,7 +482,7 @@ impl Sampler {
         if procs && let Ok(raw) = processes(&mut self.buf) {
             let me = std::process::id();
             if let Some(s) = raw.iter().find(|r| r.pid == me) {
-                m.insert("self".into(), json!({"cpu_s": round(s.cpu as f64 / 1e7, 3), "rss_mb": round(s.ws as f64 / 1_048_576.0, 1)}));
+                m.insert("self".into(), json!({"cpu_s": round(s.cpu.ticks_100ns as f64 / 1e7, 3), "rss_mb": round(s.ws as f64 / 1_048_576.0, 1)}));
             }
             let rows = self.rates.rows(&raw, Instant::now());
             m.insert("procs".into(), procs_json(&rows, TOP));
@@ -538,22 +536,28 @@ mod tests {
         assert!(raw.len() > 10, "全プロセスが読める");
         let me = raw.iter().find(|p| p.pid == std::process::id()).expect("自分が居る");
         assert!(me.image.to_ascii_lowercase().ends_with(".exe"), "{}", me.image);
-        assert!(me.ws > 0 && me.cpu >= 0);
+        assert!(me.ws > 0 && me.cpu.ticks_100ns >= 0 && me.cpu.created > 0);
         assert!(raw.iter().any(|p| p.pid == 4), "System（保護されたプロセス）もハンドル無しで見える");
     }
 
     #[test]
-    fn rates_need_two_snapshots_and_same_image() {
-        let mut r = ProcRates { prev: HashMap::new(), at: None };
-        let t0 = Instant::now();
-        let a = |cpu, img: &str| vec![ProcRaw { pid: 7, ppid: 1, image: img.into(), cpu, ws: 1 << 20 }];
-        assert_eq!(r.rows(&a(0, "x.exe"), t0)[0].cpu, None);
-        // 1 秒で 0.5 秒分の CPU 時間 = 1 コア換算 50%
-        let rows = r.rows(&a(5_000_000, "x.exe"), t0 + std::time::Duration::from_secs(1));
-        assert!((rows[0].cpu.unwrap() - 50.0).abs() < 1e-6);
-        assert_eq!(rows[0].name, "x");
-        // 同じ PID でも名前が変われば別のプロセス
-        assert_eq!(r.rows(&a(9_000_000, "y.exe"), t0 + std::time::Duration::from_secs(2))[0].cpu, None);
+    fn rates_require_the_same_process_lifetime_and_monotonic_cpu() {
+        let mut rates = ProcRates { prev: HashMap::new(), at: None };
+        let start = Instant::now();
+        let mut sample = |second, create_time, image: &str, cpu| {
+            let raw = ProcRaw { pid: 7, ppid: 1, image: image.into(), cpu: ProcessCpu { created: create_time, ticks_100ns: cpu }, ws: 1 << 20 };
+            rates.rows(&[raw], start + std::time::Duration::from_secs(second)).remove(0)
+        };
+        assert_eq!(sample(0, 11, "x.exe", 0).cpu, None);
+        let busy = sample(1, 11, "x.exe", 5_000_000);
+        assert_eq!(busy.name, "x");
+        assert_eq!(busy.cpu, Some(50.0));
+        assert_eq!(sample(2, 12, "x.exe", 7_000_000).cpu, None); // same image, reused PID
+        assert_eq!(sample(3, 12, "x.exe", 7_000_000).cpu, Some(0.0)); // observed idle
+        assert_eq!(sample(4, 12, "x.exe", 1).cpu, None); // inconsistent counter
+        assert_eq!(sample(5, 12, "y.exe", 2).cpu, None);
+        assert_eq!(sample(6, 0, "y.exe", 3).cpu, None);
+        assert_eq!(sample(7, 0, "y.exe", 4).cpu, None); // unknown identity
     }
 
     #[test]

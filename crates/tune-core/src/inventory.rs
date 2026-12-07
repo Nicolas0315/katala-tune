@@ -284,30 +284,32 @@ pub async fn inventory_node(node: &Node) -> Value {
     let res: RunResult = {
         let timeout = Duration::from_secs(90);
         let command = windows_inventory_command(node);
-        if node.local || collect::remote_command_refusal(node, &command).is_none() {
-            let helper = node.local.then(crate::live::local_native_command);
-            let native = if let Some(path) = &helper {
-                collect::run(&path.to_string_lossy(), &["inventory".into()], None, timeout).await
+        if !node.local
+            && let Some(reason) = collect::remote_command_refusal(node, &command)
+        {
+            return json!({"node_id":node.id,"ok":false,"error":reason.token(),"wall_s":started.elapsed().as_secs_f64(),"at":now_ms()});
+        }
+        let helper = node.local.then(crate::live::local_native_command);
+        let native = if let Some(path) = &helper {
+            collect::run(&path.to_string_lossy(), &["inventory".into()], None, timeout).await
+        } else {
+            collect::run("ssh", &node_ssh_args(node, &command), None, timeout).await
+        };
+        let unsupported = matches!(native.code, Some(2 | 127)) || (native.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native));
+        if !unsupported {
+            let error = if native.code != Some(0) {
+                Some(collect::classify_failure(&native))
+            } else if !last_json_line(&native.out).is_some_and(|data| valid_native_report(&data, "windows")) {
+                Some("invalid_inventory_report")
             } else {
-                collect::run("ssh", &node_ssh_args(node, &command), None, timeout).await
+                None
             };
-            let unsupported =
-                matches!(native.code, Some(2 | 126 | 127)) || (native.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native));
-            if !unsupported {
-                let error = if native.code != Some(0) {
-                    Some(collect::classify_failure(&native))
-                } else if !last_json_line(&native.out).is_some_and(|data| valid_native_report(&data, "windows")) {
-                    Some("invalid_inventory_report")
-                } else {
-                    None
-                };
-                if let Some(error) = error {
-                    return json!({"node_id":node.id,"ok":false,"error":error,"wall_s":started.elapsed().as_secs_f64(),"at":now_ms()});
-                }
-                let mut row = parse_result(&node.id, &native, started.elapsed().as_secs_f64());
-                row["implementation"] = json!("rust");
-                return row;
+            if let Some(error) = error {
+                return json!({"node_id":node.id,"ok":false,"error":error,"wall_s":started.elapsed().as_secs_f64(),"at":now_ms()});
             }
+            let mut row = parse_result(&node.id, &native, started.elapsed().as_secs_f64());
+            row["implementation"] = json!("rust");
+            return row;
         }
         let remaining = timeout.saturating_sub(started.elapsed());
         if node.local {
@@ -319,6 +321,9 @@ pub async fn inventory_node(node: &Node) -> Value {
             collect::run("ssh", &node_ssh_args(node, &remote), Some(&input), remaining).await
         }
     };
+    if res.code != Some(0) {
+        return json!({"node_id":node.id,"ok":false,"error":collect::classify_failure(&res),"wall_s":started.elapsed().as_secs_f64(),"at":now_ms()});
+    }
     let mut row = parse_result(&node.id, &res, started.elapsed().as_secs_f64());
     if node.is_windows() && row["ok"] == true {
         row["implementation"] = json!("legacy_powershell");
@@ -342,8 +347,8 @@ async fn mac_report(node: &Node) -> Result<Value, String> {
 }
 
 fn windows_inventory_command(node: &Node) -> String {
-    if collect::remote_shell(node) == collect::RemoteShell::PowerShell {
-        let script = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; if (!(Test-Path -LiteralPath $p -PathType Leaf)) {exit 127}; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & $p inventory; exit $LASTEXITCODE"#;
+    if collect::remote_shell(node) != collect::RemoteShell::Bash {
+        let script = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; try {$entry=Get-Item -LiteralPath $p -ErrorAction Stop} catch [System.Management.Automation.ItemNotFoundException] {exit 127} catch {exit 1}; if ($entry.PSIsContainer) {exit 1}; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & $p inventory; exit $LASTEXITCODE"#;
         let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
         return format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", crate::logs::base64(&bytes));
     }
@@ -410,13 +415,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_inventory_uses_a_neutral_powershell_command_only_for_powershell_nodes() {
-        for (shell, neutral) in [("powershell", true), ("cmd", false), ("bash", false)] {
+    fn native_inventory_uses_a_fixed_shell_neutral_launcher_for_cmd_and_powershell() {
+        for (shell, neutral) in [("powershell", true), ("cmd", true), ("bash", false)] {
             let node = Node::from_value(&json!({"id":"test","alias":"fixture.invalid","os":"windows","ssh_shell":shell}), "elsewhere");
             let cmd = windows_inventory_command(&node);
             assert_eq!(cmd.starts_with("powershell.exe "), neutral);
-            assert_eq!(node_ssh_args(&node, &cmd).last().unwrap() == &cmd, shell != "cmd");
-            assert_eq!(collect::remote_command_refusal(&node, &cmd).is_some(), shell == "cmd");
+            assert_eq!(node_ssh_args(&node, &cmd).last(), Some(&cmd));
+            assert_eq!(collect::remote_command_refusal(&node, &cmd), None);
         }
     }
     #[test]

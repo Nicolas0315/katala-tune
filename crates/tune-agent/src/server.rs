@@ -75,7 +75,10 @@ pub async fn handle(agent: Arc<Agent>, stream: TcpStream, from: SocketAddr) {
         };
         let t = Instant::now();
         // ログには決まった操作の名前だけ（相手が送った文字列をそのまま書かない）
-        let opname = [op::HELLO, op::PROBE, op::LIVE_START, op::LIVE_STOP, op::OTLP_READ].into_iter().find(|o| *o == req.op).unwrap_or("(知らない操作)");
+        let opname = [op::HELLO, op::PROBE, op::NETWORK_PASSIVE, op::LIVE_START, op::LIVE_STOP, op::OTLP_READ]
+            .into_iter()
+            .find(|o| *o == req.op)
+            .unwrap_or("(知らない操作)");
         let res = dispatch(&agent, req).await;
         log(&format!("要求 op={opname} 相手={who} {}ms {}", t.elapsed().as_millis(), if res.ok { "ok" } else { "失敗" }));
         if sec.reply(&res).await.is_err() {
@@ -94,9 +97,21 @@ pub async fn dispatch(agent: &Agent, req: Request) -> Response {
                 "version": env!("CARGO_PKG_VERSION"),
                 "name": agent.name,
                 "os": std::env::consts::OS,
-                "ops": [op::HELLO, op::PROBE],
+                "ops": if cfg!(any(target_os = "macos", windows)) { &[op::HELLO, op::PROBE, op::NETWORK_PASSIVE][..] } else { &[op::HELLO, op::PROBE][..] },
             }),
         ),
+        op::NETWORK_PASSIVE => {
+            if !req.args.as_object().is_some_and(|args| args.is_empty()) {
+                return Response::err(req.id, "受動確認は引数を受け付けません");
+            }
+            #[cfg(any(target_os = "macos", windows))]
+            {
+                let Ok(_guard) = agent.probe_lock.try_lock() else { return Response::err(req.id, "別の診断が実行中です") };
+                Response::ok(req.id, crate::network_probe::inspect(false).await)
+            }
+            #[cfg(not(any(target_os = "macos", windows)))]
+            Response::err(req.id, "このOSは受動確認に未対応です")
+        }
         op::PROBE => {
             let _g = agent.probe_lock.lock().await;
             match crate::probe::probe().await {
@@ -157,7 +172,12 @@ mod tests {
         let a = Agent::new(DeviceKeys::generate().unwrap(), "t".into(), dir);
         let r = dispatch(&a, Request { id: 1, op: op::HELLO.into(), args: json!({}) }).await;
         assert!(r.ok);
-        assert_eq!(r.result["ops"], json!(["hello", "probe"]));
+        let ops = r.result["ops"].as_array().unwrap();
+        assert!(ops.contains(&json!(op::HELLO)) && ops.contains(&json!(op::PROBE)));
+        assert_eq!(ops.contains(&json!(op::NETWORK_PASSIVE)), cfg!(any(target_os = "macos", windows)));
+        for args in [json!({"active":true}), json!({"target":"example.invalid"}), serde_json::Value::Null] {
+            assert!(!dispatch(&a, Request { id: 3, op: op::NETWORK_PASSIVE.into(), args }).await.ok);
+        }
         for o in [op::LIVE_START, op::OTLP_READ, "exec", "shell", "write"] {
             let r = dispatch(&a, Request { id: 2, op: o.into(), args: json!({ "cmd": "rm -rf /" }) }).await;
             assert!(!r.ok, "{o}");

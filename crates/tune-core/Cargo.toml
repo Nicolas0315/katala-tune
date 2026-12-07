@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+tune-log-text.workspace = true
 tune-ai-sessions.workspace = true
 tune-repo-hygiene.workspace = true
 tune-codex-limits.workspace = true

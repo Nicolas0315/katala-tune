@@ -27,26 +27,27 @@ fn topology_ssh_refusal(node: &Node, env_alias: Option<&str>, refusals_by_alias:
 }
 
 fn remote_generation(request: &RemoteRequest) -> String {
-    crate::db::sha256_hex(
-        &serde_json::to_vec(&json!({
-            "roots": request.roots,
-            "configs": request.configs,
-            "source_allowlist": request.source_allowlist,
-            "limits": request.limits,
-            "platform": match request.platform {
-                RemotePlatform::Posix => "posix-allowlisted-reader-v1",
-                RemotePlatform::Windows => "windows",
-            },
-            "runtime": request.expected_runtime,
-            "expected_distro": request.expected_distro,
-            "alias": request.alias,
-            "expected_identity_hash": request.expected_identity_hash,
-            "posix_reader": request.python_program,
-            "windows_reader_program": request.windows_reader_program,
-            "git_program": request.git_program,
-        }))
-        .unwrap_or_default(),
-    )
+    let mut policy = json!({
+        "roots": request.roots,
+        "configs": request.configs,
+        "source_allowlist": request.source_allowlist,
+        "limits": request.limits,
+        "platform": match request.platform {
+            RemotePlatform::Posix => "posix-allowlisted-reader-v1",
+            RemotePlatform::Windows => "windows",
+        },
+        "runtime": request.expected_runtime,
+        "expected_distro": request.expected_distro,
+        "alias": request.alias,
+        "expected_identity_hash": request.expected_identity_hash,
+        "posix_reader": request.python_program,
+        "windows_reader_program": request.windows_reader_program,
+        "git_program": request.git_program,
+    });
+    if let Some(artifacts) = &request.windows_native_artifacts {
+        policy["windows_native_artifacts"] = artifacts.clone();
+    }
+    crate::db::sha256_hex(&serde_json::to_vec(&policy).unwrap_or_default())
 }
 
 struct TopologyRefreshGuard<'a> {
@@ -255,6 +256,7 @@ impl Engine {
                                 source_allowlist: env.get("source_allowlist").cloned().and_then(|value| serde_json::from_value(value).ok()),
                                 python_program: posix_reader,
                                 windows_reader_program: env.get("windows_reader_program").and_then(Value::as_str).map(str::to_owned),
+                                windows_native_artifacts: env.get("windows_native_artifacts").cloned(),
                                 git_program,
                                 observed_at_ms: now_ms(),
                                 limits: config.topology.limits.clone(),
@@ -690,6 +692,7 @@ mod tests {
             source_allowlist: None,
             python_program: python.into(),
             windows_reader_program: None,
+            windows_native_artifacts: None,
             git_program: Some(git.into()),
             observed_at_ms: 1,
             limits: crate::topology::TopologyLimits::default(),

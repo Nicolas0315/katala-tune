@@ -453,11 +453,17 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|cmd| cmd == "topology-reader") {
         return topology_reader::main(&args[1..], started);
     }
-    if let Some(entry) = args.first().filter(|entry| matches!(entry.as_str(), "topology-native-reader" | "topology-supervise" | "topology-verify")) {
+    if let Some(entry) =
+        args.first().filter(|entry| matches!(entry.as_str(), "topology-native-reader" | "topology-supervise" | "topology-verify" | "topology-verify-remote"))
+    {
         return topology_native::main(entry, &args[1..], started);
     }
     if args.first().is_some_and(|entry| entry == "windows-action-receiver-v2") {
         return windows_action::main(&args[1..], started);
+    }
+    #[cfg(windows)]
+    if args == ["windows-volume-worker"] {
+        return tune_windows_metrics::volumes::worker();
     }
     if args.first().is_some_and(|entry| entry == "windows-probe-v1") {
         return windows_probe::main(&args[1..], started);

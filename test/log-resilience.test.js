@@ -280,7 +280,7 @@ test('取れても 0 件の取り込み元（NeonMonitor がこのアカウン�
 });
 
 test('Windows の調査スクリプト: 同じ形のイベントを件数にまとめ、NeonMonitor の状態を note で返す（文面の確認。実行は Windows 実機が必要。実機の確認はこの PR に記録）', () => {
-  const ps = fs.readFileSync(path.join(PROBES, 'win_logs.ps1'), 'utf8');
+  const ps = fs.readFileSync(path.join(__dirname, 'fixtures/reference/win_logs.ps1'), 'utf8');
   assert.match(ps, /function Norm/);
   assert.match(ps, /count = 1/);
   assert.match(ps, /\.count\+\+/);
@@ -330,7 +330,7 @@ test('集約の鍵（mac_logs.py）: 秘密らしい値だけが違う行・400 
 // win_logs.ps1 の Norm を、文面から手順（正規表現・置換・切り詰め）を取り出して JS で再現する。PowerShell は実行しない
 // （この環境に無い。.NET と JS の正規表現の違い（\b・\s の Unicode の扱い）は ASCII の範囲では出ない）。実機での実行は PR に記録
 function psNormFromScript() {
-  const ps = fs.readFileSync(path.join(PROBES, 'win_logs.ps1'), 'utf8');
+  const ps = fs.readFileSync(path.join(__dirname, 'fixtures/reference/win_logs.ps1'), 'utf8');
   const start = ps.indexOf('function Norm');
   const body = ps.slice(start, ps.indexOf('\n}', start));
   const lit = "'(?:[^']|'')*'";

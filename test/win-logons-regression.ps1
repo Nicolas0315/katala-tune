@@ -1,9 +1,9 @@
-﻿# Windows PowerShell 5.1 regression tests for probes/win_logons.ps1.
+﻿# Windows PowerShell 5.1 regression tests for test/fixtures/reference/win_logons.ps1.
 # Get-WinEvent is shadowed. The real Security log is never read, cleared or written.
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5) { throw "expected Windows PowerShell 5.1, got $($PSVersionTable.PSVersion)" }
 $Root = Split-Path -Parent $PSScriptRoot
-$ProbePath = Join-Path $Root 'probes\win_logons.ps1'
+$ProbePath = Join-Path $Root 'test\fixtures\reference\win_logons.ps1'
 $ProbeBytes = [IO.File]::ReadAllBytes($ProbePath)
 if ($ProbeBytes.Length -lt 4 -or $ProbeBytes[0] -ne 0xEF -or $ProbeBytes[1] -ne 0xBB -or $ProbeBytes[2] -ne 0xBF) { throw 'win_logons.ps1 must have a UTF-8 BOM' }
 foreach ($b in $ProbeBytes[3..($ProbeBytes.Length - 1)]) { if ($b -gt 0x7F) { throw 'win_logons.ps1 body must be ASCII' } }

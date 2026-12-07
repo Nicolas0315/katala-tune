@@ -72,7 +72,7 @@ async fn https(url: &str) -> Value {
     )
 }
 
-async fn inspect(active: bool) -> Value {
+pub(super) async fn inspect(active: bool) -> Value {
     #[cfg(windows)]
     let mut report = crate::network_win::inspect().await;
     #[cfg(target_os = "macos")]

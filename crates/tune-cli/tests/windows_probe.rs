@@ -82,5 +82,62 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
     let snapshot: serde_json::Value = serde_json::from_str(text.lines().last().expect("one snapshot line").trim_start_matches('\u{feff}')).unwrap();
     assert_eq!(snapshot["probe"], "windows");
     assert_eq!(snapshot["probe_version"], 2);
+    assert_eq!(snapshot["section_implementations"]["physical_memory"], "rust");
+    assert_eq!(snapshot["section_implementations"]["disk"], "rust");
+    assert_eq!(snapshot["disk_availability"], "available");
+    let fixed = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", r#"ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | Where-Object Size | ForEach-Object { @{ mount=$_.DeviceID; total=[int]($_.Size/1GB) } })"#])
+        .output().unwrap();
+    assert!(fixed.status.success());
+    let legacy: Vec<serde_json::Value> = serde_json::from_slice(&fixed.stdout).unwrap();
+    let actual = snapshot["disk"].as_array().unwrap();
+    assert_eq!(actual.len(), legacy.len());
+    for volume in legacy {
+        let row = actual.iter().find(|r| r["mount"] == volume["mount"]).expect("fixed drive present");
+        assert_eq!(row["total_gb"], volume["total"]);
+        assert!(row["free_gb"].as_f64().is_some_and(|n| n >= 0.0));
+        assert!(row["free_pct"].as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)));
+    }
+    // Free pages change during a full probe. Compare the stable OS-visible
+    // total to the original CIM field, and validate the same-sample ratio.
+    let baseline = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem -Property TotalVisibleMemorySize).TotalVisibleMemorySize"])
+        .output()
+        .unwrap();
+    assert!(baseline.status.success());
+    let total_kib: f64 = std::str::from_utf8(&baseline.stdout).unwrap().trim().parse().unwrap();
+    let mem = &snapshot["memory"];
+    let total = mem["total_gb"].as_f64().unwrap();
+    let available = mem["free_gb"].as_f64().unwrap();
+    let pct = mem["available_pct"].as_f64().unwrap();
+    assert_eq!(total, (total_kib / 1048576.0 * 10.0).round_ties_even() / 10.0);
+    assert!((0.0..=total).contains(&available) && (0.0..=100.0).contains(&pct));
+    assert!((available - total * pct / 100.0).abs() <= 0.11 + total * 0.0005);
     assert!(!base.exists(), "the fixed probe must not initialize private application state");
+}
+
+#[test]
+fn missing_snapshot_memory_retains_the_previous_observation_in_history() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let db = tune_core::db::Store::open(dir.path()).unwrap();
+    let observations = [
+        json!({"total_gb":16.0, "free_gb":3.0, "available_pct":18.8}),
+        json!({"total_gb":16.0, "free_gb":null, "available_pct":null}),
+        json!({"total_gb":null, "free_gb":null, "available_pct":null}),
+        json!({"total_gb":16.0, "free_gb":0.0, "available_pct":0.0}),
+    ];
+    for (i, memory) in observations.iter().enumerate() {
+        let data = json!({"probe":"windows","memory":memory});
+        let summary = tune_core::engine::summarize(&data, &[]);
+        db.add_snapshot("fixture", i as i64 + 1, None, None, &json!([]), &data, &summary).unwrap();
+    }
+    let points = db.history("fixture", 4).unwrap();
+    assert_eq!(points.len(), 4);
+    assert_eq!(points[0]["mem_avail"].as_f64(), Some(18.8));
+    assert!(points[1]["mem_avail"].is_null() && points[2]["mem_avail"].is_null());
+    assert_eq!(points[3]["mem_avail"].as_f64(), Some(0.0));
+    let snapshots = db.last_snapshots("fixture", 4).unwrap();
+    assert_eq!(snapshots[2].data["memory"], observations[1]);
+    assert_eq!(snapshots[3].data["memory"], observations[0]);
 }

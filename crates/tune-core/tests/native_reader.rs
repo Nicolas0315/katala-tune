@@ -32,6 +32,7 @@ fn request() -> RemoteRequest {
         }]),
         python_program: String::new(),
         windows_reader_program: None,
+        windows_native_artifacts: None,
         git_program: Some("C:/tools/git.exe".into()),
         observed_at_ms: 1000,
         limits: TopologyLimits::default(),

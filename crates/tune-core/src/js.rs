@@ -7,16 +7,7 @@ use serde_json::{Map, Value};
 /// JS の値の見え方。`None` は undefined
 pub type Jv<'a> = Option<&'a Value>;
 
-/// JS の `\s`（と String.prototype.trim）が空白とみなす文字
-pub const WS: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
-
-pub fn is_ws(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\x0B' | '\x0C' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
-    )
-}
+pub use tune_log_text::{WS, is_ws, len16, slice16, trim};
 
 /// `v?.k`。オブジェクトでなければ undefined
 pub fn get<'a>(v: Jv<'a>, k: &str) -> Jv<'a> {
@@ -249,35 +240,6 @@ pub fn max(xs: &[f64]) -> f64 {
 /// Math.min
 pub fn min(xs: &[f64]) -> f64 {
     xs.iter().fold(f64::INFINITY, |a, &b| if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) })
-}
-
-/// String.prototype.trim
-pub fn trim(s: &str) -> &str {
-    s.trim_matches(is_ws)
-}
-
-/// UTF-16 単位の長さ（JS の length）
-pub fn len16(s: &str) -> usize {
-    s.chars().map(char::len_utf16).sum()
-}
-
-/// `s.slice(0, n)`（UTF-16 単位）。サロゲート対の途中で切れるときは U+FFFD にする
-/// （JS の文字列を UTF-8 にしたとき＝ハッシュ・SQLite・画面と同じになる）
-pub fn slice16(s: &str, n: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0;
-    for c in s.chars() {
-        let w = c.len_utf16();
-        if used + w > n {
-            if used < n {
-                out.push('\u{FFFD}');
-            }
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    out
 }
 
 /// `s.slice(-n)`（UTF-16 単位、末尾 n）

@@ -3,7 +3,7 @@
 //! 要求: `{"id": 1, "op": "probe", "args": {...}}`
 //! 応答: `{"id": 1, "ok": true, "result": ...}` か `{"id": 1, "ok": false, "error": "..."}`
 //!
-//! 今ある操作は読み取り専用の [`op::HELLO`]・[`op::PROBE`] だけ。ライブの開始・停止、OTLP の受け渡しは名前だけ決めておき、
+//! 今ある操作は読み取り専用の [`op::HELLO`]・[`op::NETWORK_PASSIVE`]・[`op::PROBE`]。ライブの開始・停止、OTLP の受け渡しは名前だけ決めておき、
 //! 次の段階で同じ形に載せる（知らない操作には `ok: false` を返す）。
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,8 @@ use crate::frame::Transport;
 use crate::{Error, Result};
 
 pub mod op {
+    /// OSの接続設定を受動的に読み取る。要求は空オブジェクトだけ。
+    pub const NETWORK_PASSIVE: &str = "network_passive";
     /// 相手の版と、使える操作の一覧
     pub const HELLO: &str = "hello";
     /// 読み取り専用の調査（今の probe と同じ JSON）

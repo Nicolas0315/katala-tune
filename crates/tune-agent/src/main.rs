@@ -23,6 +23,8 @@ mod capabilities_win;
 #[cfg(windows)]
 mod inventory_win;
 mod listen;
+#[cfg(any(windows, test))]
+mod logs_win;
 #[cfg(target_os = "macos")]
 mod network_mac;
 #[cfg(any(target_os = "macos", windows))]
@@ -355,7 +357,7 @@ async fn listening(port: u16) -> bool {
 async fn status_cmd(o: &Opts) -> Result<(), String> {
     let device = if o.dir.join(keys::KEY_FILE).exists() {
         match DeviceKeys::load(&o.dir) {
-            Ok(k) => json!({ "name": o.name(), "fingerprint": k.fingerprint() }),
+            Ok(k) => json!({ "name": o.name(), "fingerprint": k.fingerprint(), "identity_sha256": keys::identity_sha256(&k.identity()) }),
             Err(e) => json!({ "error": e.to_string() }),
         }
     } else {
@@ -414,6 +416,18 @@ fn main() -> ExitCode {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
         println!("{}", runtime.block_on(tune_repo_hygiene::collect(options, &probe::path_env().to_string_lossy())));
         return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    if args == ["windows-volume-worker"] {
+        return tune_windows_metrics::volumes::worker();
+    }
+    #[cfg(windows)]
+    if matches!(args.first().map(String::as_str), Some("logs-events" | "logs-logons")) {
+        return logs_win::run(&args);
+    }
+    #[cfg(windows)]
+    if args == ["logs-locale"] {
+        return logs_win::locale_worker();
     }
     #[cfg(windows)]
     if args == ["firmware-worker"] {

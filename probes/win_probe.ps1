@@ -73,10 +73,16 @@ function NsErr($e) {
 }
 
 # -Property keeps the provider from computing every counter (about 1s each for these two classes on some machines).
-$os = Get-CimInstance Win32_OperatingSystem -Property Caption,BuildNumber,LastBootUpTime,TotalVisibleMemorySize,FreePhysicalMemory,TotalVirtualMemorySize,FreeVirtualMemory
+$physicalMemory = $null # standalone physical memory
+$physicalMemoryNative = $null -ne $physicalMemory
+$osFields = @("Caption","BuildNumber","LastBootUpTime","TotalVirtualMemorySize","FreeVirtualMemory")
+if ($null -eq $physicalMemory) { $osFields += "TotalVisibleMemorySize","FreePhysicalMemory" }
+$os = Get-CimInstance Win32_OperatingSystem -Property $osFields
+if ($null -eq $physicalMemory) {
+  $physicalMemory = @{ total_gb = (R1 ($os.TotalVisibleMemorySize / 1MB)); free_gb = (R1 ($os.FreePhysicalMemory / 1MB)); available_pct = (R1 ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100)) }
+}
 $cpu = Get-CimInstance Win32_Processor -Property Name,MaxClockSpeed | Select-Object -First 1
 $ncpu = [int]$env:NUMBER_OF_PROCESSORS
-$totalMb = [double]$os.TotalVisibleMemorySize / 1024
 
 # CPU snapshots pair one cumulative read with its own monotonic timestamp.
 # Process objects expose live properties; never defer the second read until after CIM.
@@ -510,8 +516,13 @@ if ($null -eq $cpuPowerW) {
 }
 
 # Disks
-$disks = foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3') {
-  if ($d.Size -gt 0) { [pscustomobject]@{ mount = $d.DeviceID; total_gb = [int]($d.Size / 1GB); free_gb = [int]($d.FreeSpace / 1GB); free_pct = (R1 ($d.FreeSpace / $d.Size * 100)) } }
+$nativeVolumes = $null # standalone fixed drives
+if ($null -ne $nativeVolumes) {
+  $disks = $nativeVolumes.disks
+} else {
+  $disks = foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3") {
+    if ($d.Size -gt 0) { [pscustomobject]@{ mount = $d.DeviceID; total_gb = [int]($d.Size / 1GB); free_gb = [int]($d.FreeSpace / 1GB); free_pct = (R1 ($d.FreeSpace / $d.Size * 100)) } }
+  }
 }
 
 # WSL limits (only two keys are read)
@@ -1000,7 +1011,7 @@ $result = [ordered]@{
   cpu_busy_samples = $hostCpu.samples
   cpu_perf_pct = (R1 $perfInfo.PercentProcessorPerformance)
   cpu_clock = [ordered]@{ nominal_mhz = $cpu.MaxClockSpeed; effective_mhz = $cpuEffectiveMhz; source = "Win32_PerfFormattedData_Counters_ProcessorInformation.ProcessorFrequency * PercentProcessorPerformance / 100"; availability = $(if ($null -ne $cpuEffectiveMhz) { "available" } else { "unavailable" }) }
-  memory = [ordered]@{ total_gb = (R1 ($totalMb / 1024)); free_gb = (R1 ($os.FreePhysicalMemory / 1MB)); available_pct = (R1 ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100)); commit_pct = $commitPct; pagefile_alloc_mb = $pfa['AllocatedBaseSize']; pagefile_used_mb = $pfa['CurrentUsage']; pagefile_peak_mb = $pfa['PeakUsage'] }
+  memory = [ordered]@{ total_gb = $physicalMemory.total_gb; free_gb = $physicalMemory.free_gb; available_pct = $physicalMemory.available_pct; commit_pct = $commitPct; pagefile_alloc_mb = $pfa['AllocatedBaseSize']; pagefile_used_mb = $pfa['CurrentUsage']; pagefile_peak_mb = $pfa['PeakUsage'] }
   processes = [ordered]@{
     count = @($list).Count
     threads = $(if (@($list | Where-Object { $null -eq $_.thread_count }).Count -eq 0) { ($list | Measure-Object thread_count -Sum).Sum } else { $null })
@@ -1030,6 +1041,10 @@ $result = [ordered]@{
   startup_items = $startup
   jobs = @($jobs)
   third_party_services = @($services)
+}
+if ($physicalMemoryNative) {
+  $result.section_implementations = @{ physical_memory = "rust"; disk = "rust" }
+  $result.disk_availability = $nativeVolumes.status
 }
 if ($netsec) { $result.netsec = $netsec }
 $result.elapsed_s = R1 (((Get-Date) - $t0).TotalSeconds)

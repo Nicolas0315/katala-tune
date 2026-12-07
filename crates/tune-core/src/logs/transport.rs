@@ -7,12 +7,15 @@ use tokio::process::Command;
 
 use crate::collect::RunResult;
 
+#[cfg(test)]
 const MAX_SCRIPT: usize = 1024 * 1024;
 const MAX_STDOUT: usize = 4 * 1024 * 1024;
 const MAX_STDERR: usize = 64 * 1024;
 const FAILURE: &str = "Windows log transport failed";
+#[cfg(test)]
 const INVALID: &str = "Invalid Windows log transport request";
 
+#[cfg(test)]
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
 pub(super) struct Transport {
     pub command: String,
@@ -20,6 +23,7 @@ pub(super) struct Transport {
     pub input: String,
 }
 
+#[cfg(test)]
 pub(super) fn windows_script_transport(script: &[u8], kind: &str, cursors: [&str; 3]) -> Result<Transport, String> {
     let script = script.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(script);
     let body: Vec<u8> = script.iter().enumerate().filter(|&(i, &b)| !(b == b'\r' && script.get(i + 1) == Some(&b'\n'))).map(|(_, &b)| b).collect();
@@ -35,7 +39,8 @@ pub(super) fn windows_script_transport(script: &[u8], kind: &str, cursors: [&str
     if kind == "logons" && cursors[2] != "0" {
         return Err(INVALID.into());
     }
-    let bootstrap = include_str!("../../../../probes/win_logs_bootstrap.ps1").trim_start_matches('\u{feff}').replace("\r\n", "\n").trim().to_owned();
+    let bootstrap =
+        include_str!("../../../../test/fixtures/reference/win_logs_bootstrap.ps1").trim_start_matches('\u{feff}').replace("\r\n", "\n").trim().to_owned();
     let utf16: Vec<u8> = bootstrap.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let command = format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", super::base64(&utf16));
     if command.len() >= 8191 {
@@ -422,7 +427,7 @@ mod tests {
             .collect();
         let node = crate::nodes::Node::from_value(&json!({"id":"example-node","alias":"example-node","os":"windows","network":false}), "no-such-host");
         let srcs = ["win_system", "win_application", "neonmonitor"];
-        let valid = json!({"sources": srcs.iter().map(|s| ((*s).to_owned(), json!({"cursor":"10","rows":[]}))).collect::<serde_json::Map<_,_>>()});
+        let valid = json!({"implementation":"rust","probe":"win_logs","sources": srcs.iter().map(|s| ((*s).to_owned(), json!({"cursor":"10","rows":[],"dropped":0}))).collect::<serde_json::Map<_,_>>()});
         let mut results = Vec::new();
         let mut security = Vec::new();
         for c in cases["results"].as_array().unwrap() {
@@ -430,7 +435,7 @@ mod tests {
             for s in srcs {
                 db.with(|d| d.cursor_ok(&node.id, s, Some(&json!("5")), 0, &json!(0), None)).unwrap();
             }
-            let summary = logs::ingest_result(&db, &node, &srcs, fixture_result(c, &valid));
+            let summary = logs::ingest_result(&db, &node, &srcs, logs::checked_windows_report(fixture_result(c, &valid), false));
             let state: serde_json::Map<String, Value> = srcs
                 .iter()
                 .map(|s| {
@@ -439,7 +444,10 @@ mod tests {
                 })
                 .collect();
             results.push(json!({"error":summary.get("error").unwrap_or(&Value::Null),"state":state}));
-            let r = fixture_result(c, &json!({"sources":{"win_security":{"cursor":"9","rows":[]}}}));
+            let r = logs::checked_windows_report(
+                fixture_result(c, &json!({"probe":"win_logons","implementation":"rust","sources":{"win_security":{"cursor":"9","rows":[],"dropped":0}}})),
+                true,
+            );
             let main = RunResult { code: Some(0), out: valid.to_string(), err: String::new() };
             let merged = logs::merge_logons(main, r);
             let data = crate::collect::last_json_line(&merged.out).unwrap();

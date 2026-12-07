@@ -95,6 +95,7 @@ fn remote() -> RemoteRequest {
         }]),
         python_program: "/usr/bin/python3".into(),
         windows_reader_program: None,
+        windows_native_artifacts: None,
         git_program: None,
         observed_at_ms: 1000,
         limits: limits(),
@@ -402,6 +403,36 @@ async fn windows_probe_has_ascii_bom_no_write_and_fixed_native_reader_command() 
     assert!(!POSIX_PROBE.contains("os.mkdir"));
     assert!(!POSIX_PROBE.contains("git fetch"));
 }
+#[tokio::test]
+async fn native_windows_authority_requires_both_digests_and_a_bound_verifier_response() {
+    let mut request = remote();
+    request.platform = RemotePlatform::Windows;
+    request.windows_reader_program = Some("C:/tools/tune.exe".into());
+    request.git_program = Some("C:/tools/git.exe".into());
+    request.roots = vec!["C:/fixture".into()];
+    for invalid in [Value::Null, json!({}), json!({"helper_sha256":"a".repeat(64)}), json!({"helper_sha256":"a".repeat(64),"git_sha256":"unknown"})] {
+        request.windows_native_artifacts = Some(invalid);
+        let fake = Fake::new(vec![]);
+        let failed = collect_remote_with(&fake, &request).await;
+        assert!(failed.repositories.is_empty() && failed.progress.is_none() && !failed.failures.is_empty());
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
+    let helper = "a".repeat(64);
+    let git = "b".repeat(64);
+    request.windows_native_artifacts = Some(json!({"helper_sha256":helper,"git_sha256":git}));
+    let fake = Fake::new(vec![remote_capture(&request)]);
+    let failed = collect_remote_with(&fake, &request).await;
+    assert!(failed.repositories.is_empty() && failed.progress.is_none() && !failed.failures.is_empty(), "bare capture must be refused");
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "no fallback after rejecting a native response");
+    let command = calls[0].1.last().unwrap();
+    assert!(command.starts_with("exec 'C:/tools/tune.exe' topology-verify-remote --budget-ms "));
+    assert!(command.ends_with(&format!(" --reader-program 'C:/tools/tune.exe' --helper-sha256 {helper}")));
+    let (wire, _) = tune_core::topology::adapters::windows_reader::read_request(&mut &calls[0].2[..]).unwrap();
+    assert_eq!(wire.schema, tune_core::topology::adapters::native_protocol::REQUEST_SCHEMA);
+    assert_eq!(wire.git_artifact_sha256.as_deref(), Some(git.as_str()));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn process_budgets_bound_buffers_and_time_and_stdin() {
@@ -742,6 +773,7 @@ async fn approved_remote_smoke_receipts() {
             source_allowlist: item.get("source_allowlist").cloned().and_then(|value| serde_json::from_value(value).ok()),
             python_program: "/usr/bin/python3".into(),
             windows_reader_program: item.get("windows_reader_program").and_then(Value::as_str).map(str::to_owned),
+            windows_native_artifacts: item.get("windows_native_artifacts").cloned(),
             git_program: item.get("git_program").and_then(Value::as_str).map(str::to_owned),
             observed_at_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64,
             limits: item.get("limits").map(|value| serde_json::from_value(value.clone()).unwrap()).unwrap_or_default(),

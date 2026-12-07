@@ -226,6 +226,7 @@ impl ReaderRequest {
             python_program: String::new(),
             git_program: Some(self.git_program.clone()),
             windows_reader_program: None,
+            windows_native_artifacts: None,
             observed_at_ms: self.observed_at_ms,
             limits: self.limits.clone(),
         }

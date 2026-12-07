@@ -127,6 +127,10 @@ impl DeviceKeys {
     }
 }
 
+pub fn identity_sha256(identity: &[u8; 32]) -> String {
+    hex::encode(&Sha256::digest(identity))
+}
+
 /// 公開鍵の指紋（SHA-256 の先頭 10 バイト）。画面とログで機体を見分けるためだけに使う
 pub fn fingerprint(identity: &[u8; 32]) -> String {
     let d = Sha256::digest(identity);
@@ -162,6 +166,13 @@ pub struct Verified {
     pub name: String,
     pub identity: [u8; 32],
     pub static_key: [u8; 32],
+}
+
+impl Verified {
+    /// Full identity digest for an explicit binding in the operator's machine ledger.
+    pub fn identity_sha256(&self) -> String {
+        identity_sha256(&self.identity)
+    }
 }
 
 impl Card {

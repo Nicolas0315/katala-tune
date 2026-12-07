@@ -1,0 +1,15 @@
+[package]
+name = "tune-log-text"
+description = "Shared log redaction, normalization and UTF-16 text bounds"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+regex = "1"
+
+[lints]
+workspace = true
