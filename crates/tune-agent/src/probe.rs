@@ -102,7 +102,7 @@ pub fn last_json_line(text: &str) -> Option<Value> {
 pub async fn probe() -> Result<(Value, f64), String> {
     let started = Instant::now();
     #[cfg(target_os = "macos")]
-    let data = snapshot_mac::snapshot(true, true).await?;
+    let data = snapshot_mac::snapshot(true, true, false).await?;
     #[cfg(not(target_os = "macos"))]
     let data = if cfg!(windows) { windows_probe().await? } else { return Err("この OS の調査はまだ無い（macOS と Windows だけ）".into()) };
     Ok((data, started.elapsed().as_secs_f64()))

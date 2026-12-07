@@ -121,3 +121,5 @@ macOS の通常のsnapshotでは、対応版の `tune-agent snapshot` がhost・
 `Store::metrics_baseline(node,metric,now)` / 互換版 `metricsBaseline` は、既存接続のSAVEPOINT内でseal・時間集約・未sealの分行を一貫して読む。schema作成・移行・pruneはしない（通常のStore/openDb初期化には別途write/migrationがある）。hour途中のsealではsum/有効minute数を結合し、rawのsample数を重みに使わない。SQLは選択した指標のJSONだけを射影し、他の機体・src・生ログは返さない。
 
 対象はcpu/mem/commit百分率のhourly means。過去28日を対象に、直近24時間を除いた27日からUTC曜日×4時間帯の基準を作り、直近24時間と比較する。未成熟/欠測は所見を出さず理由・coverageを返す。壊れた保存参照・時計rollback・行数超過は保留、I/O/busyはerrorとして伝える。日集約からhourを復元しない。UI/IPC/自動所見には未接続で、速度・リーク・変更因果・操作効果を示す機能ではない。検証範囲は [saved baseline受入記録](acceptance/saved-baseline.md)。
+
+Mac の定期分析と GPUI の「分析」は、同じ台帳の機体・接続先で15分以内に計測したディレクトリ容量を SQLite の前回 snapshot から再利用する。CPU、メモリ、空きディスク容量など他の項目は毎回計測する。機体詳細の Library/Caches には最終計測時刻と実測・保存値の区別を表示する。容量なし、権限で一部しか読めない場合、タイムアウトをゼロ容量に換算しない。完全診断の `tune probe` は毎回ディレクトリ容量を測り直す。旧サンプラーは従来どおり完全診断を行う。

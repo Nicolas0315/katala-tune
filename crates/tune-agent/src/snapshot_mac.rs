@@ -89,10 +89,13 @@ async fn system() -> (Value, Value, Value) {
     (host, json!(load()), mem)
 }
 
-pub(super) async fn snapshot(benchmark: bool, network: bool) -> Result<Value, String> {
+pub(super) async fn snapshot(benchmark: bool, network: bool, skip_cache_sizes: bool) -> Result<Value, String> {
     let started = Instant::now();
     let limit = Duration::from_secs(90);
     let mut args = vec!["python3", "-", "--native-system", "--skip-benchmark"];
+    if skip_cache_sizes {
+        args.push("--skip-cache-sizes");
+    }
     if !network {
         args.push("nonet");
     }
@@ -134,11 +137,15 @@ pub(super) async fn snapshot(benchmark: bool, network: bool) -> Result<Value, St
 }
 
 pub(crate) fn main(args: &[String]) -> ExitCode {
-    if args.iter().any(|s| !matches!(s.as_str(), "--skip-benchmark" | "nonet")) {
+    if args.iter().any(|s| !matches!(s.as_str(), "--skip-benchmark" | "nonet" | "--skip-cache-sizes")) {
         return ExitCode::from(2);
     }
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
-    match rt.block_on(snapshot(!args.iter().any(|s| s == "--skip-benchmark"), !args.iter().any(|s| s == "nonet"))) {
+    match rt.block_on(snapshot(
+        !args.iter().any(|s| s == "--skip-benchmark"),
+        !args.iter().any(|s| s == "nonet"),
+        args.iter().any(|s| s == "--skip-cache-sizes"),
+    )) {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS

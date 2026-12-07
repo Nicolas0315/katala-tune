@@ -60,6 +60,7 @@ pub struct NodeView {
     pub cpu_busy: Option<f64>,
     pub mem_avail_pct: Option<f64>,
     pub uptime_h: Option<f64>,
+    pub cache_size: Option<String>,
     pub findings: Vec<Finding>,
     /// 直近の履歴（古い順）。画面の推移グラフ用
     pub score_trend: Vec<f64>,
@@ -151,6 +152,18 @@ pub fn build(ledger_nodes: &[Value], last: &[Value]) -> Vec<NodeView> {
                 cpu_busy: data.and_then(|d| d.get("cpu_busy")).and_then(Value::as_f64),
                 mem_avail_pct: data.and_then(|d| d.get("memory")).and_then(|m| m.get("available_pct")).and_then(Value::as_f64),
                 uptime_h: data.and_then(|d| d.get("host")).and_then(|h| h.get("uptime_h")).and_then(Value::as_f64),
+                cache_size: data.filter(|d| d["probe"] == "mac").map(|d| {
+                    let row = d["caches"].as_array().and_then(|rows| rows.iter().find(|row| row["path"] == "~/Library/Caches"));
+                    let size = match (row.and_then(|r| r["gb"].as_f64()), row.and_then(|r| r["partial_gb"].as_f64())) {
+                        (Some(gb), _) => format!("{gb:.2} GiB"),
+                        (None, Some(gb)) => format!("部分取得 {gb:.2} GiB 以上"),
+                        _ => "未取得".into(),
+                    };
+                    let meta = &d["cache_measurement"];
+                    let source = if meta["reused"] == true { "保存値" } else { "実測" };
+                    let when = meta.get("at").or_else(|| r.and_then(|r| r.get("at"))).map(crate::panels::time).unwrap_or_else(|| "時刻不明".into());
+                    format!("Library/Caches {size} · {source} {when}")
+                }),
                 findings,
                 score_trend: Vec::new(),
                 cpu_trend: Vec::new(),
@@ -331,6 +344,7 @@ mod tests {
             cpu_busy: None,
             mem_avail_pct: None,
             uptime_h: None,
+            cache_size: None,
             score_trend: vec![],
             cpu_trend: vec![],
             mem_trend: vec![],
