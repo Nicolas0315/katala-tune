@@ -50,3 +50,37 @@ mod tests {
         assert!(bind(None).contains("total_gb=$null;free_gb=$null;available_pct=$null"));
     }
 }
+
+/// A Windows process identity and its cumulative kernel plus user CPU time.
+/// Both counters come from the same process record in the same OS snapshot.
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessCpu {
+    pub created: i64,
+    pub ticks_100ns: i64,
+}
+
+impl ProcessCpu {
+    pub fn one_core_percent(self, previous: Self, elapsed: std::time::Duration) -> Option<f64> {
+        if self.created <= 0 || self.created != previous.created || previous.ticks_100ns < 0 || self.ticks_100ns < previous.ticks_100ns || elapsed.is_zero() {
+            return None;
+        }
+        Some((self.ticks_100ns - previous.ticks_100ns) as f64 / (elapsed.as_secs_f64() * 10_000_000.0) * 100.0)
+    }
+}
+
+#[cfg(test)]
+mod process_tests {
+    use super::ProcessCpu;
+    use std::time::Duration;
+    #[test]
+    fn distinguishes_observed_idle_from_unknown_lifetime_and_decreasing_cpu() {
+        let before = ProcessCpu { created: 10, ticks_100ns: 50 };
+        let pct = |created, ticks_100ns| ProcessCpu { created, ticks_100ns }.one_core_percent(before, Duration::from_secs(1));
+        assert_eq!(pct(10, 5_000_050), Some(50.0));
+        assert_eq!(pct(10, 50), Some(0.0));
+        assert_eq!(pct(11, 5_000_050), None);
+        assert_eq!(pct(0, 5_000_050), None);
+        assert_eq!(pct(10, 49), None);
+        assert_eq!(before.one_core_percent(before, Duration::ZERO), None);
+    }
+}
