@@ -709,11 +709,15 @@ fn inventory(v: &Value, p: &mut Panel) {
         if let Some(missing) = attempt["missing_sources"].as_object() {
             for (source, retained) in missing {
                 let count = retained.as_u64().unwrap_or(0);
-                details.push(if count == 0 {
+                let mut status = if count == 0 {
                     format!("{source} 欠測・未取得分の前回値なし")
                 } else {
                     format!("{source} 欠測・前回の保存値 {count} 件を保持")
-                });
+                };
+                if let Some(seen) = attempt["observed_in_missing_sources"][source].as_u64() {
+                    status.push_str(&format!("（今回確認 {seen} 件）"));
+                }
+                details.push(status);
             }
         }
         if let Some(warnings) = attempt["warnings"].as_u64().filter(|c| *c > 0) {
@@ -1431,11 +1435,12 @@ mod tests {
     fn inventory_partial_shows_source_history_and_unknown_cells() {
         let mut p = Panel { facts: vec![], rows: vec![], note: String::new() };
         inventory(
-            &json!({"nodes":[{"id":"example","count":1,"last_ok_at":2000,"attempt":{"at":2000,"state":"partial","implementation":"rust","missing_sources":{"bin":0,"brew":1}}}],"groups":[{"name":"cached","nodes":{"example":{"versions":["1"],"oldest_seen":1000}}},{"name":"absent","nodes":{}}]}),
+            &json!({"nodes":[{"id":"example","count":1,"last_ok_at":2000,"attempt":{"at":2000,"state":"partial","implementation":"rust","missing_sources":{"bin":0,"brew":1},"observed_in_missing_sources":{"bin":0,"brew":2}}}],"groups":[{"name":"cached","nodes":{"example":{"versions":["1"],"oldest_seen":1000}}},{"name":"absent","nodes":{}}]}),
             &mut p,
         );
         assert_eq!(p.rows[0].badge, "部分取得");
-        for expected in ["bin 欠測・未取得分の前回値なし", "brew 欠測・前回の保存値 1 件を保持", "収集経路 Rust"] {
+        for expected in ["bin 欠測・未取得分の前回値なし", "brew 欠測・前回の保存値 1 件を保持（今回確認 2 件）", "収集経路 Rust"]
+        {
             assert!(p.rows[0].detail.contains(expected));
         }
         assert!(p.rows[1].detail.contains("過去の保存値"));

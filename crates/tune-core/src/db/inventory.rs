@@ -85,6 +85,7 @@ impl Store {
         let removed = |p: &Prev| p.removed_at.is_some_and(|x| x != 0);
         self.tx(|db| {
             let mut retained: BTreeMap<&str, usize> = skipped.iter().map(|s| (s.as_str(), 0)).collect();
+            let mut observed = retained.clone();
             let mut ev = db.prepare_cached("INSERT INTO inventory_events (ts, node_id, source, name, kind, from_version, to_version) VALUES (?, ?, ?, ?, ?, ?, ?)")?;
             let mut up = db.prepare_cached(
                 "INSERT INTO inventory (node_id, source, name, version, explicit, extra, first_seen, last_seen, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -93,6 +94,9 @@ impl Store {
                  first_seen = CASE WHEN inventory.removed_at IS NULL THEN inventory.first_seen ELSE excluded.first_seen END, removed_at = NULL",
             )?;
             for it in items {
+                if let Some(count) = observed.get_mut(it.source.as_str()) {
+                    *count += 1;
+                }
                 let old = prev.remove(&(it.source.clone(), it.name.clone()));
                 let first = match &old {
                     Some(o) if !removed(o) => o.first_seen,
@@ -140,7 +144,7 @@ impl Store {
             let state = if retained.is_empty() && warnings == 0 { "complete" } else { "partial" };
             self.set_meta(&format!("inventoryAttempt:{node_id}"), &json!({
                 "at": now, "state": state,
-                "implementation":implementation, "missing_sources":retained, "warnings":warnings,
+                "implementation":implementation, "missing_sources":retained, "observed_in_missing_sources":observed, "warnings":warnings,
             }))?;
             Ok(())
         })?;
@@ -249,7 +253,10 @@ mod tests {
         )
         .unwrap();
         let receipt = db.get_meta("inventoryAttempt:n").unwrap().unwrap();
-        assert_eq!(receipt, json!({"state":"partial","at":2000,"implementation":"rust","warnings":1,"missing_sources":{"bin":0,"brew":1}}));
+        assert_eq!(
+            receipt,
+            json!({"state":"partial","at":2000,"implementation":"rust","warnings":1,"missing_sources":{"bin":0,"brew":1},"observed_in_missing_sources":{"bin":0,"brew":1}})
+        );
         db.save_inventory("n", &[], 3000, &[]).unwrap();
         assert_eq!(db.get_meta("inventoryAttempt:n").unwrap().unwrap()["state"], "complete");
     }
