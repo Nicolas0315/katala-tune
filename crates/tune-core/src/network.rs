@@ -61,7 +61,16 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
     } else {
         let helper = if node.is_mac() { crate::live::NATIVE_REMOTE_MAC } else { crate::live::NATIVE_REMOTE };
         let suffix = if active { " --probe" } else { "" };
-        let command = format!("exec {helper} network-probe{suffix}");
+        let command = if node.is_windows() && collect::remote_shell(node) != collect::RemoteShell::Bash {
+            // Both OpenSSH shells accept this fixed launcher without Git Bash.
+            let script = format!(
+                r"$p=Join-Path $env:USERPROFILE '.katala-tune\bin\tune-agent.exe'; if (!(Test-Path -LiteralPath $p -PathType Leaf)) {{ exit 127 }}; & $p network-probe{suffix}; exit $LASTEXITCODE"
+            );
+            let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", crate::logs::base64(&utf16))
+        } else {
+            format!("exec {helper} network-probe{suffix}")
+        };
         runner.run("ssh", &collect::node_ssh_args(node, &command), None, TIMEOUT).await
     };
     let unsupported =
@@ -237,12 +246,19 @@ mod tests {
 
     #[tokio::test]
     async fn windows_fallback_only_after_capability_refusal() {
-        struct Legacy(Mutex<Vec<bool>>, i32);
+        struct Legacy(Mutex<Vec<bool>>, i32, bool);
         impl Runner for Legacy {
             fn run<'a>(&'a self, cmd: &'a str, args: &'a [String], input: Option<&'a [u8]>, timeout: Duration) -> RunFuture<'a> {
                 assert_eq!(cmd, "ssh");
                 assert!(timeout <= TIMEOUT);
                 self.0.lock().unwrap().push(input.is_some());
+                let command = args.last().unwrap();
+                if self.2 || input.is_some() {
+                    assert!(command.starts_with("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand "));
+                    assert!(command.bytes().all(|b| b.is_ascii_alphanumeric() || b" .-_=+/".contains(&b)));
+                } else {
+                    assert!(command.starts_with("exec ~/.katala-tune/bin/tune-agent.exe network-probe"));
+                }
                 let code = if let Some(payload) = input {
                     assert!(args.last().unwrap().contains("powershell.exe"));
                     assert!(payload.ends_with(b"\n"));
@@ -259,17 +275,21 @@ mod tests {
         for (code, expected) in
             [(0, vec![false]), (1, vec![false]), (255, vec![false]), (2, vec![false, true]), (126, vec![false, true]), (127, vec![false, true])]
         {
-            let runner = Legacy(Mutex::default(), code);
-            let row = check_one(&runner, &node("windows", false), true).await;
-            assert_eq!(*runner.0.lock().unwrap(), expected);
-            assert_eq!(
-                row["implementation"].as_str(),
-                match code {
-                    0 => Some("rust"),
-                    2 | 126 | 127 => Some("legacy_powershell"),
-                    _ => None,
-                }
-            );
+            for shell in ["bash", "powershell", "cmd"] {
+                let mut target = node("windows", false);
+                target.raw["ssh_shell"] = json!(shell);
+                let runner = Legacy(Mutex::default(), code, shell != "bash");
+                let row = check_one(&runner, &target, true).await;
+                assert_eq!(*runner.0.lock().unwrap(), expected);
+                assert_eq!(
+                    row["implementation"].as_str(),
+                    match code {
+                        0 => Some("rust"),
+                        2 | 126 | 127 => Some("legacy_powershell"),
+                        _ => None,
+                    }
+                );
+            }
         }
     }
 
