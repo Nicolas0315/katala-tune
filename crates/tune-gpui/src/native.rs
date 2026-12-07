@@ -34,7 +34,7 @@ use tune_core::engine::Engine;
 use tune_core::live::{Live, Owner, ProcessRoute, Stop};
 use tune_core::nodes;
 
-actions!(tune, [ReadMaintenancePlan]);
+actions!(tune, [ReadMaintenancePlan, ToggleNodeLive, InspectNodeLive]);
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = tune, no_json)]
 struct FilterFleet {
@@ -1298,32 +1298,31 @@ impl TuneApp {
             facts = facts.child(chip(format!("稼働 {}", model::uptime(u)), palette::muted()));
         }
         let on = self.live.on(id);
-        let toggle = {
-            let id = id.to_string();
-            div()
-                .id("live-toggle")
-                .px_3()
-                .py_1p5()
-                .rounded_md()
-                .text_sm()
-                .cursor_pointer()
-                .bg(if on { palette::crit() } else { palette::card() })
-                .border_1()
-                .border_color(palette::line())
-                .child(if on { "ライブを止める" } else { "ライブ（1 秒ごと）" })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |app, _, window, cx| {
-                        if app.live.on(&id) {
-                            app.live.stop(Stop::User);
-                        } else {
-                            app.live_start(&id, window);
-                        }
-                        cx.notify();
-                    }),
-                )
-        };
-        facts = facts.child(toggle);
+        let toggle = div()
+            .id("live-toggle")
+            .px_3()
+            .py_1p5()
+            .rounded_md()
+            .text_sm()
+            .cursor_pointer()
+            .bg(if on { palette::crit() } else { palette::card() })
+            .border_1()
+            .border_color(palette::line())
+            .child(if on { "ライブを止める (Alt+L)" } else { "ライブ（1 秒ごと）(Alt+L)" })
+            .on_mouse_down(MouseButton::Left, |_, window, cx| window.dispatch_action(Box::new(ToggleNodeLive), cx));
+        facts = facts.child(toggle).when(on, |row| {
+            row.child(
+                div()
+                    .id("live-readings")
+                    .px_3()
+                    .py_1p5()
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(palette::accent())
+                    .child("測定値を読む (Alt+D)")
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| window.dispatch_action(Box::new(InspectNodeLive), cx)),
+            )
+        });
         if n.os == "windows" && !matches!(n.health, Health::Excluded(_)) {
             facts = facts.child(
                 div()
@@ -1436,7 +1435,7 @@ impl TuneApp {
             let store = self.live_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             store.0.get(id).cloned().unwrap_or_default()
         };
-        let now = |v: Option<f64>| v.map_or("–".to_string(), |x| format!("{x:.0}%"));
+
         let status = if l.cpu.is_empty() { Some(format!("接続中… {}", l.detail.clone().unwrap_or_default())) } else { None };
         div()
             .flex()
@@ -1460,7 +1459,7 @@ impl TuneApp {
                             .flex_col()
                             .gap_1()
                             .child(div().text_xs().text_color(palette::muted()).child("CPU"))
-                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(now(l.latest_cpu))),
+                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(live_percent(l.latest_cpu))),
                     )
                     .child(trend(&l.cpu, 100.0, palette::accent(), 48.0)),
             )
@@ -1475,7 +1474,7 @@ impl TuneApp {
                             .flex_col()
                             .gap_1()
                             .child(div().text_xs().text_color(palette::muted()).child("メモリ使用"))
-                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(now(l.latest_mem))),
+                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(live_percent(l.latest_mem))),
                     )
                     .child(trend(&l.mem, 100.0, palette::warn(), 48.0)),
             )
@@ -1491,7 +1490,7 @@ impl TuneApp {
                                 .flex_col()
                                 .gap_1()
                                 .child(div().text_xs().text_color(palette::muted()).child("GPU 使用率"))
-                                .child(div().text_xl().font_weight(FontWeight::BOLD).child(now(l.latest_gpu))),
+                                .child(div().text_xl().font_weight(FontWeight::BOLD).child(live_percent(l.latest_gpu))),
                         )
                         .child(trend(&l.gpu, 100.0, palette::ok(), 48.0)),
                 )
@@ -2407,6 +2406,10 @@ impl TuneApp {
     }
 }
 
+fn live_percent(value: Option<f64>) -> String {
+    value.map_or_else(|| "–".into(), |value| format!("{value:.0}%"))
+}
+
 impl Render for TuneApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pending = self.gate.pending();
@@ -2465,6 +2468,32 @@ impl Render for TuneApp {
             .on_action(cx.listener(|app, _: &ReadGpuOnce, _, cx| {
                 if let Some(id) = app.selected.clone() {
                     app.collect(Kind::GpuReading, Some(id), cx);
+                }
+            }))
+            .on_action(cx.listener(|app, _: &ToggleNodeLive, window, cx| {
+                if let Some(id) = app.selected.clone() {
+                    if app.live.on(&id) {
+                        app.live.stop(Stop::User);
+                    } else {
+                        app.live_start(&id, window);
+                    }
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|app, _: &InspectNodeLive, window, cx| {
+                if let Some(id) = app.selected.as_ref().filter(|id| app.live.on(id)) {
+                    let store = app.live_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(node) = store.0.get(id) else { return };
+                    let title = format!("{id} のライブ測定値");
+                    let detail = format!(
+                        "CPU: {}\nメモリ: {}\nGPU: {}\nCPU の直近の測定数: {}",
+                        live_percent(node.latest_cpu),
+                        live_percent(node.latest_mem),
+                        live_percent(node.latest_gpu),
+                        node.cpu.len()
+                    );
+                    drop(store);
+                    drop(window.prompt(gpui::PromptLevel::Info, &title, Some(&detail), &["閉じる"], cx));
                 }
             }))
             .on_action(cx.listener(|app, _: &ReadMaintenancePlan, _, cx| {
@@ -2911,6 +2940,8 @@ pub fn run(options: startup::Options) {
     application.run(move |cx: &mut App| {
         input::bind_keys(cx);
         cx.bind_keys([
+            KeyBinding::new("alt-l", ToggleNodeLive, Some("NodeDetail && !SearchInput")),
+            KeyBinding::new("alt-d", InspectNodeLive, Some("NodeDetail && !SearchInput")),
             KeyBinding::new("alt-m", ReadMaintenancePlan, Some("NodeDetail && !SearchInput")),
             KeyBinding::new("alt-down", NextPage, Some("Browser")),
             KeyBinding::new("alt-up", PreviousPage, Some("Browser")),
