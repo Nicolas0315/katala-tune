@@ -6,12 +6,14 @@
 //! - ネットワーク: getifaddrs の en* の if_data（utun・bridge などは同じ通信を二重に数えるので除く）
 //! - プロセス: 自分のプロセスは libproc で毎回。root や他のユーザーのプロセスは libproc では読めないので、
 //!   setuid の /bin/ps を PS_EVERY 秒ごとに読む（Python 版と同じ間隔）
-//! - 電力・GPU: 任意の macmon があるときだけ 1 子プロセス（`macmon pipe`）を読む。終わるときに子も止める
+//! - 電力・GPU: 任意の macmon の計測値を利用。Apple GPU の使用率がないときは IOKit から直接読む。
 //!
 //! 取り出すのは数と、上位プロセスの PID・実行ファイル名・アプリ名だけ（引数・環境・パス・ファイルの中身は出さない）。
 //! 丸めは Python の round と同じ（小数は正確な値の偶数丸め、整数は偶数丸め）。Python 版との突き合わせは
 //! この下のテストと tests/live_mac_parity.rs。
 #![allow(unsafe_code)] // sysctl・mach・libproc・getifaddrs・IOKit・CoreFoundation の呼び出しだけ。前提は各所に書く
+
+mod gpu_utilization;
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -860,6 +862,10 @@ impl Drop for Macmon {
 
 /// GPU の欄を live_mac.py と同じに埋める（macmon が無ければ欠測の印だけ）
 pub fn fill_gpu(s: &mut Map<String, Value>, apple: bool, t: i64) {
+    gpu_rows(s, apple, t, |_| {});
+}
+
+fn gpu_rows(s: &mut Map<String, Value>, apple: bool, t: i64, enrich: impl FnOnce(&mut Vec<Value>)) {
     if !s.contains_key("gpu") {
         s.insert("gpu".into(), json!([]));
         s.insert("power".into(), json!({"available": false}));
@@ -868,8 +874,9 @@ pub fn fill_gpu(s: &mut Map<String, Value>, apple: bool, t: i64) {
     if gpus.is_empty() {
         gpus.push(json!({"name": if apple { "Apple GPU" } else { "GPU" }, "source": "sysctl hw.optional.arm64"}));
     }
-    for g in gpus.iter_mut().filter_map(Value::as_object_mut) {
-        g.insert("adapter_index".into(), json!(0));
+    enrich(gpus);
+    for (index, g) in gpus.iter_mut().filter_map(Value::as_object_mut).enumerate() {
+        g.insert("adapter_index".into(), json!(index));
         g.insert("memory_kind".into(), json!(if apple { "unified" } else { "unknown" }));
         g.insert("memory_status".into(), json!(if apple { "not-applicable" } else { "unsupported" }));
         g.insert(
@@ -891,6 +898,7 @@ pub struct Sampler {
     disk: Option<Disk>,
     procs: Option<Procs>,
     monitor: Option<Macmon>,
+    accelerators: Option<gpu_utilization::Accelerators>,
     cpu_prev: Option<Ticks>,
     net_prev: Option<NetBytes>,
     disk_prev: DiskBytes,
@@ -919,10 +927,12 @@ impl Sampler {
             }
         };
         let disk_prev = disk.as_mut().ok().map(|d| d.bytes(t0)).unwrap_or_default();
+        let apple = sysctl::<i32>("hw.optional.arm64") == Some(1);
         let mut s = Sampler {
             a: a.clone(),
             host,
-            apple: sysctl::<i32>("hw.optional.arm64") == Some(1),
+            apple,
+            accelerators: if apple { gpu_utilization::Accelerators::open() } else { None },
             errors,
             disk: disk.ok(),
             procs,
@@ -945,7 +955,7 @@ impl Sampler {
             "disk": self.disk.is_some(),
             "net": self.net_prev.is_some(),
             "procs": self.procs.is_some(),
-            "gpu": self.monitor.is_some(),
+            "gpu": self.monitor.is_some() || self.accelerators.is_some(),
         });
         json!({
             "type": "hello",
@@ -974,7 +984,7 @@ impl Sampler {
             s.extend(m);
         }
         // 明示的な欠測。以前の GPU 値を画面に残さない
-        fill_gpu(&mut s, self.apple, t);
+        gpu_rows(&mut s, self.apple, t, |gpus| gpu_utilization::enrich(gpus, self.accelerators.as_ref()));
 
         let cur = self.cpu_prev.as_ref().and_then(|_| cpu_ticks(self.host));
         let (cpu, cores) = cpu_pct(self.cpu_prev.as_ref(), cur.as_ref());
