@@ -678,14 +678,16 @@ mod tests {
         let f = Fixture(std::env::temp_dir().join(format!("tune-ui-maintenance-{}-{}", std::process::id(), tune_core::db::now_ms())));
         std::fs::create_dir_all(&f.0).unwrap();
         let config = f.0.join("nodes.json");
-        std::fs::write(&config, json!({"nodes":[{"id":"fixture","os":"macos","local":true}]}).to_string()).unwrap();
+        std::fs::write(&config, json!({"nodes":[{"id":"fixture","os":"macos","alias":"fixture.invalid"}]}).to_string()).unwrap();
         let engine = Engine::open(config.clone(), f.0.join("data"), Arc::new(NoHost)).unwrap();
-        std::fs::write(&config, json!({"nodes":[{"id":"fixture","os":"macos","local":true,"capabilities":false}]}).to_string()).unwrap();
-        for ids in [None, Some(vec![]), Some(vec!["fixture".into(), "other".into()]), Some(vec!["unknown".into()]), Some(vec!["fixture".into()])] {
+        std::fs::write(&config, json!({"nodes":[{"id":"fixture","os":"macos","alias":"fixture.invalid","capabilities":false}]}).to_string()).unwrap();
+        for ids in [None, Some(vec![]), Some(vec!["fixture".into(), "other".into()]), Some(vec!["unknown".into()])] {
             let result = run(engine.clone(), Kind::Maintenance, ids, Progress::default()).await;
             assert_eq!(result.failed, 1);
             assert!(result.maintenance.is_none());
         }
+        let denied = run(engine, Kind::Maintenance, Some(vec!["fixture".into()]), Progress::default()).await;
+        assert!(denied.copy_text().contains("台帳で firmware 調査を停止しています"));
     }
     struct NetworkFake;
     impl tune_core::collect::Runner for NetworkFake {
