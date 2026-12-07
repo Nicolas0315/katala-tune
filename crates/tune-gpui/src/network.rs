@@ -212,7 +212,7 @@ mod tests {
         for private in ["192.0.2.33", "fixture-private-ssid", "resolver.fixture.invalid", "fixture-private-body"] {
             assert!(!result.detail.contains(private));
         }
-        assert_eq!(*calls.lock().unwrap(), ["/usr/bin/python3"]);
+        assert_eq!(*calls.lock().unwrap(), ["/bin/sh"]);
     }
     #[test]
     fn null_flags_and_windows_zero_interfaces_are_not_filled_with_success() {

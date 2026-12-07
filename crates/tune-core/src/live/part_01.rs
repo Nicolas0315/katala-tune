@@ -671,7 +671,7 @@ pub(super) fn native_args(o: &Opts) -> Vec<String> {
 
 /// GPUI は束縛済み data/bin だけ。未束縛の CLI/Tauri は従来どおり
 /// アプリの隣、無ければ helpers の namespace を探す。
-pub(super) fn local_native() -> Option<PathBuf> {
+pub(crate) fn local_native() -> Option<PathBuf> {
     let name = crate::helpers::exe("tune-agent");
     if let Some(bin) = crate::helpers::bound_bin_dir() {
         let native = bin.join(&name);
