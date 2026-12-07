@@ -117,6 +117,12 @@ pub struct Panel {
     pub note: String,
 }
 
+/// Keep the selected peer only while the complete registration still matches.
+pub fn link_selection(previous: Option<&Panel>, index: Option<usize>, next: Option<&Panel>) -> Option<usize> {
+    let peer = previous?.rows.get(index?)?.agent.as_ref()?;
+    next?.rows.iter().position(|row| row.agent.as_ref() == Some(peer))
+}
+
 fn scalar(v: &Value) -> String {
     match v {
         Value::String(s) if !s.is_empty() => s.clone(),
@@ -1167,6 +1173,28 @@ mod tests {
     }
     fn text(panel: &Panel) -> String {
         format!("{panel:?}")
+    }
+
+    #[test]
+    fn link_selection_never_moves_to_a_different_registration() {
+        use tune_link::{
+            keys::DeviceKeys,
+            peers::{Peer, Role},
+        };
+        let make = |name| Peer { role: Role::Agent, card: DeviceKeys::generate().unwrap().card(name), paired_at: 1, addr: Some("127.0.0.1:47231".into()) };
+        let (a, b) = (make("a"), make("b"));
+        let list = |peers: Vec<Peer>| {
+            let mut p = Panel { facts: vec![], rows: vec![], note: String::new() };
+            for peer in peers {
+                row(&mut p, peer.name(), "", "", Tone::Normal);
+                p.rows.last_mut().unwrap().agent = Some(peer);
+            }
+            p
+        };
+        let old = list(vec![a.clone(), b.clone()]);
+        assert_eq!(link_selection(Some(&old), Some(0), Some(&list(vec![b.clone()]))), None);
+        assert_eq!(link_selection(Some(&old), Some(0), Some(&list(vec![b, a.clone()]))), Some(1));
+        assert_eq!(link_selection(Some(&old), Some(0), Some(&list(vec![Peer { paired_at: 2, ..a }]))), None);
     }
 
     #[test]
