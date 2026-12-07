@@ -817,7 +817,7 @@ fn ai_summary(v: &Value, p: &mut Panel) {
                 "部分取込"
             } else if n["enabled"] == false {
                 "対象外"
-            } else if n["last_ok_at"].is_null() && n["count"].as_u64().unwrap_or(0) == 0 {
+            } else if n["last_ok_at"].is_null() {
                 "未取込"
             } else {
                 "保存済み"

@@ -276,6 +276,10 @@ fn windows_remote_command() -> (String, Vec<u8>) {
     (remote, input)
 }
 
+pub(crate) fn implementation(report: &Value) -> Option<&str> {
+    report["implementation"].as_str().filter(|s| matches!(*s, "rust" | "legacy_python" | "legacy_powershell"))
+}
+
 /// 調査の出力を結果の形にする（inventoryNode の後半）
 pub fn parse_result(node_id: &str, res: &RunResult, wall_s: f64) -> Value {
     let data = last_json_line(&res.out).filter(|d| d.get("items").is_some_and(Value::is_array));
@@ -291,7 +295,11 @@ pub fn parse_result(node_id: &str, res: &RunResult, wall_s: f64) -> Value {
     };
     let items: Vec<Value> = normalize_items(js::arr(data.get("items"))).iter().map(Item::to_json).collect();
     let or_empty = |k: &str| data.get(k).filter(|v| js::truthy(Some(v))).cloned().unwrap_or_else(|| json!([]));
-    json!({ "node_id": node_id, "ok": true, "items": items, "errors": or_empty("errors"), "failedSources": or_empty("failed_sources"), "wall_s": wall_s, "at": now_ms() })
+    let mut result = json!({ "node_id": node_id, "ok": true, "items": items, "errors": or_empty("errors"), "failedSources": or_empty("failed_sources"), "wall_s": wall_s, "at": now_ms() });
+    if let Some(route) = implementation(&data) {
+        result["implementation"] = json!(route);
+    }
+    result
 }
 
 /// 結果の items を保存用の形に戻す

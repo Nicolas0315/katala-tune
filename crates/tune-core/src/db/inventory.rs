@@ -57,7 +57,7 @@ impl Store {
 
     pub(crate) fn save_inventory_report(&self, node_id: &str, items: &[Item], now: i64, skip_sources: &[String], report: &Value) -> Result<InventorySaved> {
         let warnings = report["errors"].as_array().map_or(0, Vec::len);
-        let implementation = report["implementation"].as_str().filter(|s| matches!(*s, "rust" | "legacy_python" | "legacy_powershell"));
+        let implementation = crate::inventory::implementation(report);
         let mut prev_order: Vec<(String, String)> = Vec::new();
         let mut prev: HashMap<(String, String), Prev> = HashMap::new();
         {
@@ -220,6 +220,20 @@ mod tests {
         let ev: Vec<String> =
             db.inventory_events(200).unwrap().iter().map(|e| format!("{}:{}", e["kind"].as_str().unwrap(), e["name"].as_str().unwrap())).collect();
         assert_eq!(ev, ["added:b", "removed:b", "added:c", "updated:a"]);
+    }
+
+    #[test]
+    fn inventory_report_persists_only_known_collector_routes() {
+        let db = Store::open_in_memory().unwrap();
+        for route in ["rust", "legacy_python", "legacy_powershell", "unrecognized"] {
+            let wire = json!({"items":[], "implementation":route});
+            let report = crate::inventory::parse_result("n", &crate::collect::RunResult { code: Some(0), out: wire.to_string(), err: String::new() }, 0.0);
+            db.save_inventory_report("n", &[], 1000, &[], &report).unwrap();
+            let stored = db.get_meta("inventoryAttempt:n").unwrap().unwrap();
+            let expected = (route != "unrecognized").then_some(route);
+            assert_eq!(report["implementation"].as_str(), expected);
+            assert_eq!(stored["implementation"].as_str(), expected);
+        }
     }
 
     #[test]
