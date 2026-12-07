@@ -270,6 +270,17 @@ mod tests {
         assert!(!v.to_string().contains("other-fixture"));
     }
     #[test]
+    fn suppressed_system_warnings_do_not_advance_the_last_retained_record() {
+        let retained = Event { level: 3, provider: "display".into(), ..event(15, 100, 101) };
+        let ignored = Event { level: 3, provider: "fixture-other-provider".into(), ..event(16, 101, 102) };
+        assert!(include_system_event(&retained));
+        assert!(!include_system_event(&ignored));
+        let report = system_events(&mut Fixture([Ok(vec![ignored, retained])].into()), true, 14);
+        assert_eq!(report["cursor"], "15");
+        assert_eq!(report["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(report["rows"][0]["uid"], "15");
+    }
+    #[test]
     fn security_rechecks_anchor_after_read_and_keeps_cursor_on_permission_loss() {
         let v = security_events(&mut Fixture([Ok(vec![event(5, 50, 4624)]), Ok(vec![event(9, 90, 4625)]), Err("no-permission")].into()), 5, 50);
         assert_eq!(v["cursor"], "5:50");
