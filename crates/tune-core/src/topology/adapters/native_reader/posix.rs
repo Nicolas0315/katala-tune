@@ -190,6 +190,7 @@ pub fn read(input: &[u8], started: Instant, outer: Duration, git: GitLifecycle) 
         source_allowlist: Some(r.source_allowlist),
         python_program: String::new(),
         windows_reader_program: None,
+        windows_native_artifacts: None,
         git_program: Some(r.git_program.unwrap_or_else(|| "/usr/bin/git".into())),
         observed_at_ms: r.observed_at_ms,
         limits: r.limits,

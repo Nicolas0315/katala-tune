@@ -68,6 +68,10 @@ pub fn main(entry: &str, arguments: &[String], started: Instant) -> ExitCode {
                     let (program, hash) = artifact.as_ref().ok_or(ReaderError)?;
                     native_execution::supervise(&request, &body, end, std::path::Path::new(program), hash)?
                 }
+                "topology-verify-remote" => {
+                    let (program, hash) = artifact.as_ref().ok_or(ReaderError)?;
+                    native_execution::verify_remote(&request, &body, end, std::path::Path::new(program), hash)?
+                }
                 "topology-verify" => {
                     let (program, hash) = artifact.as_ref().ok_or(ReaderError)?;
                     native_execution::verify(&request, &body, end, std::path::Path::new(program), hash)?
