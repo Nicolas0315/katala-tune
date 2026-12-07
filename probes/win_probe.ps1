@@ -75,8 +75,8 @@ function NsErr($e) {
 # -Property keeps the provider from computing every counter (about 1s each for these two classes on some machines).
 $physicalMemory = $null # standalone physical memory
 $physicalMemoryNative = $null -ne $physicalMemory
-$osFields = @('Caption','BuildNumber','LastBootUpTime','TotalVirtualMemorySize','FreeVirtualMemory')
-if ($null -eq $physicalMemory) { $osFields += 'TotalVisibleMemorySize','FreePhysicalMemory' }
+$osFields = @("Caption","BuildNumber","LastBootUpTime","TotalVirtualMemorySize","FreeVirtualMemory")
+if ($null -eq $physicalMemory) { $osFields += "TotalVisibleMemorySize","FreePhysicalMemory" }
 $os = Get-CimInstance Win32_OperatingSystem -Property $osFields
 if ($null -eq $physicalMemory) {
   $physicalMemory = @{ total_gb = (R1 ($os.TotalVisibleMemorySize / 1MB)); free_gb = (R1 ($os.FreePhysicalMemory / 1MB)); available_pct = (R1 ($os.FreePhysicalMemory / $os.TotalVisibleMemorySize * 100)) }
