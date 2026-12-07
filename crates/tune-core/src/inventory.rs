@@ -2,6 +2,9 @@
 //! 機体をまたいだ一覧（機体×道具）にする。読み取り専用。調査は probes/mac_inventory.py・probes/win_inventory.ps1
 //! （インストール先を直接読むだけ。パッケージマネージャもネットワークも使わない）。
 
+mod native;
+pub use native::valid_native_report;
+
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
