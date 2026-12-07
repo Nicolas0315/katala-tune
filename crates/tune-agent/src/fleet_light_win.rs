@@ -36,60 +36,63 @@ const EXEMPT: [&str; 16] = [
 ];
 
 #[allow(unsafe_code)]
+fn rows(svc: &IWbemServices, sql: &str, until: Instant, mut visit: impl FnMut(IWbemClassObject) -> Result<(), &'static str>) -> Result<(), &'static str> {
+    let rows =
+        unsafe { svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None) }.map_err(wmi_error)?;
+    while Instant::now() < until {
+        let mut batch = [const { None }; 16];
+        let mut count = 0;
+        let status = unsafe { rows.Next(500, &mut batch, &mut count) };
+        status.ok().map_err(wmi_error)?;
+        for row in batch.into_iter().take(count as usize) {
+            visit(row.ok_or("empty process record")?)?;
+        }
+        if status.0 == WBEM_S_FALSE.0 {
+            return Ok(());
+        }
+    }
+    Err("timeout")
+}
+
+#[allow(unsafe_code)]
+fn field(row: &IWbemClassObject, name: &str) -> Option<VARIANT> {
+    let name: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
+    let mut value = VARIANT::default();
+    unsafe { row.Get(PCWSTR(name.as_ptr()), 0, &mut value, None, None) }.ok()?;
+    Some(value)
+}
+
 fn process_counts() -> Result<Fields, &'static str> {
     let until = Instant::now() + Duration::from_secs(8);
     with_local_cim(|svc| {
         let mut counts = Vec::new();
         let mut processes = HashMap::new();
-        // Keep command lines out of the general process enumeration.
-        for (sql, is_herdr) in
-            [("SELECT Name,ProcessId,ParentProcessId FROM Win32_Process", false), ("SELECT CommandLine FROM Win32_Process WHERE Name='herdr.exe'", true)]
-        {
-            let rows = unsafe { svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None) }
-                .map_err(wmi_error)?;
-            let mut servers = Some(0u64);
-            loop {
-                if Instant::now() >= until {
-                    return Err("timeout");
-                }
-                let mut batch = [const { None }; 16];
-                let mut n = 0;
-                let status = unsafe { rows.Next(500, &mut batch, &mut n) };
-                status.ok().map_err(wmi_error)?;
-                for row in batch.into_iter().take(n as usize).flatten() {
-                    let field = |key: &str| {
-                        let key: Vec<u16> = key.encode_utf16().chain(Some(0)).collect();
-                        let mut value = VARIANT::default();
-                        unsafe { row.Get(PCWSTR(key.as_ptr()), 0, &mut value, None, None) }.ok()?;
-                        Some(value)
-                    };
-                    if is_herdr {
-                        let matched =
-                            field("CommandLine").and_then(|v| BSTR::try_from(&v).ok()).map(|v| v.to_string().to_ascii_lowercase().contains(" server"));
-                        servers = servers.zip(matched).map(|(total, yes)| total + u64::from(yes));
-                    } else {
-                        let number = |k| field(k).and_then(|v| u32::try_from(&v).ok());
-                        let name = field("Name").and_then(|v| BSTR::try_from(&v).ok()).ok_or("name")?.to_string().to_ascii_lowercase();
-                        processes.insert(number("ProcessId").ok_or("pid")?, (number("ParentProcessId").ok_or("ppid")?, name));
-                    }
-                }
-                if status.0 == WBEM_S_FALSE.0 {
-                    break;
-                }
-            }
-            if is_herdr {
-                if let Some(count) = servers {
-                    counts.push(("herdr_servers", count));
-                }
-            }
+        let snapshot = rows(svc, "SELECT Name,ProcessId,ParentProcessId FROM Win32_Process", until, |row| {
+            let number = |k| field(&row, k).and_then(|v| u32::try_from(&v).ok());
+            let name = field(&row, "Name").and_then(|v| BSTR::try_from(&v).ok()).ok_or("name")?.to_string().to_ascii_lowercase();
+            processes.insert(number("ProcessId").ok_or("pid")?, (number("ParentProcessId").ok_or("ppid")?, name));
+            Ok(())
+        });
+        if snapshot.is_ok() {
+            let count = |predicate: &dyn Fn(&(u32, String)) -> bool| processes.values().filter(|p| predicate(p)).count() as u64;
+            counts.extend([
+                ("procs", processes.len() as u64),
+                ("orphans", count(&|(parent, name)| *parent != 0 && !processes.contains_key(parent) && !EXEMPT.contains(&name.as_str()))),
+                ("codex_procs", count(&|(_, n)| n.starts_with("codex"))),
+                ("claude_procs", count(&|(_, n)| n == "claude.exe")),
+            ]);
         }
-        let count = |predicate: &dyn Fn(&(u32, String)) -> bool| processes.values().filter(|p| predicate(p)).count() as u64;
-        counts.extend([
-            ("procs", processes.len() as u64),
-            ("orphans", count(&|(parent, name)| *parent != 0 && !processes.contains_key(parent) && !EXEMPT.contains(&name.as_str()))),
-            ("codex_procs", count(&|(_, n)| n.starts_with("codex"))),
-            ("claude_procs", count(&|(_, n)| n == "claude.exe")),
-        ]);
+        // Keep command lines out of the general process enumeration. Failure
+        // reading a restricted herdr process leaves the other counts intact.
+        let mut servers = 0;
+        let read = rows(svc, "SELECT CommandLine FROM Win32_Process WHERE Name='herdr.exe'", until, |row| {
+            let value = field(&row, "CommandLine").and_then(|v| BSTR::try_from(&v).ok()).ok_or("unavailable command line")?;
+            servers += u64::from(value.to_string().to_ascii_lowercase().contains(" server"));
+            Ok(())
+        });
+        if read.is_ok() {
+            counts.push(("herdr_servers", servers));
+        }
         Ok(counts)
     })
 }
@@ -148,6 +151,10 @@ fn tcp_counts() -> Option<Fields> {
 
 #[allow(unsafe_code)]
 pub fn report() {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(30));
+        std::process::exit(124);
+    });
     let mut failures = HashSet::new();
     println!("fleet_light_windows_health_v1");
     println!("KV host={}", gethostname::gethostname().to_string_lossy());
@@ -155,6 +162,9 @@ pub fn report() {
     for (name, data) in [("process", process_counts().ok()), ("tcp", tcp_counts()), ("windows", hung_windows().map(|v| vec![("hung_windows", v)]))] {
         match data {
             Some(values) => {
+                if name == "process" && !values.iter().any(|v| v.0 == "procs") {
+                    failures.insert("process");
+                }
                 if name == "process" && !values.iter().any(|v| v.0 == "herdr_servers") {
                     failures.insert("herdr");
                 }
