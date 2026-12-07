@@ -748,9 +748,10 @@ def netsec():
 def main():
     t0 = time.time()
     network = "nonet" not in sys.argv[1:]
+    native_system = "--native-system" in sys.argv[1:]
     with ThreadPoolExecutor(max_workers=12) as ex:
         f_cpu = ex.submit(cpu_busy)
-        f_mem = ex.submit(memory)
+        f_mem = None if native_system else ex.submit(memory)
         f_ps = ex.submit(processes)
         f_ct = ex.submit(containers)
         f_pw = ex.submit(power)
@@ -762,13 +763,13 @@ def main():
         f_dirs = [ex.submit(dir_size_gb, d) for d in CACHE_DIRS]
         f_ns = ex.submit(netsec) if network else None
         # 他の調査と並べると計測が乱れるので、ベンチは最後に単独で回す
-        boot = re.search(r"sec = (\d+)", sysctl("kern.boottime"))
         data_vol = "/System/Volumes/Data" if os.path.exists("/System/Volumes/Data") else "/"
         f_avail = ex.submit(important_available, data_vol)
         du = shutil.disk_usage(data_vol)
-        result = {
-            "probe": "mac", "probe_version": 2,
-            "host": {
+        result = {"probe": "mac", "probe_version": 2}
+        if not native_system:
+            boot = re.search(r"sec = (\d+)", sysctl("kern.boottime"))
+            result["host"] = {
                 "hostname": socket.gethostname(),
                 "os": "macOS " + run(["sw_vers", "-productVersion"]).strip(),
                 "model": sysctl("hw.model"),
@@ -777,15 +778,15 @@ def main():
                 "p_cores": int(sysctl("hw.perflevel0.logicalcpu") or 0),
                 "e_cores": int(sysctl("hw.perflevel1.logicalcpu") or 0),
                 "uptime_h": round((time.time() - int(boot.group(1))) / 3600, 1) if boot else None,
-            },
-            "load": [round(x, 2) for x in os.getloadavg()],
-        }
+            }
+            result["load"] = [round(x, 2) for x in os.getloadavg()]
         eff = f_avail.result() or du.free
         # free_* は実効の空き（自動で空く分を含む）。raw_free_gb は statvfs の値
         result["disk"] = [{"mount": "/", "total_gb": round(du.total / 2**30), "free_gb": round(eff / 2**30),
                            "free_pct": round(eff / du.total * 100, 1), "raw_free_gb": round(du.free / 2**30)}]
         result["cpu_busy"] = f_cpu.result()
-        result["memory"] = f_mem.result()
+        if f_mem is not None:
+            result["memory"] = f_mem.result()
         result["processes"] = f_ps.result()
         result["containers"] = f_ct.result()
         result["power"] = f_pw.result()
