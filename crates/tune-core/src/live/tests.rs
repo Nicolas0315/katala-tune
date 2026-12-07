@@ -662,8 +662,9 @@ impl Route for InMemoryRoute {
 fn native_live_keeps_stdin_open_without_sending_a_sampler_script() {
     for (os, path) in [("macos", NATIVE_REMOTE_MAC), ("windows", NATIVE_REMOTE)] {
         let mut n = node("demo", os);
-        let legacy = launch(&n, &Opts::default()).unwrap();
-        assert!(!legacy.stdin.is_empty());
+        let auto = launch(&n, &Opts::default()).unwrap();
+        assert!(auto.keep_stdin);
+        assert_eq!(auto.stdin.is_empty(), os == "macos");
         n.raw["live_sampler"] = json!("native");
         let direct = launch(&n, &Opts::default()).unwrap();
         assert!(direct.keep_stdin && direct.stdin.is_empty());
