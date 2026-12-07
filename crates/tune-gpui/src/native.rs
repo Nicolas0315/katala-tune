@@ -751,6 +751,7 @@ impl TuneApp {
 
     fn navigate(&mut self, page: Page, selected: Option<String>, cx: &mut Context<Self>) {
         if self.selected != selected || self.page != page {
+            self.detail_scroll = gpui::ScrollHandle::new();
             self.live.stop(Stop::User);
         }
         self.live_notice = None;
