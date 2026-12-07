@@ -109,15 +109,19 @@ pub(crate) fn report() {
     println!("fleet_light_windows_network_v1");
     let until = Instant::now() + BUDGET;
     let (tx, rx) = mpsc::channel();
-    let cim = tx.clone();
-    std::thread::spawn(move || {
-        let _ = tune_windows_metrics::wmi::with_standard_cim(|svc| {
-            // GetTcp[6]Table2 omits bound-but-unconnected endpoints.
-            let _ = cim.send(("bound", json!(count(svc, "SELECT State FROM MSFT_NetTCPConnection WHERE State=100", until))));
-            let _ = cim.send(("adapters", json!(adapters(svc, until))));
-            let _ = cim.send(("dns", json!(count(svc, "SELECT Type FROM MSFT_DNSClientCache", until))));
-            Ok(())
+    // These providers are independent. A blocked TCP or DNS provider must not
+    // consume the budget for the interfaces or discard already observed rows.
+    for (key, query) in [("bound", "SELECT State FROM MSFT_NetTCPConnection WHERE State=100"), ("dns", "SELECT Type FROM MSFT_DNSClientCache")] {
+        let sender = tx.clone();
+        std::thread::spawn(move || {
+            let n = tune_windows_metrics::wmi::with_standard_cim(|svc| Ok(count(svc, query, until))).ok().flatten();
+            let _ = sender.send((key, json!(n)));
         });
+    }
+    let interfaces = tx.clone();
+    std::thread::spawn(move || {
+        let records = tune_windows_metrics::wmi::with_standard_cim(|svc| Ok(adapters(svc, until))).ok().flatten();
+        let _ = interfaces.send(("adapters", json!(records)));
     });
     let sockets = tx.clone();
     std::thread::spawn(move || {
@@ -145,7 +149,7 @@ pub(crate) fn report() {
 fn speed(bps: u64) -> String {
     for (scale, unit) in [(1_000_000_000_000, "Tbps"), (1_000_000_000, "Gbps"), (1_000_000, "Mbps"), (1000, "Kbps")] {
         if bps >= scale {
-            return if bps % scale == 0 { format!("{} {unit}", bps / scale) } else { format!("{:.1} {unit}", bps as f64 / scale as f64) };
+            return if bps.is_multiple_of(scale) { format!("{} {unit}", bps / scale) } else { format!("{:.1} {unit}", bps as f64 / scale as f64) };
         }
     }
     format!("{bps} bps")
