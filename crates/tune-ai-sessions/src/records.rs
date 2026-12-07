@@ -251,9 +251,9 @@ mod tests {
     #[test]
     fn home_is_redacted_at_component_boundaries_and_suffix_spelling_is_preserved() {
         let (home, example, other) = if cfg!(windows) {
-            (r"C:\Users\Demo", r"C:\Users\demo/Mixed", r"C:\Users\Demo2\test")
+            (r"C:\FixtureRoot\Demo", r"C:\FixtureRoot\demo/Mixed", r"C:\FixtureRoot\Demo2\test")
         } else {
-            ("/users/demo", "/users/demo/Mixed", "/users/demo2/test")
+            ("/fixture-root/demo", "/fixture-root/demo/Mixed", "/fixture-root/demo2/test")
         };
         let mut row = record("claude", "claude:test.jsonl");
         for (raw, expected) in [(home, "~"), (example, "~/Mixed"), (other, other)] {
