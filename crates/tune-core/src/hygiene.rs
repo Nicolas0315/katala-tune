@@ -1,5 +1,5 @@
 //! リポジトリの衛生監査（lib/hygiene.js と同じ）: 各機体の開発リポジトリの dirty・未 push・stash・ghq のパスと origin の不一致を、
-//! 読み取り専用で集める。調査は probes/repo_hygiene.py（git の読み取りコマンドだけ。fetch しない・内容や差分を読まない・stderr を捨てる）。
+//! 読み取り専用で集める。調査は tune-repo-hygiene（git の読み取りコマンドだけ。fetch しない・内容や差分を読まない・stderr を捨てる）。
 //! 台帳の機体ごとの設定: "repo_hygiene": false で対象外（書いていなければ共用機は対象外）、"repo_roots": ["~/work"] で ghq root のほかの置き場を足す。
 //! 保存はしない（アプリの分析・自動スキャンには入っていない。`tune hygiene` から呼ぶ）。結果は JS 版と同じ（tests/parity_hygiene.rs）。
 
@@ -10,13 +10,11 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::ai_sessions::{NO_PYTHON, missing_python, run_python};
-use crate::collect::last_json_line;
+use crate::collect;
+
 use crate::db::now_ms;
 use crate::js::{self, Obj};
 use crate::nodes::Node;
-
-pub const PROBE: &str = include_str!("../../../probes/repo_hygiene.py");
 
 const DAY: i64 = 86_400;
 const STALE_DIRTY_DAYS: i64 = 7;
@@ -58,8 +56,8 @@ fn clamp(v: Option<&Value>, lo: i64, hi: i64, d: i64) -> i64 {
     int(v).map_or(d, |n| n.clamp(lo, hi))
 }
 
-/// 調査スクリプトに上限と置き場を埋め込む。数と文字列だけなので、JSON がそのまま Python の辞書として読める
-pub fn script(opts: &Value) -> String {
+/// Normalize dashboard/CLI options before sending a data-only request to one collector.
+pub fn options(opts: &Value) -> Value {
     let g = |k: &str| js::get(Some(opts), k);
     let roots: Vec<Value> = js::arr(g("roots")).iter().filter(|r| r.as_str().is_some_and(|s| !js::trim(s).is_empty())).take(8).cloned().collect();
     let mut lit = Map::new();
@@ -70,18 +68,47 @@ pub fn script(opts: &Value) -> String {
     if let Some(r) = text(g("ghq_root")).filter(|s| !js::trim(s).is_empty()) {
         lit.insert("ghq_root".into(), r.into());
     }
-    let line = format!("KT_OPTS = {}", Value::Object(lit));
-    let mut out = String::with_capacity(PROBE.len() + line.len());
-    for (i, l) in PROBE.split('\n').enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        out.push_str(if l.starts_with("KT_OPTS = {}") { &line } else { l });
-    }
-    out
+    Value::Object(lit)
 }
 
-/// 1台を調べる（この機体ならローカル、ほかは ssh で標準入力へ）。opts は [`script`] と同じ（roots は台帳の repo_roots を足す）
+pub async fn local_from_stdin() -> Result<Value, String> {
+    let o = tune_repo_hygiene::Options::stdin()?;
+    Ok(tune_repo_hygiene::collect(o, &collect::PATH.to_string_lossy()).await)
+}
+
+async fn observe(node: &Node, opts: &Value, timeout: Duration) -> Result<Value, &'static str> {
+    let input = serde_json::to_vec(opts).map_err(|_| "invalid_hygiene_options")?;
+    let request = tune_repo_hygiene::Options::decode(&input)?;
+    if node.local {
+        return Ok(tune_repo_hygiene::collect(request, &collect::PATH.to_string_lossy()).await);
+    }
+    if let Some(refusal) = collect::fixed_command_refusal(node) {
+        return Err(refusal.token());
+    }
+    let remote = if node.is_mac() {
+        "exec ~/.katala-tune/bin/tune hygiene-local".to_owned()
+    } else if collect::remote_shell(node) == collect::RemoteShell::PowerShell {
+        let script = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; if (!(Test-Path -LiteralPath $p -PathType Leaf)){exit 127}; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::InputEncoding; [Console]::In.ReadToEnd() | & $p repo-hygiene; exit $LASTEXITCODE"#;
+        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", crate::logs::base64(&bytes))
+    } else {
+        format!("exec {} repo-hygiene", crate::live::NATIVE_REMOTE)
+    };
+    let res = collect::run_bounded("ssh", &collect::node_ssh_args(node, &remote), &input, timeout, 16 * 1024 * 1024, 16 * 1024).await;
+    if res.timed_out || res.code.is_none() {
+        return Err("timeout_or_unreachable");
+    }
+    if res.output_limited || res.code != Some(0) {
+        return Err("probe_failed");
+    }
+    let data: Value = serde_json::from_slice(&res.stdout).map_err(|_| "probe_failed")?;
+    if data["probe"] != "repo_hygiene" || !data["repos"].is_array() || !data["roots"].is_array() {
+        return Err("probe_failed");
+    }
+    Ok(data)
+}
+
+/// 1台を調べる（この機体ならローカル、ほかは ssh で標準入力へ）。opts は [`options`] と同じ（roots は台帳の repo_roots を足す）
 pub async fn audit_node(node: &Node, opts: &Value) -> Value {
     // 運用対象でない機体（retired など）には接続しない
     if node.refusal().is_some() {
@@ -93,10 +120,10 @@ pub async fn audit_node(node: &Node, opts: &Value) -> Value {
     roots.extend(js::arr(node.get("repo_roots")).iter().cloned());
     o["roots"] = Value::Array(roots);
     let budget = clamp(js::get(Some(opts), "budget_s"), 5, 300, DEFAULT_BUDGET_S);
-    let res = run_python(node, &script(&o), Duration::from_secs((budget + 40) as u64)).await;
+    let observed = observe(node, &options(&o), Duration::from_secs((budget + 40) as u64)).await;
     let wall_s = started.elapsed().as_secs_f64();
-    match last_json_line(&res.out).filter(|d| text(d.get("probe")) == Some("repo_hygiene")) {
-        Some(data) => {
+    match observed {
+        Ok(data) => {
             let mut v = normalize(&data);
             v["node_id"] = node.id.clone().into();
             v["ok"] = true.into();
@@ -104,15 +131,7 @@ pub async fn audit_node(node: &Node, opts: &Value) -> Value {
             v["at"] = now_ms().into();
             v
         }
-        None => {
-            // 標準エラーには何が混ざるか分からないので、理由の種類だけを残す
-            let error = if res.out.contains(NO_PYTHON) || missing_python(&res) {
-                "no_python"
-            } else if res.code.is_none() {
-                "timeout_or_unreachable"
-            } else {
-                "probe_failed"
-            };
+        Err(error) => {
             json!({ "node_id": node.id, "ok": false, "error": error, "wall_s": wall_s, "at": now_ms() })
         }
     }
@@ -481,12 +500,9 @@ mod tests {
     }
 
     #[test]
-    fn script_embeds_clamped_opts() {
-        let s = script(&json!({ "max_repos": 99999, "budget_s": 1, "cmd_s": "x", "roots": ["~/a", 5, "", "日本語"], "ghq_root": "/r" }));
-        let line = s.lines().find(|l| l.starts_with("KT_OPTS = ")).expect("line");
-        let v: Value = serde_json::from_str(line.trim_start_matches("KT_OPTS = ")).expect("json");
-        assert_eq!(v, json!({ "max_repos": 5000, "budget_s": 5, "cmd_s": 12, "roots": ["~/a", "日本語"], "ghq_root": "/r" }));
-        assert_eq!(s.lines().filter(|l| l.starts_with("KT_OPTS = ")).count(), 1);
+    fn clamps_requested_roots_and_budgets() {
+        let v = options(&json!({"max_repos":99999,"budget_s":1,"cmd_s":"x","roots":["~/a",5,"","日本語"],"ghq_root":"/r"}));
+        assert_eq!(v, json!({"max_repos":5000,"budget_s":5,"cmd_s":12,"roots":["~/a","日本語"],"ghq_root":"/r"}));
     }
 
     #[test]

@@ -6,6 +6,7 @@ members = [
     "crates/tune-core",
     "crates/tune-volume",
     "crates/tune-codex-limits",
+    "crates/tune-repo-hygiene",
     "crates/tune-cli",
     "src-tauri",
     # 各機体の常駐（tune-agent）と、機体どうしの接続（tune-link。ペアリング・機体鍵・端末間暗号化）
@@ -24,6 +25,7 @@ rust-version = "1.90"
 publish = false
 
 [workspace.dependencies]
+tune-repo-hygiene = { path = "crates/tune-repo-hygiene" }
 tune-codex-limits = { path = "crates/tune-codex-limits" }
 tune-core = { path = "crates/tune-core" }
 tune-volume = { path = "crates/tune-volume" }

@@ -489,6 +489,12 @@ async fn async_main(args: Vec<String>) -> ExitCode {
             }
             tune_core::inventory::local_report().await.map(|v| print(&v))
         }
+        "hygiene-local" => {
+            if !rest.is_empty() {
+                return usage();
+            }
+            tune_core::hygiene::local_from_stdin().await.map(|v| print(&v))
+        }
         "codex-limits-local" => {
             if !rest.is_empty() {
                 return usage();

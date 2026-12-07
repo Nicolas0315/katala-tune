@@ -5,6 +5,11 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// The original collector is retained only as a compatibility oracle for the Git fixtures.
+function oracle(opts) {
+  const source = fs.readFileSync(path.join(__dirname, 'fixtures/reference/repo_hygiene.py'), 'utf8');
+  return source.replace(/^KT_OPTS = \{\}.*$/m, () => 'KT_OPTS = ' + JSON.stringify(hygiene.options(opts)));
+}
 const hygiene = require('../lib/hygiene');
 
 // Git for Windows は Node の os.devNull を設定ファイルとして開けない。
@@ -80,7 +85,7 @@ function fixture() {
 }
 
 function probe(opts, env = {}) {
-  const r = spawnSync('python3', ['-X', 'utf8', '-'], { input: hygiene.script(opts), env: { ...GIT_ENV, ...env }, encoding: 'utf8' });
+  const r = spawnSync('python3', ['-X', 'utf8', '-'], { input: oracle(opts), env: { ...GIT_ENV, ...env }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   const line = r.stdout.trim().split('\n').pop();
   return { raw: r.stdout, data: JSON.parse(line) };
@@ -260,7 +265,7 @@ test('git が無い機体は error として返す（空の結果にしない）
   const bin = tmp();
   try {
     const py = spawnSync('sh', ['-c', 'command -v python3'], { encoding: 'utf8' }).stdout.trim();
-    const r = spawnSync(py, ['-X', 'utf8', '-'], { input: hygiene.script({}), env: { PATH: bin, HOME: bin }, encoding: 'utf8' });
+    const r = spawnSync(py, ['-X', 'utf8', '-'], { input: oracle({}), env: { PATH: bin, HOME: bin }, encoding: 'utf8' });
     const data = JSON.parse(r.stdout.trim().split('\n').pop());
     assert.equal(data.error, 'git_missing');
     assert.deepEqual(data.repos, []);
@@ -269,7 +274,7 @@ test('git が無い機体は error として返す（空の結果にしない）
 });
 
 test('script: 上限と置き場を丸めて埋め込む（Python の辞書として読める）', () => {
-  const s = hygiene.script({ max_repos: 99999, budget_s: 1, cmd_s: 'x', roots: ['~/a', 5, '', '日本語'], ghq_root: '/r' });
+  const s = oracle({ max_repos: 99999, budget_s: 1, cmd_s: 'x', roots: ['~/a', 5, '', '日本語'], ghq_root: '/r' });
   const line = s.split('\n').find((l) => l.startsWith('KT_OPTS = '));
   assert.deepEqual(JSON.parse(line.replace(/^KT_OPTS = /, '').replace(/\s+#.*$/, '')), { max_repos: 5000, budget_s: 5, cmd_s: 12, roots: ['~/a', '日本語'], ghq_root: '/r' });
   assert.equal(s.split('\n').filter((l) => l.startsWith('KT_OPTS = ')).length, 1);

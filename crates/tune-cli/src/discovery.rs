@@ -207,6 +207,14 @@ const COMMANDS: &[Command] = &[
         notes: "台帳やDBを開かず、パッケージマネージャを起動しない。",
     },
     Command {
+        name: "hygiene-local",
+        arguments: &[],
+        summary: "標準入力の探索範囲と予算でこの端末の Git 衛生状態を調査",
+        format: "json",
+        effects: 0,
+        notes: "fetch・DBへの保存なし。対象と上限はJSONで指定。",
+    },
+    Command {
         name: "codex-limits-local",
         arguments: &[],
         summary: "この機体のCodex残量の窓を読み取り",
