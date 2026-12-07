@@ -434,11 +434,17 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     #[cfg(target_os = "macos")]
+    if let [mode] = args.as_slice()
+        && matches!(mode.as_str(), "snapshot-launchd-jobs" | "snapshot-netsec")
+    {
+        return probe::snapshot_mac::filesystem_worker(mode);
+    }
+    #[cfg(target_os = "macos")]
     if args.first().is_some_and(|s| s == "snapshot-important-capacity") {
         return probe::snapshot_mac::important_capacity(&args[1..]);
     }
     #[cfg(target_os = "macos")]
-    if args.first().is_some_and(|s| s == "snapshot") {
+    if args.first().is_some_and(|s| matches!(s.as_str(), "snapshot" | "snapshot-native")) {
         return probe::snapshot_mac::main(&args[1..]);
     }
     #[cfg(target_os = "macos")]

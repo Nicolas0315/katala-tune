@@ -71,3 +71,20 @@ test('macOS accumulated CPU time parses minutes, hours, days and rejects invalid
   const values=py('print(json.dumps([m.cpu_time_seconds(x) for x in ["02:03.45", "01:02:03.50", "2-03:04:05.25", "12345:06.7", "invalid", "-1:23", "NaN"]]))');
   assert.deepEqual(values,[123.45,3723.5,183845.25,740706.7,null,null,null]);
 });
+
+test('benchmark history keeps the method and prior generations stay incomparable', () => {
+  const {compare} = require('../lib/rules');
+  const legacy = {bench:{median_ms:100}};
+  const native = {bench:{median_ms:10,method:'rust-fixture'}};
+  assert.equal(compare(legacy,native),null);
+  assert.equal(compare(legacy,legacy).verdict,'same');
+  assert.equal(compare(native,native).verdict,'same');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'kt-bench-history-'));
+  const db = openDb(dir);
+  try {
+    for (const [i,data] of [legacy,native].entries()) {
+      db.addSnapshot('mac',{at:i+1,data,summary:{bench_ms:data.bench.median_ms,cpu:null,mem_avail:null,swap_gb:null,critical:0,warn:0}});
+    }
+    assert.deepEqual(db.history('mac').map(row=>[row.bench_ms,row.bench_method]),[[100,null],[10,'rust-fixture']]);
+  } finally { db.db.close(); fs.rmSync(dir,{recursive:true,force:true}); }
+});

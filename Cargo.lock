@@ -7953,6 +7953,8 @@ dependencies = [
  "gethostname",
  "httparse",
  "libc",
+ "plist",
+ "regex",
  "roxmltree",
  "serde_json",
  "tokio",

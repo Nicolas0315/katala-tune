@@ -742,7 +742,7 @@ pub fn macmon_metrics(data: &Value) -> Option<Map<String, Value>> {
 // Preview passes its bound data/bin to the embedded child before any sampler threads start.
 pub(super) static EMBEDDED_SENSOR_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
-fn macmon_path() -> PathBuf {
+pub(super) fn macmon_path() -> PathBuf {
     if let Some(dir) = EMBEDDED_SENSOR_DIR.get() {
         return dir.join("macmon");
     }

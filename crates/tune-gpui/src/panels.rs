@@ -570,7 +570,7 @@ fn snapshots(engine: &Engine, page: Page, p: &mut Panel) -> Result<(), String> {
                     p,
                     format!("リソース · {}", node.id),
                     format!(
-                        "{} · CPU {}% · メモリ空き {}% · swap {} GB / commit {}% · 稼働 {} h · 計測 {} ms · スコア {}{}",
+                        "{} · CPU {}% · メモリ空き {}% · swap {} GB / commit {}% · 稼働 {} h · 計測 {} ms（{}） · スコア {}{}",
                         time(&r["at"]),
                         field(d, "cpu_busy"),
                         field(&d["memory"], "available_pct"),
@@ -578,6 +578,7 @@ fn snapshots(engine: &Engine, page: Page, p: &mut Panel) -> Result<(), String> {
                         field(&d["memory"], "commit_pct"),
                         field(&d["host"], "uptime_h"),
                         field(&d["bench"], "median_ms"),
+                        if d["bench"].is_object() { d["bench"]["method"].as_str().unwrap_or("従来計測") } else { "未計測" },
                         field(r, "score"),
                         cpu_quality
                     ),
