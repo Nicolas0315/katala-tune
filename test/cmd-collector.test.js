@@ -114,6 +114,7 @@ test('shell-neutral Windows event log collection remains available for cmd', asy
       assert.equal(program, 'ssh');
       assert.match(args.at(-1), /^powershell\.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand [A-Za-z0-9+/=]+$/);
       const launch = Buffer.from(args.at(-1).split(' ').at(-1), 'base64').toString('utf16le');
+      assert.match(launch, /^\$ProgressPreference='SilentlyContinue';/);
       assert.match(launch, /tune-agent\.exe/);
       assert.match(launch, /logs-events 0 0 0/);
       const source = { rows: [], cursor: '1', dropped: 0 };

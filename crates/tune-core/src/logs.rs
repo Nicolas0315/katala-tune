@@ -242,7 +242,7 @@ async fn native_windows(node: &Node, args: Vec<String>) -> RunResult {
             format!("exec {} {arguments}", crate::live::NATIVE_REMOTE)
         } else {
             let launch = format!(
-                r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & $p {arguments}; exit $LASTEXITCODE"#
+                r#"$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; & $p {arguments}; exit $LASTEXITCODE"#
             );
             format!(
                 "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
