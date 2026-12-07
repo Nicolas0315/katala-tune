@@ -189,7 +189,10 @@ impl Roots {
                 if !executable {
                     continue;
                 }
-                let real = path.canonicalize().unwrap_or(path);
+                // Resolving an executable link can itself be denied. Retain this source's prior
+                // inventory in that case, including rows already seen earlier in the scan.
+                let resolved = if fs::symlink_metadata(&path)?.file_type().is_symlink() { base.join(fs::read_link(&path)?) } else { path };
+                let real = resolved.canonicalize()?;
                 let real = real.to_string_lossy();
                 if ["/Cellar/", "/Caskroom/", "/node_modules/", "/mise/installs/", "/uv/tools/"].iter().any(|s| real.contains(s)) {
                     continue;
