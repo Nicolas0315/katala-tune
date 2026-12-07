@@ -381,7 +381,7 @@ async fn live(rest: &[String]) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     tune_agent::run_local_sample_mode();
     let started = std::time::Instant::now();
     // Keep child command arguments in their native encoding.

@@ -464,17 +464,10 @@ fn launch_follows_the_probe_conventions() {
     assert!(mac.keep_stdin && mac.stdin.is_empty());
     let win = launch(&node("w", "windows"), &Opts { interval: Duration::from_millis(1500), ..o.clone() }).unwrap();
     let cmd = win.args.last().unwrap();
-    assert!(
-            cmd.starts_with("if [ -x ~/.katala-tune/bin/tune-agent.exe ]; then exec ~/.katala-tune/bin/tune-agent.exe sample interval=1.5 procs=5 max=900 watch=1; else exec powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand "),
-            "{cmd}"
-        );
-    assert!(cmd.ends_with("; fi"), "{cmd}");
-    assert!(!cmd.contains("live.ps1") && !cmd.contains("mkdir") && !cmd.contains("-File"));
-    let boot = windows_boot(WIN_LIVE.len() - 3, "-Interval 1.5 -ProcEvery 5 -MaxSeconds 900 -WatchStdin");
-    assert!(boot.contains("OpenStandardInput") && boot.contains(".Read($b,$p,"));
-    assert!(boot.ends_with("-Interval 1.5 -ProcEvery 5 -MaxSeconds 900 -WatchStdin"));
-    assert!(win.keep_stdin && win.args.contains(&"ControlPath=none".to_string()));
-    assert_eq!(win.stdin, WIN_LIVE[3..]);
+    assert!(cmd.contains("~/.katala-tune/bin/tune-agent.exe sample interval=1.5 procs=5 max=900 watch=1"));
+    assert!(cmd.contains("native-sampler-unavailable") && cmd.contains("agent-push"));
+    assert!(!cmd.contains("powershell") && !cmd.contains("mkdir"));
+    assert!(win.stdin.is_empty() && win.keep_stdin && win.args.contains(&"ControlPath=none".to_string()));
     assert!(win.cleanup.is_none());
     let mut local_node = node("local", "windows");
     local_node.local = true;
@@ -493,18 +486,9 @@ fn launch_follows_the_probe_conventions() {
     }
     let local = launch(&local_node, &o).unwrap();
     assert!(local.cleanup.is_none() && local.keep_stdin);
-    if let Some(native) = native.as_ref() {
-        assert_eq!(local.program, native.to_str().unwrap());
-        #[cfg(windows)]
-        assert!(local.program.ends_with("tune-agent.exe"));
-        assert!(local.stdin.is_empty());
-        assert_eq!(local.args, ["sample", "interval=1", "procs=5", "max=900", "watch=1"]);
-    } else {
-        assert_eq!(local.program, "powershell.exe");
-        assert_eq!(local.stdin, WIN_LIVE[3..]);
-        assert_eq!(local.args[..4], ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand"]);
-        assert_eq!(local.args.len(), 5);
-    }
+    assert_eq!(std::path::Path::new(&local.program), std::env::current_exe().unwrap());
+    assert_eq!(local.args, ["--local-windows-live-sample", "interval=1", "procs=5", "max=900", "watch=1"]);
+    assert!(local.stdin.is_empty());
     local_node.os = "macos".into();
     let local = launch(&local_node, &o).unwrap();
     assert!(local.keep_stdin && local.cleanup.is_none());
@@ -519,8 +503,15 @@ fn launch_follows_the_probe_conventions() {
         assert_eq!(local.program, embedded.to_str().unwrap());
         assert_eq!(local.args, ["--local-live-sample", "", "interval=1", "procs=5", "max=900", "watch=1"]);
     }
-    assert!(WIN_LIVE[3..].iter().all(|b| b.is_ascii()), "probes/live_win.ps1 は ASCII のみ");
+    assert!(include_bytes!("../../../../test/fixtures/live_win.ps1")[3..].iter().all(|b| b.is_ascii()), "Windows oracle must remain ASCII");
     assert!(launch(&node("x", "linux"), &o).is_err());
+}
+
+/// スクリプト長だけ読む。残りの stdin は EOF 監視に残し、実行先にファイルを作らない。
+fn windows_boot(n: usize, params: &str) -> String {
+    format!(
+        "[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);$i=[Console]::OpenStandardInput();$b=New-Object byte[] {n};$p=0;while($p -lt {n}){{$r=$i.Read($b,$p,({n}-$p));if($r -eq 0){{exit 2}};$p+=$r}};$s=[Text.Encoding]::UTF8.GetString($b);. ([ScriptBlock]::Create($s)) {params}"
+    )
 }
 
 /// 本番の spawn 経路で stderr flood 後の初回出力・scope・stdin 保持と回収を検証する。
@@ -664,7 +655,7 @@ fn native_live_keeps_stdin_open_without_sending_a_sampler_script() {
         let mut n = node("demo", os);
         let auto = launch(&n, &Opts::default()).unwrap();
         assert!(auto.keep_stdin);
-        assert_eq!(auto.stdin.is_empty(), os == "macos");
+        assert!(auto.stdin.is_empty());
         n.raw["live_sampler"] = json!("native");
         let direct = launch(&n, &Opts::default()).unwrap();
         assert!(direct.keep_stdin && direct.stdin.is_empty());
