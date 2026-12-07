@@ -2,7 +2,7 @@
 use super::{Event, EventLog};
 use std::{collections::HashMap, ptr};
 use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, GetLastError},
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, ERROR_TIMEOUT, GetLastError},
     Globalization::SetThreadUILanguage,
     System::{
         Console::{GetConsoleOutputCP, GetConsoleProcessList, SetConsoleOutputCP},
@@ -225,8 +225,16 @@ fn visit(channel: &str, xpath: &str, limit: usize, mut observe: impl FnMut(&Hand
         let mut handles = [0; 32];
         let wanted = (limit - visited).min(handles.len()) as u32;
         let mut n = 0;
-        if unsafe { EvtNext(query.0, wanted, handles.as_mut_ptr(), 500, 0, &mut n) } == 0 {
-            return (unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS).then_some(());
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let timeout = remaining.as_millis().min(500) as u32;
+        if unsafe { EvtNext(query.0, wanted, handles.as_mut_ptr(), timeout, 0, &mut n) } == 0 {
+            match unsafe { GetLastError() } {
+                // A wait slice expired. The same enumerator can still finish
+                // (including a valid empty channel) within its overall budget.
+                ERROR_TIMEOUT => continue,
+                ERROR_NO_MORE_ITEMS => return Some(()),
+                _ => return None,
+            }
         }
         if n == 0 || n > wanted {
             return None;
@@ -275,9 +283,10 @@ fn boot_row(xml: &str) -> Option<String> {
 // Get-WinEvent receives (Get-Date).AddDays(-7), a local calendar date. Windows
 // chooses standard time in an autumn overlap and the pre-transition offset for
 // the skipped spring hour when converting that wall time to UTC.
-fn boot_start() -> Option<chrono::DateTime<chrono::Utc>> {
-    use chrono::{Days, Local, TimeZone};
-    let target = Local::now().naive_local().checked_sub_days(Days::new(7))?;
+fn calendar_start(days: u64) -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::{Days, Local, TimeZone, Timelike};
+    // FilterHashtable serializes StartTime to yyyy-MM-ddTHH:mm:ss.000Z.
+    let target = Local::now().naive_local().checked_sub_days(Days::new(days))?.with_nanosecond(0)?;
     if let Some(stamp) = Local.from_local_datetime(&target).latest() {
         return Some(stamp.to_utc());
     }
@@ -288,7 +297,7 @@ fn boot_start() -> Option<chrono::DateTime<chrono::Utc>> {
 pub(crate) fn boot_history() {
     println!("fleet_light_windows_boot_v1");
     let mut errors = 0;
-    if let Some(start) = boot_start() {
+    if let Some(start) = calendar_start(7) {
         let utc = start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let filter = |ids: &str| format!("*[System[({ids}) and TimeCreated[@SystemTime >= '{utc}']]]");
         let all = filter("EventID=6005 or EventID=6006 or EventID=41 or EventID=6008 or EventID=1074");
@@ -311,6 +320,8 @@ pub(crate) fn boot_history() {
     }
     println!("KT_BOOT_ERRORS {errors}");
 }
+
+pub(crate) mod system_log;
 
 #[cfg(test)]
 mod tests {
