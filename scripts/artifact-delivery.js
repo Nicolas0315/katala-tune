@@ -13,6 +13,9 @@ const PLATFORMS = {
 };
 const APP = 'Katala Tune.app';
 const PROOF = 'katala-source.json';
+const REPOSITORY = 'Nicolas0315/katala-tune';
+const REPOSITORY_ID = '1408318775';
+const HISTORICAL_REPOSITORY = 'katalalab/katala-tune';
 const WORKFLOW = '.github/workflows/artifact-delivery.yml';
 const sha256 = b => crypto.createHash('sha256').update(b).digest('hex');
 function need(ok, reason) { if (!ok) throw new Error(reason); }
@@ -36,7 +39,7 @@ function sourceProof(root, name, env = process.env, command = run) {
   const expected = env.SOURCE_SHA;
   need(/^[0-9a-f]{40}$/.test(expected || ''), 'source_sha must be 40 lowercase hex');
   need(env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_REF === 'refs/heads/main', 'dispatch main only');
-  need(env.GITHUB_REPOSITORY === 'katalalab/katala-tune', 'unexpected repository');
+  need(env.GITHUB_REPOSITORY === REPOSITORY && env.GITHUB_REPOSITORY_ID === REPOSITORY_ID, 'unexpected repository');
   need(env.GITHUB_SHA === expected && env.GITHUB_WORKFLOW_SHA === expected, 'dispatch/workflow SHA mismatch');
   need(env.GITHUB_WORKFLOW_REF === `${env.GITHUB_REPOSITORY}/${WORKFLOW}@refs/heads/main`, 'workflow ref mismatch');
   need(env.RUNNER_OS === p.os && env.RUNNER_ARCH === p.arch, 'runner architecture mismatch');
@@ -60,8 +63,8 @@ function sourceProof(root, name, env = process.env, command = run) {
   const paths = git(root, 'ls-files', '-z', '--', 'renderer', 'probes', 'config/nodes.example.json', 'data', 'src-tauri', 'crates', 'Cargo.toml', 'rust-toolchain.toml', 'scripts/artifact-delivery.js', WORKFLOW).split('\0').filter(Boolean);
   const sources = paths.map(file => ({ path: safePath(file), sha256: sha256(fs.readFileSync(path.join(root, file))) }));
   return {
-    schema: 'katala-artifact-source/v1',
-    source: { repository: env.GITHUB_REPOSITORY, requestedSha: expected, checkoutSha: head, tree: git(root, 'rev-parse', 'HEAD^{tree}'),
+    schema: 'katala-artifact-source/v2',
+    source: { repository: env.GITHUB_REPOSITORY, repositoryId: env.GITHUB_REPOSITORY_ID, requestedSha: expected, checkoutSha: head, tree: git(root, 'rev-parse', 'HEAD^{tree}'),
       cargoLock: { gitBlob: git(root, 'rev-parse', 'HEAD:Cargo.lock'), canonicalSha256: sha256(canonical), workingSha256: sha256(working) }, files: sources },
     ci: { event: env.GITHUB_EVENT_NAME, ref: env.GITHUB_REF, workflowRef: env.GITHUB_WORKFLOW_REF, workflowSha: env.GITHUB_WORKFLOW_SHA,
       runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT },
@@ -85,9 +88,12 @@ function sourceProof(root, name, env = process.env, command = run) {
 function validateProof(proof, name) {
   const p = platform(name);
   keys(proof, ['schema', 'source', 'ci', 'build']);
-  need(proof.schema === 'katala-artifact-source/v1', 'unknown source schema');
-  keys(proof.source, ['repository', 'requestedSha', 'checkoutSha', 'tree', 'cargoLock', 'files']);
-  need(proof.source.repository === 'katalalab/katala-tune' && /^[a-f0-9]{40}$/.test(proof.source.checkoutSha)
+  const historical = proof.schema === 'katala-artifact-source/v1';
+  need(historical || proof.schema === 'katala-artifact-source/v2', 'unknown source schema');
+  const fields = ['repository', 'requestedSha', 'checkoutSha', 'tree', 'cargoLock', 'files'];
+  keys(proof.source, historical ? fields : [...fields, 'repositoryId']);
+  if (!historical) need(proof.source.repositoryId === REPOSITORY_ID, 'invalid repository ID');
+  need(proof.source.repository === (historical ? HISTORICAL_REPOSITORY : REPOSITORY) && /^[a-f0-9]{40}$/.test(proof.source.checkoutSha)
     && proof.source.requestedSha === proof.source.checkoutSha && /^[a-f0-9]{40}$/.test(proof.source.tree), 'invalid source identity');
   keys(proof.source.cargoLock, ['gitBlob', 'canonicalSha256', 'workingSha256']);
   need(/^[a-f0-9]{40}$/.test(proof.source.cargoLock.gitBlob), 'invalid lock blob');
@@ -100,7 +106,7 @@ function validateProof(proof, name) {
   }
   keys(proof.ci, ['event', 'ref', 'workflowRef', 'workflowSha', 'runId', 'runAttempt']);
   need(proof.ci.event === 'workflow_dispatch' && proof.ci.ref === 'refs/heads/main'
-    && proof.ci.workflowRef === `katalalab/katala-tune/${WORKFLOW}@refs/heads/main`
+    && proof.ci.workflowRef === `${proof.source.repository}/${WORKFLOW}@refs/heads/main`
     && proof.ci.workflowSha === proof.source.checkoutSha, 'invalid workflow identity');
   for (const f of ['runId', 'runAttempt']) need(/^[1-9][0-9]*$/.test(proof.ci[f]), 'invalid run identity');
   keys(proof.build, ['platform', 'target', 'profile', 'appVersion', 'features', 'rustc', 'cargo', 'tauri', 'node', 'runner', 'overlaySha256', 'sidecars', 'commands']);

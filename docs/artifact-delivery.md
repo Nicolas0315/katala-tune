@@ -1,5 +1,7 @@
 # 手動配布用のビルド
 
+新しい配布の source proof は `katala-artifact-source/v2` です。GitHub の正式なリポジトリ名 `Nicolas0315/katala-tune` と、移管前から同じ数値 ID `1408318775` を照合します。移管前の配布物を再検査する場合は、元の v1 proof と当時の workflow ref をそのまま使います。
+
 `artifact-delivery.yml` は、レビュー済みの **その時点の main の40桁SHA** を `source_sha` に指定し、main ref で手動実行する。要求SHA、dispatch SHA、workflow SHA、実checkout HEAD が一致し、checkout が取得済み origin/main の祖先であることを確認する。main が進んで一致しなければ停止する。古いSHAへcheckoutし直す経路はない。
 
 macOS arm64 と Windows x64 の2ジョブだけが動く。権限は `contents: read`。タグ、Release、公開feed、release environment、署名秘密鍵は使わない。既存のupdater設定と公開release workflowは変更しない。成果物はActions artifactに7日間保持する。artifactの閲覧範囲はリポジトリのActions権限に従うため、非公開の機体情報や秘密を入れない。
