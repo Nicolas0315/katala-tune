@@ -191,6 +191,14 @@ const COMMANDS: &[Command] = &[
         notes: "指定ファイルを読む。台帳・DBは開かない。",
     },
     Command {
+        name: "logs-local",
+        arguments: &["<diag-ms> <kernel-sec> <auth-sec> <nonet|auth>"],
+        summary: "このMacの診断・kernel記録を前回の続きから読み取り",
+        format: "json",
+        effects: 0,
+        notes: "auth 指定時のみ SSH の認証失敗も収集。DB 保存なし。",
+    },
+    Command {
         name: "inventory-local",
         arguments: &[],
         summary: "このMacのインストール済みソフトを読み取り",

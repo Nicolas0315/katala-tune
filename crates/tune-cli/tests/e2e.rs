@@ -107,9 +107,9 @@ fn fake_ssh(root: &Path) -> PathBuf {
     std::fs::write(
         &ssh,
         r#"#!/bin/sh
-input=$(/bin/cat)
-case "$input" in
-  *MAX_ROWS*)
+/bin/cat >/dev/null
+case "$*" in
+  *"exec ~/.katala-tune/bin/tune logs-local "*)
     /bin/cat "$KT_LOGS_FIXTURE"
     if [ "$KT_LOGS_BAD_EXIT" = 1 ]; then exit 255; fi
     ;;
@@ -145,9 +145,9 @@ fn e2e_runs_collection_persistence_reload_and_logs_and_reports_partial_failures(
     for (index, mode) in ["ok", "partial", "probe-failure", "logs-exit", "probe-exit", "no-cursor"].into_iter().enumerate() {
         let fail_logs = matches!(mode, "partial" | "logs-exit" | "no-cursor");
         let fail_probe = matches!(mode, "probe-failure" | "probe-exit");
-        let mut payload = json!({"sources":{
-            "mac_diag":{"cursor":"1","rows":[{"uid":"event","ts":at,"message":"fixture event","level":"warn"}]},
-            "mac_kernel":if mode=="partial" {json!({"error":"fixture source unavailable"})} else {json!({"cursor":"1","rows":[]})}
+        let mut payload = json!({"schema":"katala_mac_logs.v1","implementation":"rust","probe":"mac_logs","sources":{
+            "mac_diag":{"cursor":"1","dropped":0,"rows":[{"uid":"event","ts":at,"message":"fixture event","level":"warn","provider":"fixture","event_id":"hang"}]},
+            "mac_kernel":if mode=="partial" {json!({"error":"diagnostic reader unavailable"})} else {json!({"cursor":"1","rows":[],"events":0,"dropped":0})}
         }});
         if mode == "no-cursor" {
             payload["sources"]["mac_kernel"].as_object_mut().unwrap().remove("cursor");
@@ -174,7 +174,7 @@ fn e2e_runs_collection_persistence_reload_and_logs_and_reports_partial_failures(
         assert_eq!(dev["logs"]["ok"], !fail_logs);
         let db = Store::open_read_only(&data).unwrap();
         assert_eq!(db.last_snapshots("dev", 1).unwrap().len(), usize::from(!fail_probe));
-        assert_eq!(db.query_logs(&json!({"node_id":"dev","since":0})).unwrap().len(), usize::from(mode != "logs-exit"));
+        assert_eq!(db.query_logs(&json!({"node_id":"dev","since":0})).unwrap().len(), usize::from(!matches!(mode, "logs-exit" | "no-cursor")));
         assert!(db.last_snapshots("retired", 1).unwrap().is_empty());
         assert!(!out.stdout.windows(b"fixture event".len()).any(|w| w == b"fixture event"));
         assert!(dev.get("data").is_none());

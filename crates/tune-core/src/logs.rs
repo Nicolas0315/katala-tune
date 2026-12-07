@@ -8,12 +8,22 @@ use std::time::Duration;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::collect::{self, MAC_LOGS, RunResult, WIN_LOGONS, WIN_LOGS, last_json_line, node_ssh_args};
+use crate::collect::{self, RunResult, WIN_LOGONS, WIN_LOGS, last_json_line, node_ssh_args};
 use crate::db::{LogRow, Store, now_ms};
 use crate::js::{self, Obj, get, present, string, truthy};
 use crate::nodes::Node;
 
+#[cfg(target_os = "macos")]
+mod macos;
 mod transport;
+
+#[cfg(target_os = "macos")]
+pub use macos::local_report;
+
+#[cfg(not(target_os = "macos"))]
+pub async fn local_report(_: [i64; 3], _: bool) -> Result<Value, String> {
+    Err("local Mac logs require macOS".into())
+}
 
 pub const MAX_MESSAGE: usize = 1000;
 /// 1行が表す実際の件数の上限（probe が同種の繰り返しを count にまとめて返す。壊れた値で DB の合計が桁あふれしないように）
@@ -65,6 +75,14 @@ static FP: LazyLock<[Regex; 6]> = LazyLock::new(|| {
 
 /// 同種のログをまとめる鍵。GUID・16進・数字・パス・引用符の中身を伏せてからハッシュする
 pub fn fingerprint(source: &str, provider: Option<&Value>, event_id: Option<&Value>, message: &str) -> String {
+    let norm = normalized_message(message);
+    let part = |v: Option<&Value>| if present(v) { string(v) } else { String::new() };
+    let key = format!("{source}|{}|{}|{norm}", part(provider), part(event_id));
+    let hex = sha1_smol::Sha1::from(key.as_bytes()).digest().to_string();
+    hex[..16].to_string()
+}
+
+fn normalized_message(message: &str) -> String {
     let lower = message.to_lowercase();
     let reps = ["<guid>", "<hex>", "<path>", "<q>", "<n>", " "];
     let mut norm = lower;
@@ -73,11 +91,7 @@ pub fn fingerprint(source: &str, provider: Option<&Value>, event_id: Option<&Val
             norm = next;
         }
     }
-    let norm = js::slice16(js::trim(&norm), 400);
-    let part = |v: Option<&Value>| if present(v) { string(v) } else { String::new() };
-    let key = format!("{source}|{}|{}|{norm}", part(provider), part(event_id));
-    let hex = sha1_smol::Sha1::from(key.as_bytes()).digest().to_string();
-    hex[..16].to_string()
+    js::slice16(js::trim(&norm), 400)
 }
 
 /// probe が返す count（同じ形のログを代表1行にまとめたときの実際の件数）。無い・不正なら 1
@@ -241,24 +255,77 @@ async fn ssh_transport(node: &Node, transport: Result<transport::Transport, Stri
     }
 }
 
+// Validate the complete projected report before any cursor/rows reach SQLite.
+fn mac_exchange(result: RunResult, auth: bool) -> RunResult {
+    let data = last_json_line(&result.out);
+    let valid = data.as_ref().is_some_and(|v| {
+        let Some(sources) = v["sources"].as_object() else { return false };
+        let expected = if auth { &["mac_diag", "mac_kernel", "mac_auth"][..] } else { &["mac_diag", "mac_kernel"][..] };
+        v["schema"] == "katala_mac_logs.v1"
+            && v["implementation"] == "rust"
+            && v["probe"] == "mac_logs"
+            && sources.len() == expected.len()
+            && expected.iter().all(|key| {
+                let Some(source) = sources.get(*key) else { return false };
+                if let Some(err) = source.get("error") {
+                    return source.as_object().is_some_and(|o| o.len() == 1)
+                        && matches!(
+                            err.as_str(),
+                            Some(
+                                "invalid log cursor"
+                                    | "log show unavailable"
+                                    | "log show failed or exceeded collection limits"
+                                    | "diagnostic directory read failed"
+                                    | "diagnostic reader unavailable"
+                            )
+                        );
+                }
+                source["cursor"].as_str().is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n <= 9_007_199_254_740_991 && n.to_string() == s))
+                    && source["dropped"].is_u64()
+                    && (*key != "mac_kernel" || source["events"].is_u64())
+                    && source["rows"].as_array().is_some_and(|rows| {
+                        rows.len() <= 300
+                            && rows.iter().all(|r| {
+                                r["uid"].as_str().is_some_and(|s| !s.is_empty())
+                                    && r["ts"].is_u64()
+                                    && r["provider"].is_string()
+                                    && (r["event_id"].is_null() || r["event_id"].is_string())
+                                    && r["message"].is_string()
+                                    && matches!(r["level"].as_str(), Some("info" | "warn" | "error" | "critical"))
+                                    && (*key != "mac_kernel" || r["count"].as_u64().is_some_and(|n| n > 0))
+                            })
+                    })
+            })
+    });
+    if result.code == Some(0) && valid {
+        return RunResult { code: Some(0), out: data.unwrap().to_string(), err: String::new() };
+    }
+    let missing = matches!(result.code, Some(2 | 126 | 127)) || (result.out.trim().is_empty() && result.err.trim_start().starts_with("使い方: tune <"));
+    RunResult { code: None, out: String::new(), err: if missing { "native_cli_update_required" } else { "mac_log_collection_failed" }.into() }
+}
+
 async fn fetch_logs(node: &Node, cursors: &Map<String, Value>) -> RunResult {
     let c = |s: &str| cursor_arg(cursors.get(s));
     let logins = crate::netsec::logins_enabled(&node.raw);
     if node.is_mac() {
-        let mut args = vec![c("mac_diag"), c("mac_kernel"), c("mac_auth")];
-        if !logins {
-            args.push("nonet".into());
+        let cursors = [c("mac_diag"), c("mac_kernel"), c("mac_auth")].map(|s| s.parse::<i64>().unwrap_or(0));
+        if node.local {
+            return match local_report(cursors, logins).await {
+                Ok(data) => RunResult { code: Some(0), out: data.to_string(), err: String::new() },
+                Err(err) => RunResult { code: None, out: String::new(), err },
+            };
         }
-        let t = Duration::from_secs(60);
-        return if node.local {
-            let mut a = vec!["python3".to_string(), "-".to_string()];
-            a.extend(args.iter().cloned());
-            collect::run("/usr/bin/env", &a, Some(MAC_LOGS.as_bytes()), t).await
-        } else {
-            let a = args.join(" ");
-            let remote = format!("command -v python3 >/dev/null && exec python3 - {a} || exec /usr/bin/python3 - {a}");
-            collect::run("ssh", &node_ssh_args(node, &remote), Some(MAC_LOGS.as_bytes()), t).await
+        let [diag, kernel, auth] = cursors;
+        let mode = if logins { "auth" } else { "nonet" };
+        let remote = format!("exec ~/.katala-tune/bin/tune logs-local {diag} {kernel} {auth} {mode}");
+        let result = collect::run_bounded("ssh", &node_ssh_args(node, &remote), b"", Duration::from_secs(60), 4 * 1024 * 1024, 65536).await;
+        let complete = !result.timed_out && !result.output_limited;
+        let wire = RunResult {
+            code: if complete { result.code } else { None },
+            out: String::from_utf8(result.stdout).unwrap_or_default(),
+            err: String::from_utf8(result.stderr).unwrap_or_default(),
         };
+        return mac_exchange(wire, logins);
     }
     let t = Duration::from_secs(90);
     if node.local {
@@ -694,6 +761,20 @@ mod tests {
         let b = fingerprint("win_system", p.as_ref(), e.as_ref(), "The device \\Device\\Harddisk2\\DR2 has a bad block at 0xAB in C:\\Users\\b\\y.txt");
         assert_eq!(a, b);
         assert_eq!(a.len(), 16);
+    }
+
+    #[test]
+    fn remote_mac_cursor_must_round_trip_through_next_request() {
+        let payload = |cursor| RunResult {
+            code: Some(0),
+            out: json!({"schema":"katala_mac_logs.v1","implementation":"rust","probe":"mac_logs","sources":{
+                "mac_diag":{"cursor":cursor,"rows":[],"dropped":0},"mac_kernel":{"cursor":"1","rows":[],"dropped":0,"events":0}
+            }})
+            .to_string(),
+            err: String::new(),
+        };
+        assert_eq!(mac_exchange(payload("9007199254740991"), false).code, Some(0));
+        assert_eq!(mac_exchange(payload("9007199254740992"), false).err, "mac_log_collection_failed");
     }
 
     #[test]
