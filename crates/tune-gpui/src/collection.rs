@@ -244,12 +244,13 @@ impl Receipt {
             let node = passive_peer_node(&cfg.nodes, &key)?;
             let name = tune_link::client::console_name(&tune_core::nodes::local_host());
             let began = std::time::Instant::now();
-            let report = tune_link::client::call(peer, dir, &name, tune_link::proto::op::NETWORK_PASSIVE, json!({}), std::time::Duration::from_secs(15))
+            let report = tune_link::client::call(peer, dir, &name, tune_link::proto::op::NETWORK_PASSIVE, json!({}), std::time::Duration::from_secs(30))
                 .await
                 .map_err(|e| match e {
                     tune_link::Error::Protocol(reason) if reason == "知らない操作" || reason == "このOSは受動確認に未対応です" => {
                         "相手の tune-agent またはOSが受動確認に未対応です"
                     }
+                    tune_link::Error::Protocol(reason) if reason == "別の診断が実行中です" => "相手で別の診断が実行中です",
                     tune_link::Error::Timeout => "応答がタイムアウトしました",
                     _ => "ペア機体の接続・認証または応答に失敗しました",
                 })?;
@@ -264,7 +265,11 @@ impl Receipt {
                 receipt.network = None;
                 receipt
             }
-            Err(reason) => Self::error(kind, reason),
+            Err(reason) => {
+                let mut receipt = Self::from_result(kind, &json!({"results":[]}), vec![]);
+                receipt.add(&json!({"node_id":peer.name()}), Outcome::Failed, reason);
+                receipt
+            }
         }
     }
 
@@ -302,7 +307,7 @@ impl Receipt {
         if let Some(at) = self.hello_at {
             return format!("{} · 最終試行 {}", self.kind.label(), crate::model::ago(tune_link::now_ms(), at));
         }
-        if matches!(self.kind, Kind::Network(_)) {
+        if matches!(self.kind, Kind::Network(_) | Kind::LinkNetwork) {
             return format!(
                 "{}: report取得成功 {} · 取得失敗 {} · 対象外 {} · 診断の注意・欠測 {}（成功の内数） · 表示省略 {}",
                 self.kind.label(),
