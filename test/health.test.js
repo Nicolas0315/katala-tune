@@ -111,3 +111,18 @@ test('定期処理: 台帳の expect.ignore_jobs（意図どおり非0で終わ�
   assert.equal(c.status, 'warn');
   assert.equal(c.detail, '1 件が前回失敗: bad2（既知 1 件を除く）');
 });
+
+test('unmeasured Windows capacity stays unknown while observed zero is critical', () => {
+  const { analyze } = require('../lib/rules');
+  const node = { id: 'fixture', os: 'windows' };
+  for (const pct of [undefined, null, 0, 50]) {
+    const mount = { mount: 'C:', total_gb: 64, free_gb: pct };
+    if (pct !== undefined) mount.free_pct = pct;
+    const data = { probe: 'windows', memory: { available_pct: pct, commit_pct: 12 }, disk: [mount] };
+    const findings = analyze(data, node);
+    const checks = nodeChecks(node, { at: now, data }, findings, { now });
+    assert.equal(checks.find(c => c.id === 'disk').status, pct == null ? 'unknown' : pct === 0 ? 'fail' : 'ok');
+    assert.equal(checks.find(c => c.id === 'memory').status, pct == null ? 'unknown' : pct === 0 ? 'fail' : 'ok');
+    assert.deepEqual(findings.filter(f => f.category === 'disk').map(f => f.severity), pct === 0 ? ['critical'] : []);
+  }
+});

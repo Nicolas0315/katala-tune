@@ -516,8 +516,13 @@ if ($null -eq $cpuPowerW) {
 }
 
 # Disks
-$disks = foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3') {
-  if ($d.Size -gt 0) { [pscustomobject]@{ mount = $d.DeviceID; total_gb = [int]($d.Size / 1GB); free_gb = [int]($d.FreeSpace / 1GB); free_pct = (R1 ($d.FreeSpace / $d.Size * 100)) } }
+$nativeVolumes = $null # standalone fixed drives
+if ($null -ne $nativeVolumes) {
+  $disks = $nativeVolumes.disks
+} else {
+  $disks = foreach ($d in Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3") {
+    if ($d.Size -gt 0) { [pscustomobject]@{ mount = $d.DeviceID; total_gb = [int]($d.Size / 1GB); free_gb = [int]($d.FreeSpace / 1GB); free_pct = (R1 ($d.FreeSpace / $d.Size * 100)) } }
+  }
 }
 
 # WSL limits (only two keys are read)
@@ -1037,7 +1042,10 @@ $result = [ordered]@{
   jobs = @($jobs)
   third_party_services = @($services)
 }
-if ($physicalMemoryNative) { $result.section_implementations = @{ physical_memory = "rust" } }
+if ($physicalMemoryNative) {
+  $result.section_implementations = @{ physical_memory = "rust"; disk = "rust" }
+  $result.disk_availability = $nativeVolumes.status
+}
 if ($netsec) { $result.netsec = $netsec }
 $result.elapsed_s = R1 (((Get-Date) - $t0).TotalSeconds)
 $result | ConvertTo-Json -Depth 8 -Compress

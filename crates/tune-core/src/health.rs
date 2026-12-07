@@ -252,26 +252,33 @@ pub fn node_checks(node: &Value, snap: Option<&Value>, findings: &[Value], ctx: 
 
     // リソース
     if let Some(sys) = arr(get(d, "disk")).iter().find(|x| js::is_str(x.get("mount"), "/") || js::is_c_drive(x.get("mount"))) {
-        let fp = num(sys.get("free_pct"));
-        out.add(
-            "disk",
-            "ディスク",
-            if fp < 5.0 {
-                "fail"
-            } else if fp < 10.0 {
-                "warn"
-            } else {
-                "ok"
-            },
-            format!("{} 実効の空き {} GB（{}%）", string(sys.get("mount")), string(sys.get("free_gb")), string(sys.get("free_pct"))),
-        );
+        let mount = string(sys.get("mount"));
+        if let Some(free) = sys["free_pct"].as_f64() {
+            let space = sys["free_gb"].as_f64().map_or_else(String::new, |_| format!("{} GB", string(sys.get("free_gb"))));
+            out.add(
+                "disk",
+                "ディスク",
+                if free < 5.0 {
+                    "fail"
+                } else if free < 10.0 {
+                    "warn"
+                } else {
+                    "ok"
+                },
+                format!("{mount} 実効の空き {space}（{}%）", string(sys.get("free_pct"))),
+            );
+        } else {
+            out.add("disk", "ディスク", "unknown", format!("{mount} 空き率を取得できません"));
+        }
+    } else if matches!(get(d, "disk_availability").and_then(Value::as_str), Some("partial" | "unavailable")) {
+        out.add("disk", "ディスク", "unknown", "システムディスクの空き率を取得できません");
     }
     let m = get(d, "memory");
     let is_win = js::is_str(get(d, "probe"), "windows");
     let avail = get(m, "available_pct");
     let commit = num(get(m, "commit_pct"));
     let mem_bad = js::is_str(get(m, "pressure"), "critical") || commit >= 90.0 || (present(avail) && is_win && num(avail) < 10.0);
-    let mem_warn = js::is_str(get(m, "pressure"), "warn") || commit >= 80.0 || (is_win && num(avail) < 20.0);
+    let mem_warn = js::is_str(get(m, "pressure"), "warn") || commit >= 80.0 || (present(avail) && is_win && num(avail) < 20.0);
     out.add(
         "memory",
         "メモリ",
@@ -279,11 +286,14 @@ pub fn node_checks(node: &Value, snap: Option<&Value>, findings: &[Value], ctx: 
             "fail"
         } else if mem_warn {
             "warn"
+        } else if is_win && !present(avail) {
+            "unknown"
         } else {
             "ok"
         },
         if is_win {
-            format!("空き {}%・コミット {}%", string(avail), string(get(m, "commit_pct")))
+            let observed = |v: Option<&Value>| if present(v) { format!("{}%", string(v)) } else { "未取得".into() };
+            format!("空き {}・コミット {}", observed(avail), observed(get(m, "commit_pct")))
         } else {
             format!("圧迫 {}・swap {} GB", string(get(m, "pressure")), string(get(m, "swap_used_gb")))
         },
@@ -453,6 +463,30 @@ pub fn app_checks(ctx: &Value) -> Vec<Check> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn windows_missing_capacity_and_measured_zero_have_distinct_health() {
+        let node = json!({"id":"fixture","os":"windows"});
+        for (pct, status) in [(None, "unknown"), (Some(Value::Null), "unknown"), (Some(json!(0)), "fail"), (Some(json!(50)), "ok")] {
+            let mut data = json!({"probe":"windows","memory":{"commit_pct":12},"disk":[{"mount":"C:","total_gb":64}]});
+            if let Some(value) = pct {
+                data["memory"]["available_pct"] = value.clone();
+                data["disk"][0]["free_pct"] = value;
+            }
+            let findings = crate::rules::analyze(&data, &node);
+            let disk: Vec<_> = findings.iter().filter(|f| f["category"] == "disk").collect();
+            if status == "fail" {
+                assert_eq!(disk.len(), 1);
+                assert_eq!(disk[0]["severity"], "critical");
+            } else {
+                assert!(disk.is_empty());
+            }
+            let checks = node_checks(&node, Some(&json!({"at":100,"data":data})), &findings, &json!({"now":100}));
+            for id in ["disk", "memory"] {
+                assert_eq!(checks.iter().find(|c| c.id == id).unwrap().status, status);
+            }
+        }
+    }
 
     #[test]
     fn unobserved_login_is_not_measured_disabled() {

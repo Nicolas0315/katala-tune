@@ -409,6 +409,10 @@ fn main() -> ExitCode {
         };
     }
     #[cfg(windows)]
+    if args == ["windows-volume-worker"] {
+        return tune_windows_metrics::volumes::worker();
+    }
+    #[cfg(windows)]
     if matches!(args.first().map(String::as_str), Some("logs-events" | "logs-logons")) {
         return logs_win::run(&args);
     }

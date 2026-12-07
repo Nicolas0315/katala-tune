@@ -63,7 +63,8 @@ function toast(t, ms = 3200) {
 const fleetNode = (id) => state.fleet?.nodes?.find((n) => n.node_id === id);
 const counts = (r) => { const c = { critical: 0, warn: 0, info: 0 }; (r?.findings || []).forEach((f) => { c[f.severity]++; }); return c; };
 const osIcon = (n) => (n.os === 'windows' ? 'win' : 'mac');
-const sysDisk = (d) => (d?.disk || []).find((x) => x.mount === '/' || /^C:/i.test(x.mount));
+const sysDisk = (d) => (d?.disk || []).find((x) => x?.mount === '/' || /^C:/i.test(x?.mount));
+const diskUsedPct = (d) => Number.isFinite(d?.free_pct) ? 100 - d.free_pct : null;
 const scoreClass = (s) => `sc-${Charts.scoreTone(s)}`;
 function nodeDot(n) {
   if (state.busy.has(n.id)) return 'busy';
@@ -193,7 +194,7 @@ function cardHtml(n, coverage) {
   const disk = sysDisk(d);
   const memUsed = d?.memory?.available_pct != null ? 100 - d.memory.available_pct : fl?.metrics?.mem ?? null;
   const cpu = d?.cpu_busy ?? fl?.metrics?.cpu ?? null;
-  const diskUsed = disk ? 100 - disk.free_pct : fl?.metrics?.disk ?? null;
+  const diskUsed = disk ? diskUsedPct(disk) : fl?.metrics?.disk ?? null;
   const busy = state.busy.has(n.id);
   const cmp = r?.compare;
   const delta = cmp ? ` <span class="delta ${cmp.verdict}">${cmp.bench_ratio >= 1 ? '+' : ''}${((cmp.bench_ratio - 1) * 100).toFixed(0)}%</span>` : '';
@@ -209,7 +210,7 @@ function cardHtml(n, coverage) {
     <div class="card-meters">
       ${Charts.meter(cpu, { label: 'CPU', ...TH.cpu, text: cpu != null ? `${Math.round(cpu)}%` : '-' })}
       ${Charts.meter(memUsed, { label: 'メモリ', ...TH.mem, text: memUsed != null ? `${Math.round(memUsed)}%` : '-' })}
-      ${Charts.meter(diskUsed, { label: 'ディスク', ...TH.disk, text: disk ? `空き ${disk.free_gb} GB` : diskUsed != null ? `${Math.round(diskUsed)}%` : '-' })}
+      ${Charts.meter(diskUsed, { label: 'ディスク', ...TH.disk, text: disk ? (Number.isFinite(disk.free_gb) ? `空き ${disk.free_gb} GB` : '空き未取得') : diskUsed != null ? `${Math.round(diskUsed)}%` : '-' })}
     </div>
     <div class="card-hw">${esc(d ? `${d.host.cpu} · ${d.host.cores} スレッド · ${d.memory.total_gb} GB` : n.os === 'macos' ? 'macOS' : 'Windows')}</div>
     <div class="card-foot">${coverage ? UI.chip(COVERAGE_LABEL[coverage], COVERAGE_TONE[coverage]) : ''}${sev}${d?.bench ? `<span title="1スレッドの固定計算。小さいほど速い">計測 ${esc(d.bench.median_ms)} ms${delta}</span>` : ''}
@@ -440,7 +441,7 @@ function wslHtml(d) {
         const [label, tone] = WSL_STATE[x.state] || [x.state, 'gray'];
         const disk = (x.inside?.disk || [])[0];
         return `<td>${esc(x.name)}${x.default ? ' <span class="muted">· 既定</span>' : ''}</td><td class="nowrap">${UI.chip(label, tone, { dot: true })}</td><td>${inner(x)}</td>`
-          + `<td class="n">${disk ? `${esc(disk.free_pct)}% 空き` : ''}${x.vhdx_gb != null ? `<div class="muted">vhdx ${esc(x.vhdx_gb)} GB</div>` : ''}</td>`;
+          + `<td class="n">${disk ? (Number.isFinite(disk.free_pct) ? `${esc(disk.free_pct)}% 空き` : '空き率未取得') : ''}${x.vhdx_gb != null ? `<div class="muted">vhdx ${esc(x.vhdx_gb)} GB</div>` : ''}</td>`;
       },
     })}`;
 }
@@ -493,7 +494,7 @@ function machineHtml(d, r) {
   const rows = [
     ['OS', d.host.os], ['CPU', `${d.host.cpu}（${d.host.cores} スレッド${d.host.p_cores ? ` · P ${d.host.p_cores} / E ${d.host.e_cores}` : ''}）`],
     ['稼働時間', d.host.uptime_h != null ? `${(d.host.uptime_h / 24).toFixed(1)} 日` : '-'],
-    ['メモリ', `${d.memory.total_gb} GB · 空き ${d.memory.available_pct}%${d.memory.swap_used_gb != null ? ` · swap ${d.memory.swap_used_gb} GB` : ''}${d.memory.commit_pct != null ? ` · コミット ${d.memory.commit_pct}%` : ''}`],
+    ['メモリ', `${d.memory.total_gb ?? '未取得'} GB · 空き ${Number.isFinite(d.memory.available_pct) ? d.memory.available_pct + '%' : '未取得'}${d.memory.swap_used_gb != null ? ` · swap ${d.memory.swap_used_gb} GB` : ''}${d.memory.commit_pct != null ? ` · コミット ${d.memory.commit_pct}%` : ''}`],
     ['計測（5回）', d.bench ? `${d.bench.runs_ms.join(' / ')} ms（中央値 ${d.bench.median_ms}）` : d.benchmark_skipped ? '台帳の設定で省略' : '計測結果なし'],
   ];
   if (d.load) rows.push(['load', d.load.join(' / ')]);
@@ -509,9 +510,9 @@ function machineHtml(d, r) {
   if (d.caches) rows.push(['キャッシュ', d.caches.map((c) => `${c.path} ${c.gb != null ? c.gb + ' GB' : '計測打ち切り'}`).join('\n')]);
   if (d.services) rows.push(['サービス', d.services.map((s) => `${s.name} ${s.status}`).join(' · ')]);
   rows.push(['調査時間', `機体内 ${d.elapsed_s} 秒 · 往復 ${r.wall_s?.toFixed?.(1) ?? '-'} 秒`]);
-  const disks = (d.disk || []).map((x) => Charts.meter(100 - x.free_pct, {
+  const disks = (d.disk || []).filter(Boolean).map((x) => Charts.meter(diskUsedPct(x), {
     label: x.mount, ...((x.mount === '/' || /^C:/i.test(x.mount)) ? TH.disk : { warn: 90 }),
-    text: `空き ${x.free_gb} / ${x.total_gb} GB${x.raw_free_gb != null ? `（即時 ${x.raw_free_gb}）` : ''}`,
+    text: `空き ${x.free_gb ?? '未取得'} / ${x.total_gb ?? '未取得'} GB${x.raw_free_gb != null ? `（即時 ${x.raw_free_gb}）` : ''}`,
   })).join('');
   const gpus = (d.gpus || []).map(gpuHtml).join('');
   return `${UI.props(rows.map(([k, v]) => [k, `<span class="pre">${esc(v)}</span>`]))}
@@ -668,7 +669,7 @@ function renderResources() {
           : `${esc(d.memory.swap_used_gb)} GB`;
         return `<td><b>${esc(n.id)}</b><span class="sub">${esc(d.host.cpu)}</span></td>
           ${m(d.cpu_busy, TH.cpu)}${m(d.memory.available_pct != null ? 100 - d.memory.available_pct : null, TH.mem)}
-          <td class="n mid">${sw}</td>${m(disk ? 100 - disk.free_pct : null, TH.disk)}<td class="n mid">${disk ? esc(disk.free_gb) + ' GB' : '-'}</td>
+          <td class="n mid">${sw}</td>${m(diskUsedPct(disk), TH.disk)}<td class="n mid">${Number.isFinite(disk?.free_gb) ? esc(disk.free_gb) + ' GB' : '-'}</td>
           <td class="n mid">${g ? `${esc(g.util ?? '-')}% · ${esc(g.temp_c ?? '-')}°C` : '<span class="faint">-</span>'}</td><td class="n mid">${withUnit(g?.power_w,' W')}</td><td class="n mid">${withUnit(g?.clocks_graphics_mhz,' MHz')}</td><td class="n mid">${d.host.uptime_h != null ? (d.host.uptime_h / 24).toFixed(1) + ' 日' : '-'}</td>
           <td class="n mid">${d.bench ? `${esc(d.bench.median_ms)} ms` : d.benchmark_skipped ? '省略' : '-'}</td><td class="n mid"><span class="score-cell">${Charts.ring(r.score, { size: 26, stroke: 3 })}</span></td>`;
       },
