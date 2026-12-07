@@ -8,7 +8,7 @@ use std::{
 fn git(dir: &Path, args: &[&str]) {
     let result = Command::new("git")
         .current_dir(dir)
-        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false"])
         .args(args)
         .output()
         .unwrap();
@@ -30,7 +30,7 @@ fn observes_fixtures_without_disclosing_files_or_fetching_and_prioritizes_main_c
     std::fs::write(repo.join("initial"), "private body").unwrap();
     git(&repo, &["add", "initial"]);
     git(&repo, &["commit", "-qm", "initial"]);
-    git(&repo, &["remote", "add", "origin", "https://user:masked@example.invalid/o/r.git?private-query"]);
+    git(&repo, &["remote", "add", "origin", "https://user:masked@example.com/o/r.git?private-query"]);
     let linked = base.path().join("a-linked");
     git(&repo, &["worktree", "add", "--quiet", "--detach", linked.to_str().unwrap()]);
     std::fs::write(repo.join("private-filename"), "private body").unwrap();
@@ -49,7 +49,7 @@ fn observes_fixtures_without_disclosing_files_or_fetching_and_prioritizes_main_c
     assert_eq!(main["state"], "ok");
     assert_eq!(main["untracked"], 1);
     assert_eq!(main["local_only"], 1);
-    assert_eq!(main["origin"], "https://example.invalid/o/r.git");
+    assert_eq!(main["origin"], "https://example.com/o/r.git");
     assert_eq!(wt["linked"], true);
     assert_eq!(wt["detached"], true);
     let python = if cfg!(windows) { "python" } else { "python3" };
