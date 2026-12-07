@@ -170,11 +170,13 @@ pub fn series(rows: &[MinuteRow], since: i64, until: i64, max: usize) -> Value {
         let b = since + (r.minute - since).div_euclid(width) * width;
         let e = acc.entry(b).or_default();
         for k in keys.iter().map(String::as_str) {
-            if let Some([a, m]) = r.v.get(k).and_then(Value::as_array).and_then(|x| x.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()).as_deref() {
+            if let Some([mean, peak]) = r.v.get(k).and_then(Value::as_array).map(Vec::as_slice)
+                && let (Some(a), Some(m)) = (mean.as_f64(), peak.as_f64())
+            {
                 let x = e.entry(k).or_insert((0.0, 0, f64::MIN));
                 x.0 += a;
                 x.1 += 1;
-                x.2 = x.2.max(*m);
+                x.2 = x.2.max(m);
             }
         }
     }
@@ -992,9 +994,11 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
         Ok((settings(d), d.metrics(None, since - 6 * MINUTE, i64::MAX)?, d.get_meta("hubPull")?.unwrap_or(Value::Null), should_collect(d, now)))
     })?;
     let lasts: HashMap<String, Value> = engine.last()?.into_iter().filter_map(|r| Some((r.get("node_id")?.as_str()?.to_string(), r))).collect();
-    let mut by_node: HashMap<&str, Vec<MinuteRow>> = HashMap::new();
-    for r in &rows {
-        by_node.entry(r.node_id.as_str()).or_default().push(r.clone());
+    let mut by_node: HashMap<_, Vec<MinuteRow>> = cfg.nodes.iter().map(|n| (n.id.as_str(), Vec::new())).collect();
+    for row in rows {
+        if let Some(group) = by_node.get_mut(row.node_id.as_str()) {
+            group.push(row);
+        }
     }
     let monitoring = s.enabled || s.hub.is_some();
     let mut nodes = Vec::new();
@@ -1030,10 +1034,10 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
             al.push(json!({ "id": format!("finding:{}", f.get("id").and_then(Value::as_str).unwrap_or("")), "severity": "critical", "title": f.get("title"), "detail": f.get("detail") }));
         }
         let now_point = rs.last().map(|r| json!({ "minute": r.minute, "v": r.v, "src": r.src }));
-        let in_range: Vec<MinuteRow> = rs.iter().filter(|r| r.minute >= since).cloned().collect();
+        let in_range = &rs[rs.partition_point(|r| r.minute < since)..];
         nodes.push(json!({
             "id": n.id, "os": n.os, "local": n.local, "shared": n.shared,
-            "live": brief, "latest": now_point, "future_minute":future.last().map(|r| r.minute), "series": series(&in_range, since, now, 60),
+            "live": brief, "latest": now_point, "future_minute":future.last().map(|r| r.minute), "series": series(in_range, since, now, 60),
             "last": last, "alerts": al,
         }));
     }
