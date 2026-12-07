@@ -113,8 +113,11 @@ test('shell-neutral Windows event log collection remains available for cmd', asy
       calls++;
       assert.equal(program, 'ssh');
       assert.match(args.at(-1), /^powershell\.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand [A-Za-z0-9+/=]+$/);
-      const source = { rows: [], cursor: '1' };
-      return { code: 0, out: JSON.stringify({ sources: { win_system: source, win_application: source, neonmonitor: source } }), err: '' };
+      const launch = Buffer.from(args.at(-1).split(' ').at(-1), 'base64').toString('utf16le');
+      assert.match(launch, /tune-agent\.exe/);
+      assert.match(launch, /logs-events 0 0 0/);
+      const source = { rows: [], cursor: '1', dropped: 0 };
+      return { code: 0, out: JSON.stringify({ probe: 'win_logs', implementation: 'rust', sources: { win_system: source, win_application: source, neonmonitor: source } }), err: '' };
     },
   });
   assert.equal(calls, 1);
