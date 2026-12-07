@@ -8,7 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [features]
-macos-package = ["dep:serde_json", "dep:tempfile"]
+artifact = ["dep:serde_json"]
+macos-package = ["artifact", "dep:tempfile"]
+e2e = ["artifact", "dep:tempfile"]
 
 [dependencies]
 serde_json = { workspace = true, optional = true }
@@ -19,9 +21,18 @@ name = "gpui-package-macos"
 path = "src/package.rs"
 required-features = ["macos-package"]
 
+[[bin]]
+name = "gpui-e2e"
+path = "src/e2e.rs"
+required-features = ["e2e"]
+
 [[test]]
 name = "package_macos"
 required-features = ["macos-package"]
+
+[[test]]
+name = "e2e"
+required-features = ["e2e"]
 
 [lints]
 workspace = true

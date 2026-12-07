@@ -71,7 +71,7 @@ Rust coreには、明示導入のための `helpers::native_install` を用意�
 
 これは電源断に対してatomicなupdaterではなく、同userによる悪意あるnamespace置換を完全には防がない。署名・quarantine・Defender・CPU/プロトコル適合・CI出所・remote orphan不在の保証も含まない。Windowsはlocal NTFSのheld handleとno-replace操作を使用し、稼働ファイルのsharing拒否を回避するためのprocess停止やlease緩和は行わない。Windows native CIとOS上の実行受入は別の検証ゲートである。追加した導入UIのmacOS/Windows実フォルダ選択、確認、receipt、再表示、通常/native QuitのE2E受入は別途必要で、合成ファイルのテストだけから実機受入済みとは判断しない。
 
-`scripts/e2e-gpui.sh`はモデル・保存データ・入力編集・起動引数のテストを実行し、見本台帳と一時DBで全17画面の読み込みsmokeを行う。続いて合成の分析・ログ・操作記録を持つDBでも実行ファイルから全画面を開き、前後の観測・収集カーソル・状態・操作記録が不変であることを確認する。この追加テストはdesktop GPUセッションが必要なため、通常の`cargo test`ではignoreし、このスクリプトから明示実行する。
+`cargo gpui e2e`（`npm run e2e:gpui`、互換入口 `scripts/e2e-gpui.sh`）はCargoが今回報告した実行ファイルを使う。モデル・保存データ・入力編集・起動引数のテストを実行し、見本台帳と一時DBで全17画面の読み込みsmokeを行う。続いて合成の分析・ログ・操作記録を持つDBでも実行ファイルから全画面を開き、前後の観測・収集カーソル・状態・操作記録が不変であることを確認する。この追加テストはdesktop GPUセッションが必要なため、通常の`cargo test`ではignoreし、このスクリプトから明示実行する。
 
 通常起動は概要を表示するPreviewで、最後のウィンドウを閉じると実行中の収集と保存ACKを待って終了する。`--resident`を付けた場合だけ、最後のウィンドウを閉じてもアプリとトレイを保持する。`--resident --hidden`は最初からユーザー画面を作らない。トレイの「開く」「ダッシュボード」「状態」で一つのウィンドウを表示でき、「終了」は実行中の処理を待って終了する。Windowsでは左クリックでも開き、右クリックでメニューを表示する。macOSではメニューバーのトレイメニューとDockからの再表示に対応する。
 
