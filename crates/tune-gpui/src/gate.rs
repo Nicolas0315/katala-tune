@@ -15,12 +15,12 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
+    pub id: u64,
     pub title: String,
     pub detail: String,
 }
 
 struct Slot {
-    id: u64,
     pending: Pending,
     tx: oneshot::Sender<bool>,
 }
@@ -83,7 +83,21 @@ impl Gate {
 
     /// 操作者の答え。確認が出ていなければ何もしない
     pub fn answer(&self, ok: bool) {
-        let slot = self.lock().slot.take();
+        self.answer_current(None, ok);
+    }
+
+    pub fn answer_shown(&self, id: u64, ok: bool) {
+        self.answer_current(Some(id), ok);
+    }
+
+    fn answer_current(&self, id: Option<u64>, ok: bool) {
+        let slot = {
+            let mut state = self.lock();
+            if id.is_some() && state.slot.as_ref().map(|s| s.pending.id) != id {
+                return;
+            }
+            state.slot.take()
+        };
         if let Some(s) = slot {
             let _ = s.tx.send(ok);
             (self.on_change)();
@@ -104,7 +118,7 @@ impl Gate {
                     }
                     st.next_id += 1;
                     let id = st.next_id;
-                    st.slot = Some(Slot { id, pending: Pending { title, detail }, tx });
+                    st.slot = Some(Slot { pending: Pending { id, title, detail }, tx });
                     id
                 };
                 (this.on_change)();
@@ -112,7 +126,7 @@ impl Gate {
                 {
                     // 時間切れ・置き換わりのとき、自分の確認が残っていれば片付ける
                     let mut st = this.lock();
-                    if st.slot.as_ref().is_some_and(|s| s.id == id) {
+                    if st.slot.as_ref().is_some_and(|s| s.pending.id == id) {
                         st.slot = None;
                     }
                 }
@@ -179,7 +193,7 @@ mod tests {
     async fn only_an_explicit_approval_goes_ahead() {
         let (g, changes) = gate();
         let run = tokio::spawn((g.confirm())("見出し".into(), "本文".into()));
-        assert_eq!(wait_pending(&g).await, Pending { title: "見出し".into(), detail: "本文".into() });
+        assert_eq!(wait_pending(&g).await, Pending { id: 1, title: "見出し".into(), detail: "本文".into() });
         g.answer(true);
         assert!(run.await.unwrap());
         assert!(g.pending().is_none());
@@ -218,7 +232,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(!first.await.unwrap(), "置き換えられた確認は進まない");
-        g.answer(true);
+        let current = g.pending().unwrap().id;
+        g.answer_shown(current - 1, true);
+        assert_eq!(g.pending().unwrap().id, current);
+        g.answer_shown(current, true);
         assert!(second.await.unwrap());
     }
 

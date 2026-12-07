@@ -84,7 +84,7 @@ Dashboard の「監視開始」「自動スキャン開始」は独立した明�
 
 controlled monitor の remote sampler 更新は、対象一台・保持済みbytes・期限を持つcoreの許可型と終了待ちだけを合成transportで検証している。GPUIは更新許可を渡さず、更新UIや実通信は未対応。配置応答の確認と稼働版の確認は別であり、不明な配置結果は同一セッションの再試行を止める。
 
-機体間ペアリングと自動更新は未移植。常駐は前述の明示オプションで利用する。OS通知・ログイン起動はダッシュボードの「詳細」から明示操作するが、対応条件はOSと配布形態によって異なる。Windows Previewは、後述の導入契約を満たす場合に通知設定の明示照会・送信・設定画面操作と、通知クリックからのReopenを行う。登録はoperator/installerの責務で、アプリは作成・修復・解除しない。Classic Windows通知には許可要求ダイアログがないため、その操作は未対応と表示する。Windows実機での送信・warm/cold activation・cleanupの受入は未完了で、公開前の必須ゲートとする。macOSのログイン起動は正規のapp bundleと標準config/dataでの通常表示起動にのみ対応する。`--resident`と`--resident --hidden`のセッションからの有効化は、起動方法を引き継げないため拒否する。引数・環境変数による独自config/data指定も登録しない。OS状態の照会と無効化は常駐・非表示や独自パスのセッションからも行える。機体詳細のLiveは保持する。アクセシビリティも未完了。既存版を置換する正式リリースとしては扱わず、別DBで試す。Windowsではreleaseビルド、DirectXと実画面の起動を別途確認する。
+機体間の初回登録は、相手機で `tune-agent pair` を起動し、接続画面でコードと送信先を確認して行う。自動更新は未対応。常駐は前述の明示オプションで利用する。OS通知・ログイン起動はダッシュボードの「詳細」から明示操作するが、対応条件はOSと配布形態によって異なる。Windows Previewは、後述の導入契約を満たす場合に通知設定の明示照会・送信・設定画面操作と、通知クリックからのReopenを行う。登録はoperator/installerの責務で、アプリは作成・修復・解除しない。Classic Windows通知には許可要求ダイアログがないため、その操作は未対応と表示する。Windows実機での送信・warm/cold activation・cleanupの受入は未完了で、公開前の必須ゲートとする。macOSのログイン起動は正規のapp bundleと標準config/dataでの通常表示起動にのみ対応する。`--resident`と`--resident --hidden`のセッションからの有効化は、起動方法を引き継げないため拒否する。引数・環境変数による独自config/data指定も登録しない。OS状態の照会と無効化は常駐・非表示や独自パスのセッションからも行える。機体詳細のLiveは保持する。アクセシビリティも未完了。既存版を置換する正式リリースとしては扱わず、別DBで試す。Windowsではreleaseビルド、DirectXと実画面の起動を別途確認する。
 
 Windows通知の導入契約はPreview専用のAUMID `org.katala.tune.gpui.preview`、表示名 `Katala Tune GPUI Preview`、CLSID `{7FA17089-16BD-4C17-8035-3CB6ACAF04AC}` を固定する。operator/installerが配置する公開metadataは、OSの`FOLDERID_LocalAppData`配下の`Katala Tune GPUI Preview/installation.json`。schemaは`katala-tune/gpui-preview-installation/v1`で、`schema`、`aumid`、`activator_clsid`、`executable`、`config`、`data`の6 string fieldsだけを持ち、上限は64 KiB。`executable`は導入exe、`config`と`data`は解決済みの絶対パスで、台帳・DBの内容、approval、credentialsは含めない。既知folderはOS APIから取得し、環境変数だけで決めない。
 
@@ -114,7 +114,7 @@ Networkは画面表示・再読込で診断しない。設定確認（HTTPSな�
 
 ## 接続とレビュー
 
-- **接続**は、ペア済みの tune-agent の一覧だけを読む（公開鍵の指紋・名前・つなぎ先・ペアリングした時刻）。秘密鍵とコードは読まない。ペアリングと解除は鍵とコードを扱うため、この画面ではしない（既存版か CLI の `tune agent-pair` / `agent-unpair`）。
+- **接続**は、ペア済みの tune-agent の指紋・名前・つなぎ先・登録時刻を表示する。「応答を確認」で通信状態を調べ、「機体をペア登録…」で初回登録できる。
 - **レビュー**は task-completion.v1（完了台帳）の申告を一時表示する。JSON ファイルを画面へドラッグするか、`--review <ファイル>` で読む。2 MiB・UTF-8 まで、文字列 8192 文字・ネスト 16 段・evidence 100/4000 件・tasks 1〜1000 件の制限で検証し、合わない入力は理由つきで断る。
   申告を並べるだけで、検証・受入・完了は判定しない。警告は申告どうしの食い違いや欠けを示すだけで、成否の判定ではない。外部参照の取得も保存もしない。
   `--selftest --review <ファイル>` は、読み込んだ表の行数（タスク + 対象範囲）を出す。
@@ -134,5 +134,7 @@ brokerは最後のReopenから30秒のidleで参照・lockがなければ終了�
 拒否されたGPUIでは保存済み画面を利用でき、開始要求は無効のままになる。所有側のPause、Stop、手動処理の完了、ウィンドウを隠す操作、常駐中の最後のウィンドウ終了では予約を返さない。別GUIへ譲るには所有側のアプリを終了し、利用側で明示的に再試行する。失敗後の自動再開、PIDや時間による強制解除はない。異常終了時もOSがハンドルを閉じた後の明示再試行で取得する。ロックファイル自体は削除しない。
 
 この予約は同じ保存先のEngineを保護するdata claimとは独立している。旧stable、未参加CLI/raw core、別OSユーザーや別hub、remote orphanの不在は保証しない。旧stableを止めたり設定を書き換えたりする移行処理ではない。
+
+初回は相手機で `tune-agent pair` を実行してください。GPUIの接続画面で「機体をペア登録…」を開き、相手機の待受先と表示された6桁のコードを入力します。「送信先を確認」で相手を確かめ、「実行する」でペア登録します。成功時には相手の機体名と公開鍵の指紋が表示されます。キーボードでは Alt+P で入力を開き、Tab で欄を移動し、Alt+Enter で送信先を確認します。表示された確認を Alt+Y で承認、Esc で取り消せます。
 
 接続画面でペア済みの tune-agent を選び「応答を確認」を押すと、認証済みの接続で hello を1回要求します。確認時刻、要求の往復時間、相手の OS とバージョンが表示されます。検証時は明示した台帳・データと `--selftest --link-hello <登録済みの指紋>` で同じ操作を実行できます。

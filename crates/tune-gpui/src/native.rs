@@ -39,6 +39,8 @@ actions!(
     [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord, CheckPeerHello]
 );
 
+actions!(tune, [BeginPairing, ReviewPairing, ApprovePairing]);
+
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
 
@@ -475,6 +477,7 @@ struct TuneApp {
     query: String,
     log_level: LogLevel,
     search: Entity<SearchInput>,
+    pair_form: Option<(Entity<SearchInput>, Entity<SearchInput>)>,
     focus: FocusHandle,
     selected_row: Option<usize>,
     scroll: UniformListScrollHandle,
@@ -574,6 +577,7 @@ impl TuneApp {
             query: String::new(),
             log_level: LogLevel::All,
             search,
+            pair_form: None,
             focus,
             selected_row: None,
             scroll: UniformListScrollHandle::new(),
@@ -733,6 +737,7 @@ impl TuneApp {
         }
         self.live_notice = None;
         self.live.take_notice();
+        self.clear_pair_form(cx);
         self.page = page;
         self.selected = selected;
         self.query.clear();
@@ -1810,6 +1815,9 @@ impl TuneApp {
             );
         }
         let mut body = div().flex_1().min_h_0().flex().flex_col().child(toolbar);
+        if self.page == Page::Link {
+            body = body.child(self.pairing(cx));
+        }
         if self.page == Page::Logs {
             let mut levels = div().flex().gap_2().px_5().pb_3();
             for (i, level) in LogLevel::ALL.into_iter().enumerate() {
@@ -2008,6 +2016,8 @@ impl TuneApp {
 
     /// 変更操作の確認。1 番目（既定）は「やめる」。「実行する」を押したときだけ進む。背景を押しても進まない
     fn confirm_modal(&self, p: gate::Pending, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = p.id;
+        let pairing = p.title == collection::PAIR_TITLE;
         div()
             .id("confirm-overlay")
             .absolute()
@@ -2021,8 +2031,8 @@ impl TuneApp {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|app, _, _, cx| {
-                    app.gate.answer(false);
+                cx.listener(move |app, _, _, cx| {
+                    app.gate.answer_shown(shown, false);
                     cx.notify();
                 }),
             )
@@ -2062,11 +2072,11 @@ impl TuneApp {
                                     .cursor_pointer()
                                     .bg(palette::accent())
                                     .text_color(rgb(0xffffff))
-                                    .child("やめる")
+                                    .child(if pairing { "やめる (Esc)" } else { "やめる" })
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|app, _, _, cx| {
-                                            app.gate.answer(false);
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.gate.answer_shown(shown, false);
                                             cx.notify();
                                         }),
                                     ),
@@ -2082,11 +2092,11 @@ impl TuneApp {
                                     .border_1()
                                     .border_color(palette::crit())
                                     .text_color(palette::crit())
-                                    .child("実行する")
+                                    .child(if pairing { "実行する (Alt+Y)" } else { "実行する" })
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|app, _, _, cx| {
-                                            app.gate.answer(true);
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.gate.answer_shown(shown, true);
                                             cx.notify();
                                         }),
                                     ),
@@ -2188,6 +2198,73 @@ impl TuneApp {
             .child(self.record_panel(cx))
     }
 
+    fn clear_pair_form(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, code)) = self.pair_form.take() {
+            code.update(cx, |field, cx| field.reset("", cx));
+        }
+    }
+
+    fn begin_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Link || self.pair_form.is_some() || self.probing || self.collection.borrow().running.is_some() || self.gate.pending().is_some() {
+            return;
+        }
+        let host = cx.new(|cx| SearchInput::field("相手機のホスト名または IP[:port]", false, cx));
+        let code = cx.new(|cx| SearchInput::field("一時コード", true, cx));
+        host.focus_handle(cx).focus(window);
+        self.pair_form = Some((host, code));
+        cx.notify();
+    }
+
+    fn submit_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((host, code)) = self.pair_form.as_ref() else { return };
+        let addr = host.read(cx).text().trim().to_owned();
+        let code = code.update(cx, |field, cx| field.take_code(cx));
+        self.clear_pair_form(cx);
+        self.focus.focus(window);
+        let endpoint = tune_link::client::split_addr(&addr, tune_link::PAIR_PORT).ok().filter(|(host, port)| {
+            !host.is_empty() && *port != 0 && addr.len() <= 255 && addr.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-:[]".contains(&c))
+        });
+        let mut job = self.collection.borrow_mut();
+        let result = match (endpoint, code) {
+            (Some((host, port)), Some(code)) if !self.probing => self.monitor.start_pair_from_ui(&mut job, format!("{host}:{port}"), code, &self.gate),
+            (None, _) => Err("相手機のホスト名またはアドレスとポートを確認してください".into()),
+            (_, None) => Err("相手機に表示された6桁のコードを入力してください".into()),
+            _ => Err("現在の収集が終わってから実行してください".into()),
+        };
+        if let Err(error) = result {
+            self.notice = Some(error);
+        }
+        cx.notify();
+    }
+
+    fn pairing(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let section = div().px_5().pb_3().flex().flex_col().gap_2();
+        let button = |label: &'static str| div().id(label).px_3().py_2().rounded_md().bg(palette::card()).text_sm().cursor_pointer().child(label);
+        if let Some((host, code)) = &self.pair_form {
+            section
+                .child(div().text_sm().child("相手機で tune-agent pair を開き、待受先と6桁のコードを入力してください。"))
+                .child(div().flex().gap_2().child(div().flex_1().min_w_0().child(host.clone())).child(div().w(px(145.)).child(code.clone())))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("やめる (Esc)").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, cx| {
+                                app.clear_pair_form(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            button("送信先を確認 (Alt+Enter)").on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.submit_pair(window, cx))),
+                        ),
+                )
+        } else {
+            section
+                .child(div().child(button("機体をペア登録… (Alt+P)").on_mouse_down(MouseButton::Left, cx.listener(|app, _, win, cx| app.begin_pair(win, cx)))))
+        }
+    }
+
     fn copy_record(&self, cx: &mut Context<Self>) {
         if let Some(row) = self.panel.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| self.selected_row.and_then(|i| p.rows.get(i))) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{}\n{}\n{}", row.title, row.badge, row.detail)));
@@ -2236,8 +2313,30 @@ impl Render for TuneApp {
                     app.search.focus_handle(cx).focus(window);
                 }
             }))
-            .on_action(cx.listener(|app, _: &FocusContent, window, _| app.focus.focus(window)))
+            .on_action(cx.listener(|app, _: &FocusContent, window, cx| {
+                if let Some(p) = app.gate.pending().filter(|p| p.title == collection::PAIR_TITLE) {
+                    app.gate.answer_shown(p.id, false);
+                }
+                if app.pair_form.is_some() {
+                    app.clear_pair_form(cx);
+                    cx.notify();
+                }
+                app.focus.focus(window);
+            }))
+            .on_action(cx.listener(|app, _: &BeginPairing, win, cx| app.begin_pair(win, cx)))
+            .on_action(cx.listener(|app, _: &ReviewPairing, win, cx| app.submit_pair(win, cx)))
+            .when_some(self.gate.pending().filter(|p| p.title == collection::PAIR_TITLE), |d, p| {
+                d.on_action(cx.listener(move |app, _: &ApprovePairing, _, _| app.gate.answer_shown(p.id, true)))
+            })
             .on_action(cx.listener(|app, _: &ToggleFocus, window, cx| {
+                if let Some((host, code)) = &app.pair_form {
+                    if host.focus_handle(cx).is_focused(window) {
+                        code.focus_handle(cx).focus(window);
+                    } else {
+                        host.focus_handle(cx).focus(window);
+                    }
+                    return;
+                }
                 if app.selected.is_none()
                     && !matches!(app.page, Page::Overview | Page::Dashboard | Page::Network)
                     && !app.search.focus_handle(cx).is_focused(window)
@@ -2624,6 +2723,9 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("escape", FocusContent, Some("Browser")),
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
+            KeyBinding::new("alt-p", BeginPairing, Some("PeerList")),
+            KeyBinding::new("alt-enter", ReviewPairing, Some("PeerList")),
+            KeyBinding::new("alt-y", ApprovePairing, Some("PeerList")),
             KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
