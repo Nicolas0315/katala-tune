@@ -98,6 +98,15 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
         assert!(row["free_gb"].as_f64().is_some_and(|n| n >= 0.0));
         assert!(row["free_pct"].as_f64().is_some_and(|n| (0.0..=100.0).contains(&n)));
     }
+    assert_eq!(snapshot["section_implementations"]["operating_system"], "rust");
+    assert_eq!(snapshot["os_availability"], "available");
+    let os_reference=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",
+        r#"$o=Get-CimInstance Win32_OperatingSystem -Property Caption,BuildNumber,LastBootUpTime;$j=@{label="$($o.Caption) $($o.BuildNumber)";hours=[math]::Round(((Get-Date)-$o.LastBootUpTime).TotalHours,1)}|ConvertTo-Json -Compress;$b=[Text.Encoding]::UTF8.GetBytes($j);[Console]::OpenStandardOutput().Write($b,0,$b.Length)"#]).output().unwrap();
+    assert!(os_reference.status.success());
+    let os_reference: serde_json::Value = serde_json::from_slice(&os_reference.stdout).unwrap();
+    assert_eq!(snapshot["host"]["os"], os_reference["label"]);
+    assert!((snapshot["host"]["uptime_h"].as_f64().unwrap() - os_reference["hours"].as_f64().unwrap()).abs() < 0.11);
+    assert!(snapshot["memory"]["commit_pct"].as_f64().is_some_and(|v| (0.0..=100.0).contains(&v)));
     // Free pages change during a full probe. Compare the stable OS-visible
     // total to the original CIM field, and validate the same-sample ratio.
     let baseline = Command::new("powershell.exe")

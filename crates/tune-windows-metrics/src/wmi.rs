@@ -3,6 +3,7 @@ use windows::{
     Win32::System::{
         Com::*,
         Rpc::{RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE},
+        Variant::VARIANT,
         Wmi::*,
     },
     core::{BSTR, PCWSTR},
@@ -36,4 +37,13 @@ pub fn with_local_cim<T>(read: impl FnOnce(&IWbemServices) -> Result<T, &'static
     }
     .map_err(wmi_error)?;
     read(&svc)
+}
+
+#[allow(unsafe_code)]
+pub(crate) fn text(row: &IWbemClassObject, name: &str) -> Option<String> {
+    let field: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let mut value = VARIANT::default();
+    // SAFETY: field is terminated and value owns initialized VARIANT storage.
+    unsafe { row.Get(PCWSTR(field.as_ptr()), 0, &mut value, None, None) }.ok()?;
+    BSTR::try_from(&value).ok().map(|v| v.to_string())
 }

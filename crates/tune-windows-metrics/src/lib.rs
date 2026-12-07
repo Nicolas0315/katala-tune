@@ -1,4 +1,5 @@
 //! Windows physical memory as visible to the OS, sampled once per snapshot.
+mod operating_system;
 pub mod volumes;
 #[cfg(windows)]
 pub mod wmi;
