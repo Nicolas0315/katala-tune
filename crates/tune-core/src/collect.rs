@@ -1164,7 +1164,7 @@ async fn probe_with_cache(runner: &dyn Runner, node: &Node, cached: Option<Measu
         }
     };
     let wall_s = started.elapsed().as_secs_f64();
-    let (main, bench) = match res.out.split_once(BENCH_MARK) {
+    let (main, bench) = match res.out.split_once(&format!("\n{BENCH_MARK}\r\n")).or_else(|| res.out.split_once(&format!("\n{BENCH_MARK}\n"))) {
         Some((m, b)) => (m, Some(b)),
         None => (res.out.as_str(), None),
     };

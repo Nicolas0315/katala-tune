@@ -145,6 +145,17 @@ test('Windows probe は v2 helper と固定 named transport だけを使い、st
   }
 });
 
+test('a startup item containing the benchmark separator is ordinary snapshot data', async () => {
+  const marker = '@@KATALA_TUNE_BENCH@@';
+  const out = [JSON.stringify({ startup_items: [marker] }), marker, '{"median_ms":5}'].join('\r\n');
+  const result = await probeNode({ id: 'fixture', os: 'macos', local: true, benchmark: true }, {
+    run: async () => ({ code: 0, out, err: '' }),
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data.startup_items, [marker]);
+  assert.deepEqual(result.data.bench, { median_ms: 5 });
+});
+
 test('Windows probe は v1・欠落・余分な helper を transport 前に拒否する', async () => {
   const valid = { schema: 'katala-tune/action-helper/v2', source_sha: 'a'.repeat(40), tune_sha256: 'b'.repeat(64), manifest_sha256: 'c'.repeat(64), run_id: 1, attempt: 1 };
   for (const action_helper of [undefined, { ...valid, schema: 'katala-tune/action-helper/v1' }, { ...valid, extra: true }]) {

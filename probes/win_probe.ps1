@@ -786,7 +786,8 @@ $services = foreach ($s in @($allSvc | Where-Object { $_.PathName -and $_.PathNa
 }
 
 $svc = foreach ($n in 'SysMain', 'WSearch', 'DiagTrack') { $s = Get-Service $n; if ($s) { [pscustomobject]@{ name = $n; status = [string]$s.Status; start = [string]$s.StartType } } }
-$startup = @(Get-CimInstance Win32_StartupCommand | Select-Object -ExpandProperty Name)
+$startup = $null
+if (-not $physicalMemoryNative) { $startup = @(Get-CimInstance Win32_StartupCommand -Property Name | Select-Object -ExpandProperty Name) }
 
 # Network and security (docs/observability.md, section 6). Read-only: connection metadata (process, address, port), the state
 # of the OS protections and the names of auto-start entries. No packet contents, no command lines (only the executable file name).

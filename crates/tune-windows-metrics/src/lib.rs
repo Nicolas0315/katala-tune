@@ -2,6 +2,7 @@
 mod cpu_pagefile;
 mod operating_system;
 pub mod snapshot_wmi;
+mod startup;
 #[cfg(windows)]
 pub mod wmi;
 
