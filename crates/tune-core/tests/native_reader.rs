@@ -30,7 +30,7 @@ fn request() -> RemoteRequest {
             expected_head: "b".repeat(40),
             manifests: vec![RemoteSourceManifest { relative_path: "package.json".into(), bytes: CONTENT.len(), sha256: tune_core::db::sha256_hex(CONTENT) }],
         }]),
-        python_program: String::new(),
+        posix_reader: String::new(),
         windows_reader_program: None,
         git_program: Some("C:/tools/git.exe".into()),
         observed_at_ms: 1000,

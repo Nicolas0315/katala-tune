@@ -196,7 +196,7 @@ fn add_repository(capture: &mut RawCapture, root: &Path, path: &Path, limits: &T
 const SKIPPED_DIRECTORIES: [&str; 12] =
     [".git", ".branch-recovery", "target", "node_modules", ".cache", "cache", "__pycache__", ".venv", "venv", "vendor", "dist", "build"];
 
-fn is_skipped_directory(name: &str) -> bool {
+pub(super) fn is_skipped_directory(name: &str) -> bool {
     SKIPPED_DIRECTORIES.contains(&name)
 }
 

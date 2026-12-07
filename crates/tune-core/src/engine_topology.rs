@@ -34,14 +34,14 @@ fn remote_generation(request: &RemoteRequest) -> String {
             "source_allowlist": request.source_allowlist,
             "limits": request.limits,
             "platform": match request.platform {
-                RemotePlatform::Posix => "posix",
+                RemotePlatform::Posix => "posix-allowlisted-reader-v1",
                 RemotePlatform::Windows => "windows",
             },
             "runtime": request.expected_runtime,
             "expected_distro": request.expected_distro,
             "alias": request.alias,
             "expected_identity_hash": request.expected_identity_hash,
-            "python_program": request.python_program,
+            "posix_reader": request.posix_reader,
             "windows_reader_program": request.windows_reader_program,
             "git_program": request.git_program,
         }))
@@ -222,7 +222,8 @@ impl Engine {
                     };
                     match platform {
                         Some(platform) => {
-                            let python_program = env.get("python_program").and_then(Value::as_str).unwrap_or_default().to_owned();
+                            let posix_reader =
+                                env.get("posix_reader").or_else(|| env.get("python_program")).and_then(Value::as_str).unwrap_or_default().to_owned();
                             let git_program = env.get("git_program").and_then(Value::as_str).map(str::to_owned);
                             let expected_identity_hash = env.get("expected_identity_hash").and_then(Value::as_str).map(str::to_owned);
                             let roots = env
@@ -248,7 +249,7 @@ impl Engine {
                                 roots,
                                 configs: configs.clone(),
                                 source_allowlist: env.get("source_allowlist").cloned().and_then(|value| serde_json::from_value(value).ok()),
-                                python_program,
+                                posix_reader,
                                 windows_reader_program: env.get("windows_reader_program").and_then(Value::as_str).map(str::to_owned),
                                 git_program,
                                 observed_at_ms: now_ms(),
@@ -259,7 +260,11 @@ impl Engine {
                                 value.get("complete").and_then(Value::as_bool) == Some(true)
                                     && value.get("engine_fingerprint").and_then(Value::as_str) == Some(remote_generation.as_str())
                             });
-                            request.cursor = stored_remote_progress.filter(|value| value.get("complete").and_then(Value::as_bool) != Some(true));
+                            // The POSIX reader addresses the exact approved paths directly. A legacy
+                            // directory-walk cursor cannot authorize a native read or hide an approved checkout.
+                            if platform == RemotePlatform::Windows {
+                                request.cursor = stored_remote_progress.filter(|value| value.get("complete").and_then(Value::as_bool) != Some(true));
+                            }
                             let failed_capture = |failure| crate::topology::RawCapture {
                                 scope_id: scope_id.clone(),
                                 adapter: "remote".into(),
@@ -667,7 +672,7 @@ mod tests {
             roots: vec!["/allowed".into()],
             configs: vec![json!({"path":"/selected.json","keys":[]})],
             source_allowlist: None,
-            python_program: python.into(),
+            posix_reader: python.into(),
             windows_reader_program: None,
             git_program: Some(git.into()),
             observed_at_ms: 1,

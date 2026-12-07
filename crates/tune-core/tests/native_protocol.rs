@@ -99,7 +99,7 @@ fn native_constructor_and_request_caps_preserve_strict_pre_io_admission() {
         roots: original.roots.clone(),
         configs: vec![],
         source_allowlist: Some(original.source_allowlist.clone()),
-        python_program: String::new(),
+        posix_reader: String::new(),
         windows_reader_program: None,
         git_program: Some(original.git_program.clone()),
         observed_at_ms: original.observed_at_ms,

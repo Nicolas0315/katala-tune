@@ -223,7 +223,7 @@ impl ReaderRequest {
             roots: self.roots.clone(),
             configs: self.configs.clone(),
             source_allowlist: Some(self.source_allowlist.clone()),
-            python_program: String::new(),
+            posix_reader: String::new(),
             git_program: Some(self.git_program.clone()),
             windows_reader_program: None,
             observed_at_ms: self.observed_at_ms,

@@ -418,7 +418,7 @@ mod diagnostics {
                 expected_head: head.clone(),
                 manifests: vec![RemoteSourceManifest { relative_path: "Cargo.toml".into(), bytes: approved.len(), sha256: crate::db::sha256_hex(&approved) }],
             }]),
-            python_program: String::new(),
+            posix_reader: String::new(),
             windows_reader_program: None,
             git_program: Some(normal(&git)),
             observed_at_ms: crate::db::now_ms(),

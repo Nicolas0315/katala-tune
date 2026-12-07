@@ -7967,6 +7967,7 @@ dependencies = [
 name = "tune-cli"
 version = "0.7.0-rc.1"
 dependencies = [
+ "libc",
  "same-file",
  "serde_json",
  "tempfile",
