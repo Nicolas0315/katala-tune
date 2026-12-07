@@ -249,15 +249,50 @@ pub async fn inventory_node(node: &Node) -> Value {
             )
             .await
         }
-    } else if node.local {
-        collect::local::powershell_file(WIN_INVENTORY, "", Duration::from_secs(90)).await
     } else {
-        // SSH の既定シェル（bash / cmd / PowerShell）に依存しないよう、base64 のスクリプトを標準入力で渡し、
-        // 固定の小さなローダーだけを -EncodedCommand で起動する（capabilities と同じ方式）。ファイルは置かない。
-        let (remote, input) = windows_remote_command();
-        collect::run("ssh", &node_ssh_args(node, &remote), Some(&input), Duration::from_secs(90)).await
+        let timeout = Duration::from_secs(90);
+        let command = format!("exec {} inventory", crate::live::NATIVE_REMOTE);
+        if node.local || collect::remote_command_refusal(node, &command).is_none() {
+            let helper = node.local.then(crate::live::local_native_command);
+            let native = if let Some(path) = &helper {
+                collect::run(&path.to_string_lossy(), &["inventory".into()], None, timeout).await
+            } else {
+                collect::run("ssh", &node_ssh_args(node, &command), None, timeout).await
+            };
+            let unsupported =
+                matches!(native.code, Some(2 | 126 | 127)) || (native.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native));
+            if !unsupported {
+                if native.code != Some(0)
+                    || !last_json_line(&native.out).is_some_and(|j| {
+                        j["implementation"] == "rust"
+                            && j["os"] == "windows"
+                            && j["failed_sources"].is_array()
+                            && j["errors"].is_array()
+                            && j["items"].is_array()
+                    })
+                {
+                    return json!({"node_id":node.id,"ok":false,"error":"native_inventory_failed","wall_s":started.elapsed().as_secs_f64(),"at":now_ms()});
+                }
+                let mut row = parse_result(&node.id, &native, started.elapsed().as_secs_f64());
+                row["implementation"] = json!("rust");
+                return row;
+            }
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if node.local {
+            collect::local::powershell_file(WIN_INVENTORY, "", remaining).await
+        } else {
+            // SSH の既定シェル（bash / cmd / PowerShell）に依存しないよう、base64 のスクリプトを標準入力で渡し、
+            // 固定の小さなローダーだけを -EncodedCommand で起動する（capabilities と同じ方式）。ファイルは置かない。
+            let (remote, input) = windows_remote_command();
+            collect::run("ssh", &node_ssh_args(node, &remote), Some(&input), remaining).await
+        }
     };
-    parse_result(&node.id, &res, started.elapsed().as_secs_f64())
+    let mut row = parse_result(&node.id, &res, started.elapsed().as_secs_f64());
+    if node.is_windows() && row["ok"] == true {
+        row["implementation"] = json!("legacy_powershell");
+    }
+    row
 }
 
 /// Windows 機へ送る（リモートコマンド, 標準入力）。コマンドは固定のローダーだけで、スクリプトは標準入力の1行（base64）。
