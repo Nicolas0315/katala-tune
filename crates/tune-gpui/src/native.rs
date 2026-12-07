@@ -28,16 +28,23 @@ use gpui::{
     App, Application, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, MouseButton, PathBuilder, UniformListScrollHandle, Window,
     WindowBounds, WindowOptions, actions, canvas, div, hsla, img, point, prelude::*, px, rgb, size, uniform_list,
 };
-use model::{Finding, Health, NodeView, Severity};
+use model::{Finding, FleetFilter, FleetOverview, Health, NodeView, Severity};
 use tune_core::db::now_ms;
 use tune_core::engine::Engine;
 use tune_core::live::{Live, Owner, ProcessRoute, Stop};
 use tune_core::nodes;
 
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = tune, no_json)]
+struct FilterFleet {
+    filter: FleetFilter,
+}
+
 actions!(
     tune,
     [Quit, CloseWindow, GoOverview, ReadGpuOnce, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord]
 );
+
 
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
@@ -462,6 +469,8 @@ struct TuneApp {
     rt: Arc<tokio::runtime::Runtime>,
     dirty: Arc<AtomicBool>,
     nodes: Vec<NodeView>,
+    overview: FleetOverview,
+    fleet_filter: FleetFilter,
     selected: Option<String>,
     page: Page,
     reader: Reader,
@@ -540,6 +549,7 @@ impl TuneApp {
         .detach();
         // 確認欄が出た・消えたときの描き直しは、live_dirty の旗（cx.notify だけ）で知らせる
         let gate_dirty = handles.dirty.clone();
+        let nodes = model::build(&ledger, &[]);
         let mut app = Self {
             os: handles.os,
             monitor: handles.monitor,
@@ -560,7 +570,9 @@ impl TuneApp {
             engine,
             rt,
             dirty,
-            nodes: model::build(&ledger, &[]),
+            overview: FleetOverview::from_nodes(&nodes),
+            nodes,
+            fleet_filter: FleetFilter::All,
             selected: None,
             page: Page::Overview,
             reader,
@@ -637,6 +649,7 @@ impl TuneApp {
                                 app.notice = response.config_error;
                                 match response.nodes {
                                     Ok(nodes) => {
+                                        app.overview = FleetOverview::from_nodes(&nodes);
                                         app.nodes = nodes;
                                     }
                                     Err(error) => app.notice = Some(error),
@@ -998,7 +1011,7 @@ impl TuneApp {
             ),
             None => (page_icon(self.page), page_desc(self.page).to_string()),
         };
-        let (crit, warn): (usize, usize) = self.nodes.iter().fold((0, 0), |a, n| (a.0 + n.count(Severity::Critical), a.1 + n.count(Severity::Warn)));
+        let (crit, warn) = (self.overview.critical, self.overview.warn);
         let busy = self.probing || self.collection.borrow().running.is_some();
         div()
             .flex()
@@ -1037,11 +1050,32 @@ impl TuneApp {
     }
 
     fn overview(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut order: Vec<&NodeView> = self.nodes.iter().collect();
-        order.sort_by_key(|n| n.urgency());
+        let mut filters = div().flex().flex_wrap().gap_2().px_5().pt_4();
+        for filter in FleetFilter::ALL {
+            let selected = filter == self.fleet_filter;
+            filters = filters.child(
+                div()
+                    .id(("fleet-filter", filter as usize))
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .border_1()
+                    .cursor_pointer()
+                    .text_sm()
+                    .bg(if selected { palette::accent() } else { palette::card() })
+                    .border_color(if selected { palette::accent() } else { palette::line() })
+                    .text_color(if selected { rgb(0xffffff).into() } else { palette::muted() })
+                    .child(format!("{}  {}", filter.label(), self.overview.node_counts[filter as usize]))
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| window.dispatch_action(Box::new(FilterFleet { filter }), cx)),
+            );
+        }
         let now = now_ms();
         let mut grid = div().flex().flex_wrap().gap_3().p_5();
-        for (i, n) in order.into_iter().enumerate() {
+        for &i in &self.overview.order {
+            let n = &self.nodes[i];
+            if !self.fleet_filter.matches(n) {
+                continue;
+            }
             let id = n.id.clone();
             let score = match &n.health {
                 Health::Scored(s) => s.to_string(),
@@ -1050,18 +1084,11 @@ impl TuneApp {
                 Health::Excluded(_) => "対象外".into(),
             };
             let mut foot = div().flex().flex_wrap().gap_1p5();
-            if let Health::Failed(e) = &n.health {
-                foot = foot.child(
-                    div()
-                        .max_w(px(212.0))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(chip(e.lines().next().unwrap_or("失敗").to_string(), palette::crit())),
-                );
-            }
-            if let Health::Excluded(label) = &n.health {
-                foot = foot.child(chip(label.clone(), palette::muted()));
+            match &n.health {
+                Health::Excluded(_) => foot = foot.child(chip("運用対象外", palette::muted())),
+                Health::Failed(_) => foot = foot.child(chip("分析失敗", palette::crit())),
+                Health::Unobserved => foot = foot.child(chip("未観測", palette::muted())),
+                Health::Scored(_) => {}
             }
             for (sev, count) in [(Severity::Critical, n.count(Severity::Critical)), (Severity::Warn, n.count(Severity::Warn))] {
                 if count > 0 {
@@ -1106,11 +1133,15 @@ impl TuneApp {
                                 score,
                             )),
                     )
-                    .child(div().text_xs().text_color(palette::muted()).child(format!(
-                        "{}{}",
-                        n.os,
-                        n.at_ms.map_or(String::new(), |a| format!(" · {}", model::ago(now, a)))
-                    )))
+                    .when(!n.role.is_empty(), |card| card.child(div().text_sm().truncate().child(n.role.clone())))
+                    .child(div().text_xs().text_color(palette::muted()).child(match n.at_ms {
+                        Some(t) if now.saturating_sub(t) > 7_200_000 => format!("{} · 古い観測 · {}", n.os, model::ago(now, t)),
+                        Some(t) if t <= now => format!("{} · 最終観測 {}", n.os, model::ago(now, t)),
+                        Some(_) => format!("{} · 観測時刻が未来", n.os),
+                        None if matches!(n.health, Health::Scored(_)) => format!("{} · 観測時刻不明", n.os),
+                        None => n.os.clone(),
+                    }))
+                    .child(div().text_sm().truncate().child(n.card_summary().to_string()))
                     .child(metric("CPU", n.cpu_busy, "%"))
                     .child(metric("空きメモリ", n.mem_avail_pct, "%"))
                     .when(!n.score_trend.is_empty(), |d| d.child(trend(&n.score_trend, 100.0, score_color(&n.health), 18.0)))
@@ -1126,8 +1157,10 @@ impl TuneApp {
         }
         if self.nodes.is_empty() {
             grid = grid.child(div().text_color(palette::muted()).child("台帳に機体がありません（~/.config/katala-tune/nodes.json）"));
+        } else if self.overview.node_counts[self.fleet_filter as usize] == 0 {
+            grid = grid.child(div().text_color(palette::muted()).child("該当する機体はありません"));
         }
-        div().id("overview-scroll").flex_1().overflow_y_scroll().child(grid)
+        div().flex_1().min_h_0().flex().flex_col().child(filters).child(div().id("overview-scroll").flex_1().overflow_y_scroll().child(grid))
     }
 
     fn finding_row(f: &Finding, node_id: &str, idx: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2208,7 +2241,7 @@ impl Render for TuneApp {
             None => self.record_panel(cx).into_any_element(),
         };
         let root = div()
-            .key_context("Browser")
+            .key_context(if self.page == Page::Overview && self.selected.is_none() { "Browser FleetOverview" } else { "Browser" })
             .track_focus(&self.focus)
             .on_action(cx.listener(|app, _: &Quit, _, cx| {
                 app.close_ui();
@@ -2216,6 +2249,12 @@ impl Render for TuneApp {
                 cx.quit();
             }))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|app, action: &FilterFleet, _, cx| {
+                if app.page == Page::Overview && app.selected.is_none() {
+                    app.fleet_filter = action.filter;
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|app, _: &GoOverview, window, cx| {
                 app.focus.focus(window);
                 app.navigate(Page::Overview, None, cx);
@@ -2610,6 +2649,9 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
         ]);
+        for (key, filter) in ["alt-1", "alt-2", "alt-3", "alt-4"].into_iter().zip(FleetFilter::ALL) {
+            cx.bind_keys([KeyBinding::new(key, FilterFleet { filter }, Some("FleetOverview"))]);
+        }
         for modifier in ["cmd", "ctrl"] {
             cx.bind_keys([
                 KeyBinding::new(format!("{modifier}-q").as_str(), Quit, None),
@@ -2840,6 +2882,23 @@ pub fn run(options: startup::Options) {
                         }
                         if !loaded {
                             return Err(format!("selftest timed out view={page:?}"));
+                        }
+                        if page == Page::Overview && visit % 2 == 1 {
+                            for (shortcut, filter) in [
+                                ("alt-2", FleetFilter::Attention),
+                                ("alt-3", FleetFilter::Missing),
+                                ("alt-4", FleetFilter::Excluded),
+                                ("alt-1", FleetFilter::All),
+                            ] {
+                                let key = gpui::Keystroke::parse(shortcut).map_err(|e| e.to_string())?;
+                                gpui::AnyWindowHandle::from(window)
+                                    .update(cx, |_, window, cx| window.dispatch_keystroke(key, cx))
+                                    .map_err(|e| e.to_string())?;
+                                let selected = window.update(cx, |app, _, _| app.fleet_filter).map_err(|e| e.to_string())?;
+                                if selected != filter {
+                                    return Err(format!("selftest overview filter failed: {filter:?}"));
+                                }
+                            }
                         }
                         if visit % 2 == 1 {
                             count += 1;
