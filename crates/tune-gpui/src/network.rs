@@ -54,6 +54,7 @@ fn error_label(value: &Value) -> &'static str {
         Some("timeout") => "機体からの取得がタイムアウト",
         Some("auth") => "機体への認証失敗",
         Some("unreachable") => "機体へ接続できません",
+        Some("native_helper_update_required") => "機体の tune-agent を接続診断対応版に更新してください",
         Some("invalid_report") => "診断reportを検証できません",
         Some("disabled_or_unsupported" | "policy_refused") => "現在の台帳・connectivity許可・対応OSによる対象外",
         _ => "診断要求を完了できません（台帳・許可・実行状態を確認してください）",
@@ -128,16 +129,19 @@ pub fn row(value: &Value, active: bool) -> Row {
     }
     Row {
         title: value["node_id"].as_str().unwrap_or("診断全体").chars().take(128).collect(),
-        badge: (if skipped {
-            "対象外"
+        badge: if skipped {
+            "対象外".into()
         } else if !ok {
-            "取得失敗・診断未取得"
-        } else if warning {
-            "診断完了・注意/欠測あり"
+            "取得失敗・経路未確認".into()
         } else {
-            "診断完了"
-        })
-        .into(),
+            let route = match value["implementation"].as_str() {
+                Some("rust") => "Rust",
+                Some("legacy_powershell") => "PowerShell（互換）",
+                _ => "経路未確認",
+            };
+            let status = if warning { "診断完了・注意/欠測あり" } else { "診断完了" };
+            format!("{status} · {route}")
+        },
         detail: detail.join("\n"),
         agent: None,
         undo: None,
@@ -214,7 +218,26 @@ mod tests {
         for private in ["192.0.2.33", "fixture-private-ssid", "resolver.fixture.invalid", "fixture-private-body"] {
             assert!(!result.detail.contains(private));
         }
-        assert_eq!(*calls.lock().unwrap(), ["/usr/bin/python3"]);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let helper = std::path::Path::new(&calls[0]);
+        assert!(helper.is_absolute());
+        assert_eq!(helper.file_name().and_then(|n| n.to_str()), Some(tune_core::helpers::exe("tune-agent").as_str()));
+    }
+    #[test]
+    fn diagnostic_badge_uses_only_the_reported_successful_collector() {
+        let mut value = json!({"node_id":"fixture","ok":true,"data":report(false)});
+        for (raw, label) in [("rust", "Rust"), ("legacy_powershell", "PowerShell（互換）"), ("unrecognized-private-field", "経路未確認")] {
+            value["implementation"] = json!(raw);
+            assert_eq!(row(&value, false).badge, format!("診断完了 · {label}"));
+        }
+        value.as_object_mut().unwrap().remove("implementation");
+        assert_eq!(row(&value, false).badge, "診断完了 · 経路未確認");
+        value["implementation"] = json!("rust");
+        value["ok"] = json!(false);
+        assert_eq!(row(&value, false).badge, "取得失敗・経路未確認");
+        value["skipped"] = json!(true);
+        assert_eq!(row(&value, false).badge, "対象外");
     }
     #[test]
     fn null_flags_and_windows_zero_interfaces_are_not_filled_with_success() {

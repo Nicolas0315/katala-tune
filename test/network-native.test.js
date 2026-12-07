@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync, spawn } = require('node:child_process');
 const ps = path.resolve('probes/win_network.ps1');
-const py = path.resolve('probes/mac_network.py');
+const py = path.resolve('test/fixtures/network/mac_network_reference.py');
 const python = process.platform === 'win32' ? 'python' : 'python3';
 const pythonReady = spawnSync(python, ['--version'], { windowsHide: true }).status === 0;
 function fixture(code) {
@@ -18,7 +18,7 @@ test('native probes keep PS5.1 format and avoid broad inventories and mutable co
   assert.deepEqual([...b.subarray(0, 3)], [239,187,191]);
   assert.ok([...b.subarray(3)].every(n => n < 128));
   assert.ok(!b.subarray(3).toString().includes("'"));
-  for (const source of [fs.readFileSync(ps,'utf8'), fs.readFileSync(py,'utf8')]) {
+  for (const source of [fs.readFileSync(ps,'utf8'), fs.readFileSync('crates/tune-agent/src/network_probe.rs','utf8')]) {
     assert.doesNotMatch(source, /Get-CimInstance|Get-WmiObject|Get-NetTCPConnection|Get-WinEvent|Set-Net|netsh|Win32_Service|schtasks|security find|lsof/);
     assert.match(source, /--max-time/);
   }

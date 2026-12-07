@@ -2,48 +2,15 @@
 'use strict';
 // 手動実行だけ。設定・サービスを変えず、IP・SSID・DNS名・通信本文を出力しない。
 const { spawnSync } = require('node:child_process');
-const { BlockList, isIP } = require('node:net');
+const { homedir } = require('node:os');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
-const excluded = new BlockList();
-for (const [address,bits,family] of [['127.0.0.0',8,'ipv4'],['169.254.0.0',16,'ipv4'],['0.0.0.0',32,'ipv4'],['224.0.0.0',4,'ipv4'],['fe80::',10,'ipv6'],['::',128,'ipv6'],['::1',128,'ipv6'],['ff00::',8,'ipv6']]) excluded.addSubnet(address,bits,family);
-const usableAddress = address => { const family=isIP(address);return !!family && !excluded.check(address,family===6 ? 'ipv6' : 'ipv4'); };
-function execute(command, args) {
-  return spawnSync(command, args, { encoding: 'utf8', timeout: 5000, maxBuffer: 128 * 1024, windowsHide: true });
+function execute(command, args, timeout = 5000) {
+  return spawnSync(command, args, { encoding: 'utf8', timeout, maxBuffer: 128 * 1024, windowsHide: true });
 }
 function inspect(platform = process.platform, run = execute) {
   const value = { platform, default_route_present: null, ip_address_present: null, dns_configured: null };
-  if (platform === 'darwin') {
-    value.interface_up = null;
-    value.link_active = null;
-    let route = run('route', ['-n', 'get', 'default']);
-    if (route.status !== 0) {
-      const ipv6 = run('route', ['-n', 'get', '-inet6', 'default']);
-      if (ipv6.status === 0) route = ipv6;
-      else if (route.status !== 1 || ipv6.status !== 1) route = { status: null };
-    }
-    if (route.status === 0) {
-      const iface = /interface:\s*([a-zA-Z0-9]+)\b/.exec(route.stdout || '')?.[1];
-      if (iface) value.default_route_present = true;
-      if (iface) {
-        const link = run('ifconfig', [iface]);
-        if (link.status === 0) {
-          const text = link.stdout || '';
-          if (/^\w+: flags=/m.test(text)) {
-            value.interface_up = /<[^>]*\bUP\b[^>]*>/.test(text);
-            value.link_active = /status:\s*active\b/.test(text) ? true : /status:\s*inactive\b/.test(text) ? false : null;
-            value.ip_address_present = [...text.matchAll(/^\s*inet6?\s+(\S+)/gm)].some((m) => usableAddress(m[1]));
-          }
-        } else value.link_active = null;
-      }
-    } else if (route.status === 1) value.default_route_present = false;
-    const dns = run('scutil', ['--dns']);
-    if (dns.status === 0) {
-      const text = dns.stdout || '';
-      if (/nameserver\[\d+\]/.test(text)) value.dns_configured = true;
-      else if (/^No DNS configuration available\s*$/.test(text.trim())) value.dns_configured = false;
-    }
-  } else if (platform === 'win32') {
+  if (platform === 'win32') {
     value.gateway_configured = null;
     value.interfaces_up = null;
     // .NETのNIC状態を読む。CIM棚卸しを避け、仮想NICを含む接続中インターフェースだけを数える。
@@ -88,16 +55,56 @@ function probeHttps(run = execute) {
   };
   return { named: one('https://www.apple.com/'), fixed_ip: one('https://1.1.1.1/cdn-cgi/trace') };
 }
+// Preserve the compatibility CLI summary while the native agent owns OS observations.
+function nativeReport(platform, active, run = execute) {
+  const report = { platform };
+  const flags = ['default_route_present', 'ip_address_present', 'dns_configured', ...(platform === 'darwin' ? ['interface_up', 'link_active'] : ['gateway_configured'])];
+  if (platform === 'win32') report.interfaces_up = null;
+  for (const key of flags) report[key] = null;
+  if (!active) report.active_probes = false;
+  const helper = join(homedir(), '.katala-tune', 'bin', platform === 'win32' ? 'tune-agent.exe' : 'tune-agent');
+  const result = run(helper, active ? ['network-probe', '--probe'] : ['network-probe'], 35000);
+  if ([2, 126, 127].includes(result.status) || ['ENOENT', 'EACCES'].includes(result.error?.code)) return { ...report, error: 'native_helper_update_required' };
+  if (result.status !== 0) return { ...report, error: 'unavailable' };
+  let data;
+  try { data = JSON.parse(result.stdout); } catch { return { ...report, error: 'invalid_report' }; }
+  if (data?.schema !== 'katala_network_check.v1' || data.platform !== platform || data.active_probes !== active) return { ...report, error: 'invalid_report' };
+  for (const key of flags) if (typeof data[key] === 'boolean') report[key] = data[key];
+  if (platform === 'win32') {
+    if (Number.isSafeInteger(data.interfaces_up) && data.interfaces_up >= 0 && data.interfaces_up <= 10000) report.interfaces_up = data.interfaces_up;
+    // The legacy standalone CLI only reported a positively identified default route.
+    if (!report.default_route_present) report.default_route_present = null;
+  }
+  if (active) {
+    report.https = {};
+    for (const key of ['named', 'fixed_ip']) {
+      const row = data.https?.[key];
+      if (row?.state === 'reachable' && Number.isInteger(row.http_status) && row.http_status >= 100 && row.http_status <= 599) {
+        report.https[key] = { state: 'reachable', http_status: row.http_status };
+      } else {
+        const known = ['dns_failed', 'connect_failed', 'timed_out', 'tls_failed', 'tls_certificate_failed', 'tool_missing'];
+        report.https[key] = { state: known.includes(row?.state) ? row.state : 'unavailable' };
+      }
+    }
+  }
+  return report;
+}
 if (require.main === module) {
   const args = process.argv.slice(2);
   if (args.some(arg => arg !== '--probe')) {
     console.error('使い方: npm run network -- [--probe]');
     process.exitCode = 2;
   } else {
-    const value = { schema: 'katala_network_check.v1', observed_at: new Date().toISOString(), ...inspect() };
-    if (args.includes('--probe')) value.https = probeHttps();
-    else value.active_probes = false;
+    const active = args.includes('--probe');
+    let fields;
+    if (['darwin', 'win32'].includes(process.platform)) fields = nativeReport(process.platform, active);
+    if (!fields || (process.platform === 'win32' && fields.error === 'native_helper_update_required')) {
+      fields = inspect();
+      if (active) fields.https = probeHttps();
+      else fields.active_probes = false;
+    }
+    const value = { schema: 'katala_network_check.v1', observed_at: new Date().toISOString(), ...fields };
     console.log(JSON.stringify(value));
   }
 }
-module.exports = { inspect, probeHttps };
+module.exports = { inspect, probeHttps, nativeReport };

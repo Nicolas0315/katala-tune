@@ -10,6 +10,7 @@ pub struct Options {
     pub open: Option<String>,
     pub live_id: Option<String>,
     pub hello_peer: Option<String>,
+    pub network_peer: Option<String>,
     pub logs: bool,
     /// --selftest 用: 確認欄を出して「やめる」で終える（何も実行しない）
     pub confirm_demo: bool,
@@ -56,6 +57,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     let (mut open, mut live_id, mut logs, mut confirm_demo) = (None, None, false, false);
     let (mut resident, mut hidden) = (false, false);
     let mut hello_peer = None;
+    let mut network_peer = None;
     let mut review: Option<PathBuf> = None;
     let mut shutdown_check = None;
     let mut args = values.into_iter();
@@ -76,7 +78,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
             }
             Some("--logs") if !logs => logs = true,
             Some("--confirm-demo") if !confirm_demo => confirm_demo = true,
-            Some("--open" | "--live" | "--link-hello") => {
+            Some("--open" | "--live" | "--link-hello" | "--link-network") => {
                 let name = arg.to_str().unwrap();
                 let value = args
                     .next()
@@ -86,6 +88,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
                 let target = match name {
                     "--open" => &mut open,
                     "--link-hello" => &mut hello_peer,
+                    "--link-network" => &mut network_peer,
                     _ => &mut live_id,
                 };
                 if target.replace(value).is_some() {
@@ -121,6 +124,9 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     if selftest && (config.is_none() || data.is_none()) {
         return Err("--selftest requires --config and --data".into());
     }
+    if network_peer.as_deref().is_some_and(|s| !selftest || !tune_core::db::is_lower_hex(s, 64)) {
+        return Err("--link-network requires --selftest and a full lowercase SHA-256 fingerprint".into());
+    }
     if hello_peer.is_some() && !selftest {
         return Err("--link-hello requires --selftest".into());
     }
@@ -140,6 +146,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
         open,
         live_id,
         hello_peer,
+        network_peer,
         logs,
         confirm_demo,
         review,

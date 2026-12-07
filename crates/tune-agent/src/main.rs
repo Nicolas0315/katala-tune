@@ -17,6 +17,12 @@
 //! 常駐としての登録（launchd・タスク スケジューラ）と、Claude Code・Codex の設定の書き換えはしない（手順は docs）。
 
 mod listen;
+#[cfg(target_os = "macos")]
+mod network_mac;
+#[cfg(any(target_os = "macos", windows))]
+mod network_probe;
+#[cfg(windows)]
+mod network_win;
 mod otlp;
 mod probe;
 mod sample;
@@ -345,7 +351,7 @@ async fn listening(port: u16) -> bool {
 async fn status_cmd(o: &Opts) -> Result<(), String> {
     let device = if o.dir.join(keys::KEY_FILE).exists() {
         match DeviceKeys::load(&o.dir) {
-            Ok(k) => json!({ "name": o.name(), "fingerprint": k.fingerprint() }),
+            Ok(k) => json!({ "name": o.name(), "fingerprint": k.fingerprint(), "identity_sha256": keys::identity_sha256(&k.identity()) }),
             Err(e) => json!({ "error": e.to_string() }),
         }
     } else {
@@ -384,6 +390,10 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(any(target_os = "macos", windows))]
+    if args.first().map(String::as_str) == Some("network-probe") {
+        return network_probe::main(&args[1..]);
+    }
     // サンプラーは 1 本のスレッドで足りる（tokio の作業スレッドをコアの数だけ作らない）
     if args.first().map(String::as_str) == Some("sample") {
         return sample::main(&args[1..]);
