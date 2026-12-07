@@ -5,7 +5,7 @@ use serde_json::json;
 use std::{
     mem::{size_of, size_of_val},
     ptr,
-    sync::mpsc::Sender,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -60,8 +60,24 @@ pub(crate) enum Observation {
     Finished,
 }
 
+#[derive(Clone)]
+pub(crate) struct Observations {
+    tx: mpsc::Sender<(Instant, Observation)>,
+    deadline: Instant,
+}
+
+impl Observations {
+    pub(crate) fn send(&self, value: Observation) -> Result<(), ()> {
+        let now = Instant::now();
+        if now > self.deadline {
+            return Err(());
+        }
+        self.tx.send((now, value)).map_err(|_| ())
+    }
+}
+
 #[allow(unsafe_code)]
-fn stopped(tx: &Sender<Observation>) -> Option<()> {
+fn stopped(tx: &Observations) -> Option<()> {
     let raw = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_ENUMERATE_SERVICE | SC_MANAGER_CONNECT) };
     if raw.is_null() {
         return None;
@@ -142,8 +158,9 @@ fn stopped(tx: &Sender<Observation>) -> Option<()> {
 
 pub(crate) fn report() {
     let deadline = Instant::now() + Duration::from_secs(8);
-    let (tx, rx) = std::sync::mpsc::channel();
-    for read in [stopped as fn(&Sender<Observation>) -> Option<()>, scm_events] {
+    let (tx, rx) = mpsc::channel();
+    let tx = Observations { tx, deadline };
+    for read in [stopped as fn(&Observations) -> Option<()>, scm_events] {
         let tx = tx.clone();
         std::thread::spawn(move || {
             if read(&tx).is_some() {
@@ -152,11 +169,18 @@ pub(crate) fn report() {
         });
     }
     drop(tx);
+    println!("{}", receive(rx, deadline));
+}
+
+fn receive(rx: mpsc::Receiver<(Instant, Observation)>, deadline: Instant) -> serde_json::Value {
     let mut services = Vec::new();
     let mut groups: Vec<(u16, usize, Vec<String>)> = Vec::new();
     let mut errors = 2;
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        let Ok(point) = rx.recv_timeout(remaining) else { break };
+    // A descheduled receiver still owns all rows observed before its deadline.
+    while let Ok((at, point)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if at > deadline {
+            continue;
+        }
         match point {
             Observation::Service(name, state) => services.push((name, state)),
             Observation::Error => errors += 1,
@@ -175,12 +199,28 @@ pub(crate) fn report() {
             }
         }
     }
-    println!("{}", json!({"schema":"fleet_light_windows_services_v1","services":services,"events":groups,"errors":errors}));
+    json!({"schema":"fleet_light_windows_services_v1","services":services,"events":groups,"errors":errors})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_receiver_drains_timely_results_from_both_workers() {
+        let deadline = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        for (at, point) in [
+            (deadline, Observation::Finished),
+            (deadline + Duration::from_secs(1), Observation::Error),
+            (deadline, Observation::Service("fixture".into(), "Stopped")),
+            (deadline, Observation::Finished),
+        ] {
+            assert!(tx.send((at, point)).is_ok());
+        }
+        let report = receive(rx, deadline);
+        assert_eq!(report["errors"], 0);
+        assert_eq!(report["services"], json!([["fixture", "Stopped"]]));
+    }
     #[test]
     fn states_match_service_controller_strings_and_exclusions_are_prefixes() {
         assert_eq!(status(SERVICE_PAUSE_PENDING), Some("PausePending"));

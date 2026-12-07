@@ -1,8 +1,8 @@
 //! Enumerate the fixed SCM IDs first, then render up to four distinct display
 //! examples per ID without transmitting other event messages.
 use super::{Windows, calendar_start, configure_provider_locale, enumerate, open_query, system_log::Fields};
-use crate::fleet_light_win::services::Observation;
-use std::{collections::HashMap, sync::mpsc::Sender};
+use crate::fleet_light_win::services::{Observation, Observations};
+use std::collections::HashMap;
 
 fn example(message: &str) -> Option<String> {
     let lower = message.to_ascii_lowercase();
@@ -13,7 +13,7 @@ fn example(message: &str) -> Option<String> {
     (label.len() <= 4096 && !label.chars().any(|c| c.is_control() && !matches!(c, '\r' | '\n' | '\t'))).then(|| label.to_owned())
 }
 
-pub(crate) fn read(tx: &Sender<Observation>) -> Option<()> {
+pub(crate) fn read(tx: &Observations) -> Option<()> {
     let start = calendar_start(1)?.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let filter = format!(
         "<QueryList><Query Id='0' Path='System'><Select Path='System'>*[System/Provider[@Name='service control manager'] and System/TimeCreated[@SystemTime &gt;= '{start}'] and (System/EventID=7000 or System/EventID=7001 or System/EventID=7009 or System/EventID=7011 or System/EventID=7031 or System/EventID=7034)]</Select></Query></QueryList>"
