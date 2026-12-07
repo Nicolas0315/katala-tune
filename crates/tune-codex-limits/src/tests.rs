@@ -17,7 +17,7 @@ async fn skips_notifications_and_sanitizes_errors_under_a_finite_budget() {
 
 #[test]
 fn only_exposes_the_two_window_types_and_three_numeric_fields() {
-    assert_eq!(project(&json!({})).unwrap(), vec![]);
+    assert!(project(&json!({})).unwrap().is_empty());
     let response = json!({"rateLimits":{"primary":{"usedPercent":42.5,"windowDurationMins":300,"resetsAt":null,"private":"not emitted"},
         "secondary":{"usedPercent":"bad"},"credits":{"balance":3},"planType":"fixture"}});
     assert_eq!(project(&response).unwrap(), vec![json!({"used_pct":42.5,"mins":300,"resets_at":null})]);
