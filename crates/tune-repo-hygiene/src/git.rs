@@ -60,8 +60,8 @@ pub(crate) async fn run(
     result
 }
 
-static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z][A-Za-z0-9+.\-]*)://(?:[^/]*@)?([^/:@]+)(?::[0-9]+)?/(.*)$").unwrap());
-static SCP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[^/@:]+@)?([^/:@]+):(.+)$").unwrap());
+static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([A-Za-z][A-Za-z0-9+.\-]*)://(?:[^/]*@)?([^/:@?#\s]+)(?::[0-9]+)?/(.*)$").unwrap());
+static SCP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:[^/@:]+@)?([^/:@?#\s]+):(.+)$").unwrap());
 fn origin(raw: &str) -> (String, Option<String>, Option<String>) {
     let raw = raw.trim();
     let path_part = |s: &str| s.find(['?', '#']).unwrap_or(s.len());
@@ -193,6 +193,7 @@ mod tests {
     #[test]
     fn origin_removes_userinfo_before_stripping_path_suffixes() {
         for delimiter in ["?", "#"] {
+            assert_eq!(origin(&format!("https://example.com{delimiter}sample/o/r")), ("(local)".into(), None, None));
             assert_eq!(origin(&format!("sample:label{delimiter}part@example.com:o/r.git")), ("(unparsed)".into(), None, None));
             assert_eq!(
                 origin(&format!("https://sample:label{delimiter}part@example.com/o/r.git?ref=x#fragment")),
