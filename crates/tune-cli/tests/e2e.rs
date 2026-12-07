@@ -113,14 +113,19 @@ case "$*" in
     /bin/cat "$KT_LOGS_FIXTURE"
     if [ "$KT_LOGS_BAD_EXIT" = 1 ]; then exit 255; fi
     ;;
-  *)
+  *"tune-agent snapshot-native "*)
     if [ "$KT_PROBE_FAIL" = 1 ]; then
       echo 'Connection refused' >&2
       exit 255
     fi
     echo '{"probe":"mac","cpu_busy":12,"memory":{"available_pct":70},"processes":[],"disk":{"free_gb":150}}'
-    if [ "$KT_PROBE_BAD_EXIT" = 1 ]; then exit 255; fi
+    if [ "$KT_PROBE_BAD_EXIT" = 1 ]; then
+      echo KT_MAC_SNAPSHOT_EXIT=255 >&2
+    else
+      echo KT_MAC_SNAPSHOT_EXIT=0 >&2
+    fi
     ;;
+  *) exit 64 ;;
 esac
 "#,
     )
