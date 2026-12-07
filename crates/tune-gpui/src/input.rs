@@ -66,6 +66,13 @@ impl SearchInput {
             selecting: false,
         }
     }
+    pub fn take_code(&mut self, cx: &mut Context<Self>) -> Option<tune_link::pair::Code> {
+        let code = take_pair_code(&mut self.buffer);
+        self.layout = None;
+        cx.notify();
+        code
+    }
+
     pub fn text(&self) -> &str {
         &self.buffer.content
     }
@@ -103,6 +110,30 @@ impl SearchInput {
         }
     }
 }
+fn take_pair_code(buffer: &mut Buffer) -> Option<tune_link::pair::Code> {
+    let code = tune_link::pair::Code::parse(&buffer.content);
+    buffer.content.zeroize();
+    *buffer = Buffer::default();
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consuming_a_valid_or_invalid_pair_field_clears_its_contents_and_selection() {
+        let generated = tune_link::pair::Code::generate().unwrap();
+        let mut buffer = Buffer::default();
+        for (text, valid) in [(generated.grouped().as_str(), true), ("", false)] {
+            buffer.replace(None, text, None);
+            assert_eq!(take_pair_code(&mut buffer).is_some(), valid);
+            assert!(buffer.content.is_empty());
+            assert_eq!(buffer.selection(), 0..0);
+        }
+    }
+}
+
 impl Drop for SearchInput {
     fn drop(&mut self) {
         if self.masked {

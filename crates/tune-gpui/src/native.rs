@@ -2195,7 +2195,7 @@ impl TuneApp {
     fn submit_pair(&mut self, cx: &mut Context<Self>) {
         let Some((host, code)) = self.pair_form.as_ref() else { return };
         let addr = host.read(cx).text().trim().to_owned();
-        let code = tune_link::pair::Code::parse(code.read(cx).text());
+        let code = code.update(cx, |field, cx| field.take_code(cx));
         self.clear_pair_form(cx);
         let endpoint = tune_link::client::split_addr(&addr, tune_link::PAIR_PORT).ok().filter(|(host, port)| {
             !host.is_empty() && *port != 0 && addr.len() <= 255 && addr.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-:[]".contains(&c))
@@ -2300,6 +2300,14 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &FocusContent, window, _| app.focus.focus(window)))
             .on_action(cx.listener(|app, _: &ToggleFocus, window, cx| {
+                if let Some((host, code)) = &app.pair_form {
+                    if host.focus_handle(cx).is_focused(window) {
+                        code.focus_handle(cx).focus(window);
+                    } else {
+                        host.focus_handle(cx).focus(window);
+                    }
+                    return;
+                }
                 if app.selected.is_none()
                     && !matches!(app.page, Page::Overview | Page::Dashboard | Page::Network)
                     && !app.search.focus_handle(cx).is_focused(window)
