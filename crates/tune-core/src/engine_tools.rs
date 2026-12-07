@@ -326,12 +326,12 @@ impl Engine {
 
     /// 残り枠の結果を保存し、状態の名前を返す
     fn save_limits(&self, node_id: &str, l: &Limits, now: i64) -> &'static str {
-        let (windows, error) = match l {
-            Limits::Ok { windows, .. } => (windows.clone(), None),
-            Limits::Error(e) => (Vec::new(), Some(e.clone())),
-            Limits::NoCodex => (Vec::new(), None),
+        let (windows, error, probe_version) = match l {
+            Limits::Ok { windows, version, .. } => (windows.clone(), None, Some(version.clone())),
+            Limits::Error { message, version } => (Vec::new(), Some(message.clone()), version.clone()),
+            Limits::NoCodex(version) => (Vec::new(), None, Some(version.clone())),
         };
-        let r = LimitsReport { state: l.state().into(), windows, error, probe_version: Some(tune_codex_limits::VERSION.into()) };
+        let r = LimitsReport { state: l.state().into(), windows, error, probe_version };
         let _ = self.with_db(|d| d.save_limits(node_id, "codex", &r, now));
         l.state()
     }

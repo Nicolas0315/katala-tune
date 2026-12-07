@@ -37,9 +37,9 @@ fn executable(p: &Path) -> bool {
     meta.is_file()
 }
 
-fn find_codex() -> Option<PathBuf> {
+fn find_codex(path: &std::ffi::OsStr) -> Option<PathBuf> {
     let mut paths = Vec::new();
-    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|p| p.is_absolute()) {
+    for dir in std::env::split_paths(path).filter(|p| p.is_absolute()) {
         #[cfg(windows)]
         for name in ["codex.exe", "codex.cmd", "codex.bat"] {
             paths.push(dir.join(name));
@@ -123,9 +123,9 @@ fn project(result: &Value) -> Result<Vec<Value>, &'static str> {
         .collect())
 }
 
-async fn query(exe: &Path) -> Result<Vec<Value>, &'static str> {
+async fn query(exe: &Path, path: &std::ffi::OsStr) -> Result<Vec<Value>, &'static str> {
     let mut cmd = Command::new(exe);
-    cmd.arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    cmd.env("PATH", path).arg("app-server").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     let mut child = cmd.spawn().map_err(|_| "codex app-server could not start")?;
@@ -155,18 +155,18 @@ async fn query(exe: &Path) -> Result<Vec<Value>, &'static str> {
     result
 }
 
-pub async fn collect() -> Value {
+pub async fn collect(path: &std::ffi::OsStr) -> Value {
     let start = Instant::now();
-    let path = find_codex();
-    let result = match &path {
-        Some(exe) => query(exe).await,
+    let exe = find_codex(path);
+    let result = match &exe {
+        Some(exe) => query(exe, path).await,
         None => Ok(vec![]),
     };
     let (windows, error) = match result {
         Ok(w) => (w, None),
         Err(e) => (Vec::new(), Some(e)),
     };
-    json!({"schema":"katala_codex_limits.v1","implementation":"rust","version":VERSION,"codex":path.is_some(),"empty":path.is_some() && error.is_none() && windows.is_empty(),
+    json!({"schema":"katala_codex_limits.v1","implementation":"rust","version":VERSION,"codex":exe.is_some(),"empty":exe.is_some() && error.is_none() && windows.is_empty(),
         "windows":windows,"error":error,"elapsed_s":(start.elapsed().as_secs_f64()*100.0).round()/100.0})
 }
 
