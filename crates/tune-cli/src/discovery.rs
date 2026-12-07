@@ -329,10 +329,10 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "monitor",
         arguments: &["[settings-json]"],
-        summary: "常時監視とハブの設定を表示・更新",
+        summary: "常時監視の対象とハブの設定を表示・更新",
         format: "json",
         effects: ENGINE,
-        notes: "JSON例: {\"enabled\":true,\"hub\":\"id\"}。設定はDB保存。省略時もEngine初期化あり。",
+        notes: "JSON例: {\"enabled\":true,\"hub\":\"id\"}。targets は機体 ID 配列（[] は対象0台）、null で台帳の全運用機に戻す。設定はDB保存。省略時もEngine初期化あり。",
     },
     Command {
         name: "schedule",

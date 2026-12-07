@@ -45,6 +45,8 @@ enum MonitorOperation {
     Pause,
     EditTargets,
     Toggle(String),
+    MoveTarget(i32),
+    ToggleFocused,
     LocalOnly,
     SaveTargets,
     FollowLedger,
@@ -530,6 +532,9 @@ struct TuneApp {
     dashboard_minutes: i64,
     dashboard_details: bool,
     monitor_target_draft: Option<BTreeSet<String>>,
+    target_cursor: usize,
+    target_save_seq: u64,
+    rejected_target_save: Arc<Mutex<Option<u64>>>,
     pending_monitor_targets: Option<serde_json::Value>,
     dashboard_clock: Instant,
     query: String,
@@ -636,6 +641,9 @@ impl TuneApp {
             dashboard_minutes: 60,
             dashboard_details: false,
             monitor_target_draft: None,
+            target_cursor: 0,
+            target_save_seq: 0,
+            rejected_target_save: Arc::new(Mutex::new(None)),
             pending_monitor_targets: None,
             dashboard_clock: Instant::now(),
             query: String::new(),
@@ -670,6 +678,14 @@ impl TuneApp {
                             cx.notify();
                         }
                         if app.live_dirty.swap(false, Ordering::AcqRel) {
+                            let rejected = app.rejected_target_save.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                            if rejected == Some(app.target_save_seq)
+                                && let Some(scope) = app.pending_monitor_targets.take()
+                                && app.page == Page::Dashboard
+                                && app.monitor_target_draft.is_none()
+                            {
+                                app.monitor_target_draft = Some(serde_json::from_value(scope).unwrap_or_default());
+                            }
                             cx.notify();
                         }
                         // Age/source labels and brief() are memory-only. SQLite
@@ -1436,6 +1452,10 @@ impl TuneApp {
         // Chain this UI's submissions before moving blocking settings IO off
         // the main thread. A fast Start→Pause keeps click order on Tokio too.
         let admission = self.gate.clone();
+        let scope_save = (command == "save" && patch.as_ref().and_then(|p| p.get("targets")).is_some()).then(|| {
+            self.target_save_seq += 1;
+            (self.target_save_seq, self.rejected_target_save.clone())
+        });
         let previous = self.monitor_command_tail.take();
         self.monitor_command_tail = Some(self.rt.spawn(async move {
             if let Some(previous) = previous {
@@ -1463,6 +1483,11 @@ impl TuneApp {
                     }
                     _ => unreachable!(),
                 };
+                if outcome.is_err()
+                    && let Some((seq, rejected)) = scope_save
+                {
+                    *rejected.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(seq);
+                }
                 *result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(match outcome {
                     Ok(()) => "操作を受け付けました。状態欄で完了を確認できます".into(),
                     Err(error) => error,
@@ -1614,8 +1639,24 @@ impl TuneApp {
             }
             Pause => self.monitor_command("pause", None),
             EditTargets => {
+                self.target_cursor = 0;
                 self.monitor_target_draft =
                     Some(view.saved["monitor"]["targets"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect());
+            }
+            MoveTarget(_) | ToggleFocused => {
+                let Some(ids) = self.monitor_target_draft.as_ref() else { return };
+                let choices = self.monitor_choices(ids);
+                if choices.is_empty() {
+                    return;
+                }
+                let mut cursor = self.target_cursor.min(choices.len() - 1);
+                if let MoveTarget(step) = op {
+                    cursor = cursor.saturating_add_signed(*step as isize).min(choices.len() - 1);
+                } else {
+                    let id = choices[cursor].to_owned();
+                    self.handle_monitor_control(&Toggle(id), cx);
+                }
+                self.target_cursor = cursor;
             }
             Toggle(id) => {
                 if let Some(ids) = &mut self.monitor_target_draft
@@ -1647,8 +1688,23 @@ impl TuneApp {
         cx.notify();
     }
 
+    fn monitor_choices<'a>(&'a self, ids: &'a BTreeSet<String>) -> Vec<&'a str> {
+        let mut missing: BTreeSet<&String> = ids.iter().collect();
+        let mut choices = Vec::new();
+        for node in &self.nodes {
+            let selected = missing.remove(&node.id);
+            if selected || (!matches!(node.health, Health::Excluded(_)) && matches!(node.os.as_str(), "macos" | "windows")) {
+                choices.push(node.id.as_str());
+            }
+        }
+        choices.extend(missing.into_iter().map(String::as_str));
+        choices
+    }
+
     fn monitor_target_editor(&self, ids: &BTreeSet<String>) -> gpui::Stateful<gpui::Div> {
         use MonitorOperation::*;
+        let keyboard_choices = self.monitor_choices(ids);
+        let focused = keyboard_choices.get(self.target_cursor.min(keyboard_choices.len().saturating_sub(1))).copied();
         let mut choices = div().flex().flex_wrap().gap_2();
         for (index, node) in self.nodes.iter().enumerate() {
             let selected = ids.contains(&node.id);
@@ -1658,7 +1714,7 @@ impl TuneApp {
                 _ => None,
             };
             let status = blocked.map(|reason| format!(" · {reason}")).unwrap_or_default();
-            let label = format!("{} {}{status}", if selected { "☑" } else { "☐" }, node.id);
+            let label = format!("{}{} {}{status}", if focused == Some(node.id.as_str()) { "▶ " } else { "" }, if selected { "☑" } else { "☐" }, node.id);
             choices = if blocked.is_none() || selected {
                 choices.child(monitor_button(("monitor-target", index), label, Toggle(node.id.clone())))
             } else {
@@ -1666,7 +1722,11 @@ impl TuneApp {
             };
         }
         for (index, id) in ids.iter().filter(|id| !self.nodes.iter().any(|n| &n.id == *id)).enumerate() {
-            choices = choices.child(monitor_button(("missing-target", index), format!("☑ {id} · 台帳から削除済み"), Toggle(id.clone())));
+            choices = choices.child(monitor_button(
+                ("missing-target", index),
+                format!("{}☑ {id} · 台帳から削除済み", if focused == Some(id.as_str()) { "▶ " } else { "" }),
+                Toggle(id.clone()),
+            ));
         }
         div()
             .id("monitor-target-editor")
@@ -1677,7 +1737,7 @@ impl TuneApp {
             .flex()
             .flex_col()
             .gap_2()
-            .child(format!("個別の監視対象を選択（未保存 {} 台）", ids.len()))
+            .child(format!("個別の監視対象を選択（未保存 {} 台） · ↑↓で移動、Spaceで切替 · {}", ids.len(), focused.unwrap_or("選択可能な機体なし")))
             .child(choices)
             .child(
                 div()
@@ -2630,6 +2690,7 @@ impl Render for TuneApp {
                 match self.page {
                     Page::Tools => "Browser SamplerTools",
                     Page::Overview => "Browser FleetOverview",
+                    Page::Dashboard if self.monitor_target_draft.is_some() => "Browser DashboardMonitor MonitorTargetEditor",
                     Page::Dashboard => "Browser DashboardMonitor",
                     Page::Link => "Browser PeerList",
                     _ => "Browser",
@@ -3158,10 +3219,13 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("alt-y", ApprovePairing, Some("PeerList")),
             KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
             KeyBinding::new("shift-enter", CheckPeerNetwork, Some("PeerList && !SearchInput")),
-            KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
-            KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
+            KeyBinding::new("down", NextRow, Some("Browser && !SearchInput && !MonitorTargetEditor")),
+            KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput && !MonitorTargetEditor")),
         ]);
         use MonitorOperation::*;
+        for (key, op) in [("up", MoveTarget(-1)), ("down", MoveTarget(1)), ("space", ToggleFocused), ("escape", Cancel)] {
+            cx.bind_keys([KeyBinding::new(key, MonitorControl(op), Some("MonitorTargetEditor && !SearchInput"))]);
+        }
         for (key,op) in [("alt-e",Enable(true)),("alt-shift-e",Enable(false)),("alt-s",Start),("alt-p",Pause),("alt-t",EditTargets),("alt-l",LocalOnly),("alt-enter",SaveTargets)] {
             cx.bind_keys([KeyBinding::new(key, MonitorControl(op), Some("DashboardMonitor && !SearchInput"))]);
         }
