@@ -4,6 +4,8 @@ HTTPSのリダイレクト（Location）は追わない。3xxも到達したHTTP
 
 Tauriアプリの「ネットワーク」と `tune network [--probe] [機体ID ...]` は、機体で軽量な読み取り専用診断を実行する。Nodeランタイムは不要。機体IDを省略したCLIはこの機体だけを調べる。アプリの全機診断も1台ずつ進み、自動スキャンには追加しない。
 
+macOS の GPUI・Tauri・CLI は `tune-agent network-probe` を優先する。ローカルは既存サンプラーと同じ配置、SSH先は `~/.katala-tune/bin/tune-agent` を使う。未導入または旧版なら標準入力で同梱のPython実装を渡す。診断の前に機能の有無だけを確認し、HTTPSを実行した後の再試行を避ける。各行の `implementation` が `legacy_python` なら移行途中の端末。対応する配布物の実行ファイルを `tune agent-push <機体ID> --file <tune-agent>` で更新し、`tune network <機体ID>` の値が `rust` になることを確認する。旧Python経路を削除できる条件は、台帳上の対象Macすべてでこの確認が済み、配布するアプリにも対応helperを同梱できていること。
+
 基本診断は経路の存在、IP・DNS設定の有無、NIC状態だけを返す。IP、SSID、DNS名、通信本文、通信相手、ログ、サービス、ファイアウォール情報は返さない。取得失敗・未知の形式は `null`（未取得）で、正常や経路なしとは扱わない。
 
 `--probe` またはHTTPS診断ボタンでだけ、AppleのHTTPSページとCloudflareの固定IP HTTPSページに各1回リクエストを送る。curlの設定ファイルを読まず、HTTPS・TLS1.2以上、接続2秒・全体4秒の上限で本文を捨てる。継承されたプロキシ設定やVPNを通る場合もある。HTTPエラー応答でもTLS・HTTPの到達は確認できるため、HTTP statusを別表示する。これは帯域・アプリ速度・DNSサーバーの比較試験ではない。
