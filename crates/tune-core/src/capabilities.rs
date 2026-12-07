@@ -2,8 +2,6 @@
 use crate::{collect, nodes::Node};
 use serde_json::{Value, json};
 use std::time::Duration;
-// Older agents reject this subcommand with exit 2. Use a distinct result for required upgrades.
-const MAC_LAUNCH: &str = r#"[ -x "$1" ] || exit 78; "$1" capabilities-probe; code=$?; [ "$code" != 2 ] || exit 78; exit "$code""#;
 const WIN: &str = include_str!("../../../probes/win_capabilities.ps1");
 const TIMEOUT: Duration = Duration::from_secs(35);
 const OUT_LIMIT: usize = 64 * 1024;
@@ -39,10 +37,9 @@ pub fn select(nodes: &[Node], ids: &[String]) -> Result<Vec<Node>, String> {
 /// Fixed native subcommand on macOS; Windows carries its fixed collector over stdin.
 pub fn transport(node: &Node) -> (String, Vec<String>, Vec<u8>) {
     let (cmd, args, input, remote) = if node.is_mac() {
-        let helper = if node.local { crate::live::local_native().unwrap_or_default() } else { Default::default() };
-        let args = vec!["-c".into(), MAC_LAUNCH.into(), "firmware".into(), helper.to_string_lossy().into_owned()];
-        let remote = format!("exec /bin/sh -c '{MAC_LAUNCH}' firmware {}", crate::live::NATIVE_REMOTE_MAC);
-        ("/bin/sh".into(), args, Vec::new(), remote)
+        let command = if node.local { crate::live::local_native_command().to_string_lossy().into_owned() } else { String::new() };
+        let remote = format!("exec {} capabilities-probe", crate::live::NATIVE_REMOTE_MAC);
+        (command, vec!["capabilities-probe".into()], Vec::new(), remote)
     } else {
         let script = WIN.trim_start_matches('\u{feff}');
         let input = format!("{}\n", crate::logs::base64(script.as_bytes())).into_bytes();
@@ -156,10 +153,12 @@ async fn check_one(executor: &impl Executor, node: &Node) -> Value {
         Some("timeout")
     } else if result.output_limited {
         Some("output_limit")
+    } else if node.is_mac()
+        && (matches!(result.code, Some(2 | 126 | 127)) || (node.local && result.spawn_failed && crate::live::unavailable_native(std::path::Path::new(&cmd))))
+    {
+        Some("native_helper_update_required")
     } else if result.spawn_failed {
         Some("spawn_failed")
-    } else if node.is_mac() && result.code == Some(78) {
-        Some("native_helper_update_required")
     } else if result.code != Some(0) {
         Some("transport_failed")
     } else {
@@ -348,7 +347,7 @@ mod tests {
         assert_eq!(answer["ok"], true);
         assert_eq!(answer["data"]["model"], "Model");
         assert!(answer.get("remote_completion").is_none());
-        let outdated = collect::BoundedResult { code: Some(78), stdout: b"PRIVATE".to_vec(), ..Default::default() };
+        let outdated = collect::BoundedResult { code: Some(2), stdout: b"PRIVATE".to_vec(), ..Default::default() };
         let answer = check_one(&Fake(Mutex::new(Some(outdated))), &n).await;
         assert_eq!(answer["error"], "native_helper_update_required");
         assert!(answer["data"].is_null());

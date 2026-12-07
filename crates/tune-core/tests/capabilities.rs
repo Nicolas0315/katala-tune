@@ -124,24 +124,17 @@ fn action_matrix_has_specific_evidence_and_recovery() {
     assert_ne!(actions[0]["recovery_conditions"], actions[1]["recovery_conditions"]);
 }
 
-#[cfg(unix)]
 #[test]
-fn mac_launcher_requires_managed_helper_and_rejects_old_versions() {
-    use std::{os::unix::fs::PermissionsExt, process::Command};
-    let root = std::env::temp_dir().join(format!("kt-cap-helper-{}-{}", std::process::id(), tune_core::db::now_ms()));
-    std::fs::create_dir_all(&root).unwrap();
-    let helper = root.join("example helper");
-    let (cmd, mut args, input) = capabilities::transport(&node("macos", true));
+fn mac_capabilities_uses_a_single_managed_command_with_no_shell_or_script_payload() {
+    let (cmd, args, input) = capabilities::transport(&node("macos", true));
+    assert!(std::path::Path::new(&cmd).is_absolute());
+    assert!(cmd.ends_with(&tune_core::helpers::exe("tune-agent")));
+    assert_eq!(args, ["capabilities-probe"]);
     assert!(input.is_empty());
-    *args.last_mut().unwrap() = helper.to_str().unwrap().into();
-    let run = || Command::new(&cmd).args(&args).env("PATH", &root).output().unwrap();
-    assert_eq!(run().status.code(), Some(78));
-    for (contents, code) in [("#!/bin/sh\nexit 2", 78), ("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = capabilities-probe ]", 0)] {
-        std::fs::write(&helper, contents).unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(run().status.code(), Some(code));
-    }
-    std::fs::remove_dir_all(root).unwrap();
+    let (cmd, args, input) = capabilities::transport(&node("macos", false));
+    assert_eq!(cmd, "ssh");
+    assert_eq!(args.last().unwrap(), "exec ~/.katala-tune/bin/tune-agent capabilities-probe");
+    assert!(input.is_empty());
 }
 
 #[cfg(unix)]
