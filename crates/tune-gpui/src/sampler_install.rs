@@ -12,6 +12,8 @@ use std::{
 };
 use tune_core::helpers::native_install::{self, InstallError, NativeTargetSnapshot, PreparedNativeSampler};
 
+pub(super) const CONFIRM_TITLE: &str = "収集ヘルパーを導入";
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Phase {
     #[default]
@@ -135,7 +137,7 @@ pub(super) async fn run_selection(
         let source = paths.pop().unwrap();
         let confirmation = tokio::task::spawn_blocking(move || prepare(source)).await.map_err(|_| "配布ファイルの確認処理が停止しました".to_owned())??;
         phase(&state, &dirty, Phase::Confirming);
-        if !(gate.confirm())("収集ヘルパーを導入".into(), confirmation.detail.clone()).await {
+        if !(gate.confirm())(CONFIRM_TITLE.into(), confirmation.detail.clone()).await {
             return Ok(());
         }
         phase(&state, &dirty, Phase::Repreparing);
