@@ -24,8 +24,27 @@ pub enum Kind {
     Maintenance,
     Network(bool),
     LinkHello,
+    LinkNetwork,
     LinkPair,
 }
+fn passive_peer_node<'a>(nodes: &'a [Node], key: &str) -> Result<&'a Node, &'static str> {
+    let mut matches = nodes.iter().filter(|n| n.get("link_peer_sha256").and_then(Value::as_str) == Some(key));
+    let node = matches.next().ok_or("台帳の link_peer_sha256 にこの公開鍵のSHA-256を登録してください")?;
+    if matches.next().is_some() {
+        return Err("複数の台帳機体に同じ公開鍵が登録されています");
+    }
+    if node.refusal().is_some() {
+        return Err("台帳でこの機体は運用から除外されています");
+    }
+    if node.get("connectivity") == Some(&Value::Bool(false)) {
+        return Err("台帳でこの機体の接続診断が無効です");
+    }
+    if !node.is_mac() && !node.is_windows() {
+        return Err("接続診断はmacOS・Windowsに対応しています");
+    }
+    Ok(node)
+}
+
 impl Kind {
     pub fn label(self) -> &'static str {
         match self {
@@ -37,6 +56,7 @@ impl Kind {
             Self::Maintenance => "保守計画の読取",
             Self::Specs => "詳細仕様の収集",
             Self::LinkPair => "tune-agent のペアリング",
+            Self::LinkNetwork => "ペア機体の接続設定",
             Self::LinkHello => "tune-agent の応答確認",
             Self::Network(false) => "接続設定の確認",
             Self::Network(true) => "外部到達の診断",
@@ -206,6 +226,46 @@ impl Receipt {
             }
         }
         out
+    }
+
+    pub async fn link_network(engine: &Engine, peer: &tune_link::peers::Peer) -> Self {
+        Self::link_network_in(engine, peer, &tune_link::console_dir(engine.data_dir())).await
+    }
+
+    async fn link_network_in(engine: &Engine, peer: &tune_link::peers::Peer, dir: &std::path::Path) -> Self {
+        let kind = Kind::LinkNetwork;
+        let reading = async {
+            let registered = tune_link::peers::PeerStore::new(dir).list().map_err(|_| "ペア登録を読み込めません")?;
+            if peer.role != tune_link::peers::Role::Agent || !registered.contains(peer) {
+                return Err("登録が変わりました。機体を選び直してください");
+            }
+            let key = peer.verified().map_err(|_| "相手の署名を確認できません")?.identity_sha256();
+            let cfg = tune_core::nodes::load_config(engine.config_path()).map_err(|_| "機体台帳を読み込めません")?;
+            let node = passive_peer_node(&cfg.nodes, &key)?;
+            let name = tune_link::client::console_name(&tune_core::nodes::local_host());
+            let began = std::time::Instant::now();
+            let report = tune_link::client::call(peer, dir, &name, tune_link::proto::op::NETWORK_PASSIVE, json!({}), std::time::Duration::from_secs(15))
+                .await
+                .map_err(|e| match e {
+                    tune_link::Error::Protocol(reason) if reason == "知らない操作" || reason == "このOSは受動確認に未対応です" => {
+                        "相手の tune-agent またはOSが受動確認に未対応です"
+                    }
+                    tune_link::Error::Timeout => "応答がタイムアウトしました",
+                    _ => "ペア機体の接続・認証または応答に失敗しました",
+                })?;
+            let data = tune_core::network::sanitize(&report, node, false).ok_or("受動確認の形式または台帳のOSが一致しません")?;
+            Ok(json!({"node_id":node.id,"ok":true,"at":tune_link::now_ms(),"wall_s":began.elapsed().as_secs_f64(),"implementation":"rust","data":data}))
+        }
+        .await;
+        match reading {
+            Ok(row) => {
+                let mut receipt = Self::network_result(&[row], false, 1);
+                receipt.kind = kind;
+                receipt.network = None;
+                receipt
+            }
+            Err(reason) => Self::error(kind, reason),
+        }
     }
 
     fn network_result(rows: &[Value], active: bool, total: usize) -> Self {
@@ -513,7 +573,7 @@ fn select(kind: Kind, nodes: &[Node], ids: Option<&[String]>) -> Result<(Vec<Nod
 
 /// Called on the job's background thread, never from navigation or rendering.
 pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, progress: Progress) -> Receipt {
-    if matches!(kind, Kind::LinkHello | Kind::LinkPair) {
+    if matches!(kind, Kind::LinkHello | Kind::LinkPair | Kind::LinkNetwork) {
         return Receipt::error(kind, "ペア済みの機体を1台選択してください");
     }
     let cfg = engine.reload_config();
@@ -565,7 +625,7 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
         return Receipt::from_result(kind, &json!({if kind == Kind::Specs { "nodes" } else { "results" }: []}), excluded);
     }
     let mut value = match kind {
-        Kind::LinkHello | Kind::LinkPair => unreachable!("hello requires a selected peer"),
+        Kind::LinkHello | Kind::LinkPair | Kind::LinkNetwork => unreachable!("hello requires a selected peer"),
         Kind::Maintenance | Kind::Network(_) => unreachable!("network jobs return through the sequential worker"),
         Kind::GpuReading => {
             let node = &targets[0];
@@ -821,6 +881,72 @@ mod tests {
     }
     fn node(value: Value) -> Node {
         Node::from_value(&value, "synthetic-host")
+    }
+    #[tokio::test]
+    async fn passive_binding_reads_only_the_selected_registered_peer() {
+        use std::time::Duration;
+        use tokio::net::TcpListener;
+        use tune_link::{
+            channel,
+            frame::Framed,
+            keys::DeviceKeys,
+            peers::{Peer, PeerStore, Role},
+            proto::{Response, op},
+        };
+
+        let fixture = Fixture(std::env::temp_dir().join(format!("tune-passive-peer-{}-{}", std::process::id(), tune_link::now_ms())));
+        std::fs::create_dir_all(&fixture.0).unwrap();
+        let config = fixture.0.join("nodes.json");
+        let data = fixture.0.join("profile");
+        let dir = data.join("link");
+        let (console, _) = DeviceKeys::load_or_create(&dir).unwrap();
+        let console_identity = console.card("console").verify().unwrap();
+        let agent = DeviceKeys::generate().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer = Peer { role: Role::Agent, card: agent.card("agent"), paired_at: 1, addr: Some(listener.local_addr().unwrap().to_string()) };
+        let store = PeerStore::new(&dir);
+        store.add(peer.clone()).unwrap();
+        let key = peer.verified().unwrap().identity_sha256();
+        let mut ledger = json!({"nodes":[{"id":"desk","alias":"unrelated-alias","os":"macos","link_peer_sha256":key,"connectivity":false}]});
+        std::fs::write(&config, ledger.to_string()).unwrap();
+        let engine = Engine::open(config.clone(), data, Arc::new(NoHost)).unwrap();
+        assert_eq!(Receipt::link_network_in(&engine, &peer, &dir).await.failed, 1);
+        assert!(tokio::time::timeout(Duration::from_millis(40), listener.accept()).await.is_err());
+        ledger["nodes"][0]["connectivity"] = json!(true);
+        std::fs::write(&config, ledger.to_string()).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut link =
+                channel::accept(Framed::new(stream), &agent, "agent", |k| (*k == console_identity.static_key).then_some(console_identity)).await.unwrap();
+            let req = link.next_request().await.unwrap();
+            assert_eq!(req.op, op::NETWORK_PASSIVE);
+            assert_eq!(req.args, json!({}));
+            let result = json!({"schema":"katala_network_check.v1","platform":"darwin","active_probes":false,"default_route_present":true,"unexpected":"private-fixture"});
+            link.reply(&Response::ok(req.id, result)).await.unwrap();
+        });
+        let receipt = Receipt::link_network_in(&engine, &peer, &dir).await;
+        server.await.unwrap();
+        assert_eq!((receipt.complete, receipt.failed, receipt.diagnosis_warnings), (1, 0, 1));
+        let text = receipt.copy_text();
+        for expected in ["desk", "Rust", "未取得", "HTTPS未実行"] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert!(!text.contains("private-fixture"));
+        store.remove(&peer.fingerprint()).unwrap();
+        assert!(Receipt::link_network_in(&engine, &peer, &dir).await.copy_text().contains("選び直して"));
+    }
+    #[test]
+    fn passive_binding_requires_one_enabled_matching_identity() {
+        let key = "ab".repeat(32);
+        let base = json!({"id":"ledger-name","alias":"ssh-alias","os":"macos","link_peer_sha256":key});
+        assert_eq!(passive_peer_node(&[node(base.clone())], &key).unwrap().id, "ledger-name");
+        assert!(passive_peer_node(&[node(base.clone())], "other").is_err());
+        for (field, value) in [("status", json!("paused")), ("connectivity", json!(false)), ("os", json!("linux"))] {
+            let mut denied = base.clone();
+            denied[field] = value;
+            assert!(passive_peer_node(&[node(denied.clone())], &key).is_err());
+            assert!(passive_peer_node(&[node(base.clone()), node(denied)], &key).is_err());
+        }
     }
     #[test]
     fn current_policy_excludes_paused_and_non_opted_in_shared_nodes() {

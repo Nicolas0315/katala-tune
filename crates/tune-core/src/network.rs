@@ -109,7 +109,7 @@ async fn windows_legacy(runner: &dyn Runner, node: &Node, active: bool, timeout:
     }
 }
 
-fn sanitize(v: &Value, node: &Node, active: bool) -> Option<Value> {
+pub fn sanitize(v: &Value, node: &Node, active: bool) -> Option<Value> {
     let platform = if node.is_mac() { "darwin" } else { "win32" };
     if v["schema"] != "katala_network_check.v1" || v["platform"] != platform || v["active_probes"] != active {
         return None;

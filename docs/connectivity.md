@@ -119,7 +119,7 @@ OS の鍵置き場（Keychain・資格情報マネージャー）は使わない
 - 名刺の署名（機体鍵）が、Noise で確かめた静的鍵と一致することを毎回確かめる。操作卓も、台帳と違う tune-agent にはつながない
 - IK の 1 通目は盗み見た人が再送できる。tune-agent は 1 通目では何も実行せず、ハンドシェイクの後の要求（操作卓の ephemeral 鍵と静的鍵が無いと作れない）だけを処理する
 - 経路の抽象は「最大 65535 バイトのフレームを送る・受け取る」だけ（`frame::Transport`）。TCP は長さ 2 バイト＋本体（`Framed`）。将来の WebSocket 中継は 1 メッセージ = 1 フレーム、QUIC はストリームに同じ `Framed` を載せる
-- 1 つのメッセージは平文を `[続きの印 1 バイト][本体]` に分けて最大 16 MiB。要求は `{"id","op","args"}`、応答は `{"id","ok","result"|"error"}` の JSON。今の操作は `hello`・`probe`（読み取り専用。args を使わない）だけ。`live.start`・`live.stop`・`otlp.read` は名前だけ決めて、次の段階で同じ形に載せる
+- 1 つのメッセージは平文を `[続きの印 1 バイト][本体]` に分けて最大 16 MiB。要求は `{"id","op","args"}`、応答は `{"id","ok","result"|"error"}` の JSON。読み取り操作は `hello`・`probe` に加え、macOS・Windows が `network_passive`（引数は空オブジェクト）に対応する。`live.start`・`live.stop`・`otlp.read` は名前だけ決めて、次の段階で同じ形に載せる
 - `probe` は今の probe と同じ JSON（probes/mac_probe.py・win_probe.ps1 をバイナリに埋め込んで動かす）。操作卓の `tune agent-probe` は `tune probe` と同じ形（`node_id`・`ok`・`data`・`wall_s`・`at`）で返す
 
 ### 選んだクレート（暗号は自作しない）
@@ -218,3 +218,10 @@ ed25519-dalek 2.2.0 → 3.0.0 の互換性は `keys::tests::ed25519_compat_*` �
 - 予算アラート: https://developers.cloudflare.com/billing/manage/budget-alerts/
 - iroh: https://docs.iroh.computer/concepts/nat-traversal.md ・ https://docs.iroh.computer/concepts/relays.md ・ https://www.iroh.computer/pricing
 - 総務省「電気通信事業参入マニュアル（追補版）」: https://www.soumu.go.jp/main_sosiki/hunso/data/pdf/111102_02.pdf
+
+
+### ペア済みの機体の接続設定を確認する
+
+対象の機体で、登録に使ったディレクトリを指定して `tune-agent status --dir <agent-directory>` を実行する。機体鍵の `identity_sha256` と、操作卓のGPUI「接続」で選んだ機体に表示される「SHA-256」を64桁すべて照合する。操作卓の `nodes.json` で、その機体の行に `"link_peer_sha256": "<照合した64桁の小文字16進数>"` を追加して保存する。IPやSSH aliasが変わっても鍵で同じ機体を選べる。
+
+「接続設定を確認」を押すと、選んだ1台に受動的な設定読み取りを要求する。運用除外、`connectivity: false`、対応外のOS、鍵の未登録・重複は接続前に表示する。OSが返せなかった設定項目は「未取得」と表示する。外部HTTPS・ベンチマーク・定期収集は起動しない。機体鍵を更新したときは新しい登録を照合し直す。

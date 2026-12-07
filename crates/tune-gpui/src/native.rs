@@ -57,7 +57,8 @@ actions!(
         NextRow,
         PreviousRow,
         CopyRecord,
-        CheckPeerHello
+        CheckPeerHello,
+        CheckPeerNetwork
     ]
 );
 
@@ -930,7 +931,7 @@ impl TuneApp {
                         .border_color(palette::line())
                         .child(div().text_color(color).child(format!("{} · {}", row.title, row.badge)))
                         .child(div().text_color(palette::muted()).child({
-                            let reason = row.detail.lines().next().unwrap_or_default();
+                            let reason = if result.kind == Kind::LinkNetwork { row.detail.as_str() } else { row.detail.lines().next().unwrap_or_default() };
                             let mut preview: String = reason.chars().take(240).collect();
                             if reason.chars().count() > 240 {
                                 preview.push_str("…（続きは詳細コピー）");
@@ -2106,6 +2107,23 @@ impl TuneApp {
                                         .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(CheckPeerHello), cx))),
                                 )
                             })
+                            .when(row.agent.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .id("peer-network")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(palette::card())
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .child("接続設定を確認")
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(CheckPeerNetwork), cx)),
+                                        ),
+                                )
+                            })
                             .when_some(row.undo.clone(), |d, id| {
                                 d.child(
                                     div()
@@ -2570,6 +2588,20 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &NextRow, _, cx| app.select_row(1, cx)))
             .on_action(cx.listener(|app, _: &PreviousRow, _, cx| app.select_row(-1, cx)))
+            .on_action(cx.listener(|app, _: &CheckPeerNetwork, _, cx| {
+                if app.page == Page::Link
+                    && !app.probing
+                    && app.collection.borrow().running.is_none()
+                    && let Some(peer) =
+                        app.panel.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.rows.get(app.selected_row?)).and_then(|r| r.agent.clone())
+                {
+                    let mut job = app.collection.borrow_mut();
+                    if let Err(error) = app.monitor.start_peer_network_from_ui(&mut job, peer, &app.gate) {
+                        job.result = Some(collection::Receipt::error(Kind::LinkNetwork, &error));
+                    }
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|app, _: &CheckPeerHello, _, cx| {
                 if app.page == Page::Link
                     && !app.probing
@@ -2855,6 +2887,7 @@ pub fn run(options: startup::Options) {
         gpu_reading,
         maintenance_id,
         hello_peer,
+        network_peer,
         logs,
         confirm_demo,
         review: review_path,
@@ -3264,7 +3297,8 @@ pub fn run(options: startup::Options) {
                             }
                         }
                     }
-                    if let Some(fingerprint) = hello_peer {
+                    for (fingerprint, kind) in [(hello_peer, Kind::LinkHello), (network_peer, Kind::LinkNetwork)] {
+                        let Some(fingerprint) = fingerprint else { continue };
                         window.update(cx, |app, _, cx| app.navigate(Page::Link, None, cx)).map_err(|e| e.to_string())?;
                         let deadline = Instant::now() + Duration::from_secs(20);
                         let mut requested = false;
@@ -3278,28 +3312,40 @@ pub fn run(options: startup::Options) {
                                             panel
                                                 .rows
                                                 .iter()
-                                                .position(|row| row.agent.as_ref().is_some_and(|p| p.fingerprint() == fingerprint))
+                                                .position(|row| {
+                                                    row.agent.as_ref().is_some_and(|p| {
+                                                        if kind == Kind::LinkNetwork {
+                                                            p.verified().is_ok_and(|v| v.identity_sha256() == fingerprint)
+                                                        } else {
+                                                            p.fingerprint() == fingerprint
+                                                        }
+                                                    })
+                                                })
                                                 .ok_or("指定した指紋が未登録です")?,
                                         );
                                         app.focus.focus(window);
-                                        window.on_next_frame(|window, cx| {
-                                            window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("static peer shortcut"), cx);
+                                        window.on_next_frame(move |window, cx| {
+                                            if kind == Kind::LinkNetwork {
+                                                window.dispatch_action(Box::new(CheckPeerNetwork), cx);
+                                            } else {
+                                                window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("static peer shortcut"), cx);
+                                            }
                                         });
                                         cx.notify();
                                         requested = true;
                                     }
-                                    Ok(app.collection.borrow().result.as_ref().filter(|r| r.kind == Kind::LinkHello).map(|r| (r.complete, r.copy_text())))
+                                    Ok(app.collection.borrow().result.as_ref().filter(|r| r.kind == kind).map(|r| (r.complete, r.copy_text())))
                                 })
                                 .map_err(|e| e.to_string())??;
                             if let Some((success, detail)) = receipt {
                                 if success != 1 {
-                                    return Err(format!("hello failed: {detail}"));
+                                    return Err(format!("{} failed: {detail}", kind.label()));
                                 }
-                                println!("selftest link hello {detail}");
+                                println!("selftest link {} {detail}", if kind == Kind::LinkNetwork { "network" } else { "hello" });
                                 break;
                             }
                             if Instant::now() >= deadline {
-                                return Err("hello 計測結果の時間切れ".into());
+                                return Err(format!("{}の時間切れ", kind.label()));
                             }
                         }
                     }
