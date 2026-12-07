@@ -1,4 +1,6 @@
 //! Shared Cargo arguments for CLT and full Xcode development.
+#[cfg(feature = "artifact")]
+pub mod artifact;
 use std::{
     ffi::OsString,
     process::{Command, Stdio},

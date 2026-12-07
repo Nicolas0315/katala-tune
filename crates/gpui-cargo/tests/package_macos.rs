@@ -24,18 +24,7 @@ fn package_uses_cargo_config_and_environment_then_signs_the_selected_executable(
     fs::write(root.join("build/icon.icns"), &icon).unwrap();
     let git = |args: &[&str]| succeeds(Command::new("git").current_dir(&root).args(args));
     git(&["init", "-q"]);
-    git(&[
-        "-c",
-        "user.name=Package Fixture",
-        "-c",
-        "user.email=fixture",
-        "-c",
-        "core.hooksPath=/dev/null",
-        "commit",
-        "--allow-empty",
-        "-qm",
-        "fixture",
-    ]);
+    git(&["-c", "user.name=Package Fixture", "-c", "user.email=fixture", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "fixture"]);
     let revision = String::from_utf8(git(&["rev-parse", "HEAD"])).unwrap();
     succeeds(Command::new(env!("CARGO")).current_dir(&root).args(["generate-lockfile", "--offline"]));
     let packaging = || {
