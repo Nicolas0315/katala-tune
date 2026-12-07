@@ -300,7 +300,10 @@ fn collect(roots: &Roots<'_>, state: &Value) -> Value {
             let replay = tool == "claude" && state["claude_replay"].as_array().is_some_and(|a| a.iter().any(|k| k == &key));
             if meta.len() != off || replay {
                 pending = pending.saturating_add(if meta.len() > off { meta.len() - off } else { meta.len() });
-                todo.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), tool, path.to_owned(), key, off));
+                let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                let seconds =
+                    modified.duration_since(SystemTime::UNIX_EPOCH).map_or_else(|error| -error.duration().as_secs_f64(), |elapsed| elapsed.as_secs_f64());
+                todo.push((seconds, tool, path.to_owned(), key, off));
             }
         }
     }
@@ -316,7 +319,8 @@ fn collect(roots: &Roots<'_>, state: &Value) -> Value {
     page.out["files_total"] = json!(total);
     page.out["files_changed"] = json!(todo.len());
     page.out["bytes_pending"] = pending.into();
-    todo.sort_unstable_by(|a, b| b.cmp(a));
+    // The previous collector sorted the full path string, including its separators, on mtime ties.
+    todo.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(a.1)).then_with(|| b.2.as_os_str().cmp(a.2.as_os_str())));
     for (_, tool, path, key, off) in todo {
         if Instant::now() >= page.deadline || page.full {
             page.out["truncated"] = true.into();
