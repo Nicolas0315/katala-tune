@@ -1,6 +1,4 @@
-//! 読み取り専用の調査（今の probe と同じ JSON）。probes/ のスクリプトをバイナリに埋め込み、この機体で動かす。
-//! tune-core の collect.rs のローカル実行と同じやり方（macOS は python3 の標準入力へ、Windows は一時ファイルの PowerShell）。
-//! 引数は受け取らない（要求の args を何も使わないので、外から何かを差し込む余地が無い）。
+//! 読み取り専用のOS別スナップショットと、時間制限付きの子プロセス実行。
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -12,10 +10,10 @@ use tokio::process::Command;
 
 #[cfg(target_os = "macos")]
 #[path = "snapshot_mac.rs"]
-pub(super) mod snapshot_mac;
+pub mod snapshot_mac;
 
 #[cfg(test)]
-pub const MAC_PROBE: &str = include_str!("../../../probes/mac_probe.py");
+pub const MAC_PROBE: &str = include_str!("../../../test/fixtures/mac_probe.py");
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
 #[cfg(any(not(target_os = "macos"), test))]
 pub const WIN_PROBE: &[u8] = include_bytes!("../../../probes/win_probe.ps1");

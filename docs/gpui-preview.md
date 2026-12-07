@@ -25,7 +25,7 @@ cargo run -p tune-gpui --release --locked -- --config /path/to/ledger.json --dat
 
 GPUIは起動引数の検証後、config/dataの相対パスと既存の親ディレクトリを解決し、helperの探索先をそのdataの`bin`へプロセス内で一度だけ固定する。`--data`は環境変数より優先し、省略時は`KATALA_TUNE_DATA_DIR`（無指定なら通常のdataディレクトリ）の`gpui-preview/bin`を使う。通常・常駐・非表示・診断起動で共通し、環境変数を書き換えない。別のdataへの再束縛は拒否する。未束縛のCLI/Tauriの探索先は従来どおり。
 
-起動だけではhelperをコピー・インストール・更新しない。WindowsのProbeと承認付き変更操作には、対象Previewの`data/bin/tune.exe`へ検証済みartifactを明示的に配置し、その版に一致する承認レコードをPreview用台帳に用意する必要がある。欠けている場合やハッシュ・承認が合わない場合は既存の検証で失敗し、HOMEのhelperへ切り替えない。Liveのnative samplerは別の`data/bin/tune-agent`（Windowsでは`tune-agent.exe`）で、実行ファイル隣やHOMEから補わない。native samplerが無い場合は既存のスクリプト経路を使うため、その実行環境と収集の成功は別途確認が必要。`tune.exe`の承認はnative samplerの配布や検証を兼ねない。
+起動だけではhelperをコピー・インストール・更新しない。WindowsのProbeと承認付き変更操作には、対象Previewの`data/bin/tune.exe`へ検証済みartifactを明示的に配置し、その版に一致する承認レコードをPreview用台帳に用意する必要がある。欠けている場合やハッシュ・承認が合わない場合は既存の検証で失敗し、HOMEのhelperへ切り替えない。Liveのnative samplerは別の`data/bin/tune-agent`（Windowsでは`tune-agent.exe`）で、実行ファイル隣やHOMEから補わない。native samplerが無い場合、未指定または `live_sampler: "auto"` は既存のスクリプト経路を使い、`"native"` はエラーを表示する。`tune.exe`の承認はnative samplerの配布や検証を兼ねない。
 
 `gpui-preview` CIはmacOS arm64とWindows x64で、同じソースからreleaseのGUI・診断CLI・native samplerをビルドする。artifact名は`gpui-preview-<runner OS>-<run ID>-<attempt>`。`manifest.json`の`katala_gpui_preview.v2`は、`katala-tune-gpui`（`gui`）、`tune`（`diagnostic-cli`）、`tune-agent`（`native-sampler`）の三つだけを記録し、Windowsでは各ファイル名に`.exe`が付く。各項目に実バイト数とSHA-256を持ち、manifest全体に版・revision・sourceTree・platform・architecture・release target・workflow/run/attemptを記録する。対象外のOS/arch、非既定のCargo target、欠落・空・256 MiB超・symlinkの入力、既存の出力先を拒否する。途中で保存に失敗した出力にはmanifestを作らず、再利用もしない。
 
@@ -97,6 +97,8 @@ Windows通知の導入契約はPreview専用のAUMID `org.katala.tune.gpui.previ
 容量は実行ファイル単体とapp bundleを分けて測る。WebViewを使わなくても、機能範囲・画面・台帳・DBが違う状態のRSSを一律の軽量化率として比較しない。
 
 機体詳細のLiveと、システム全体を表すKマークは既存mainから保持する。Liveは明示的な開始操作でのみ動き、別画面への移動・ウィンドウの非アクティブ化・終了で停止する。GPUIの公開APIで非表示を確実に区別できないため、別アプリへの切り替えでも停止し、復帰時は利用者が再開する。停止・接続失敗の再試行上限に達した後はheartbeatで再開しない。CPUやメモリの欠測を0として表示しない。
+
+Rust の CLI・GPUI の Live を確認済みのネイティブサンプラーだけで動かすには、対象機体の台帳行に `"live_sampler": "native"` を設定する。ローカルの GPUI は Preview の `data/bin/tune-agent`（Windows は `.exe`）、リモートはユーザーの `~/.katala-tune/bin` の固定実行ファイルを使用する。起動時の stdin にスクリプト本文を送らず、停止時に EOF を伝える。実行ファイルが無い場合は理由を表示する。未指定または `"auto"` は従来の起動方法。Windows のリモートで `ssh_shell: "cmd"` の場合はどちらも Live の対象外。
 
 `--open logs|status|topology|<node-id>`で初期画面を指定できる。`--selftest --live <node-id>`は保存画面の検証後に指定機体の実収集を別段階で行い、8秒で3点以上のCPU観測を要求する。明示的な実機用台帳を指定して使う。`--selftest --logs`は保存ログの読み出し件数も出力する。`scripts/e2e-gpui.sh`の任意の`E2E_LIVE_NODE` / `E2E_LOGS`経路でも実行できる。通常の保存画面smokeは実収集をしない。
 

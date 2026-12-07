@@ -10,7 +10,7 @@
 //!   tune-agent unpair <指紋|名前> [--dir D]
 //!       ペア済みの相手を台帳から消す
 //!   tune-agent sample [interval=1] [procs=5] [max=900] [count=0] [watch=1]
-//!       ライブ表示のサンプラー（Windows は probes/live_win.ps1、macOS は probes/live_mac.py と同じ行を標準出力へ。sample.rs）
+//!       ライブ表示のサンプラー（Windows は probes/live_win.ps1、macOS は test/fixtures/live_mac.py と同じ行を標準出力へ。sample.rs）
 //!
 //! 待ち受けは既定で 127.0.0.1 と Tailscale のアドレスだけ。0.0.0.0・:: では待ち受けない。
 //! 置き場所（--dir）の既定は `~/.katala-tune/agent`（`KATALA_TUNE_AGENT_DIR` で差し替えられる）。
@@ -22,12 +22,10 @@ mod listen;
 #[cfg(target_os = "macos")]
 mod network_mac;
 mod otlp;
+#[cfg(not(target_os = "macos"))]
 mod probe;
-mod sample;
 #[cfg(target_os = "macos")]
-mod sample_mac;
-#[cfg(windows)]
-mod sample_win;
+use tune_agent::probe;
 mod server;
 
 use std::io::Write;
@@ -389,14 +387,8 @@ fn usage() -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(target_os = "macos")]
-    if let [mode] = args.as_slice()
-        && matches!(mode.as_str(), "snapshot-launchd-jobs" | "snapshot-netsec")
-    {
-        return probe::snapshot_mac::filesystem_worker(mode);
-    }
-    #[cfg(target_os = "macos")]
-    if args.first().is_some_and(|s| s == "snapshot-important-capacity") {
-        return probe::snapshot_mac::important_capacity(&args[1..]);
+    if args.first().is_some_and(|a| a == "--mac-snapshot-worker") {
+        return probe::snapshot_mac::worker_mode(&args[1..]);
     }
     #[cfg(target_os = "macos")]
     if args.first().is_some_and(|s| matches!(s.as_str(), "snapshot" | "snapshot-native")) {
@@ -412,7 +404,7 @@ fn main() -> ExitCode {
     }
     // サンプラーは 1 本のスレッドで足りる（tokio の作業スレッドをコアの数だけ作らない）
     if args.first().map(String::as_str) == Some("sample") {
-        return sample::main(&args[1..]);
+        return ExitCode::from(tune_agent::sample(&args[1..]));
     }
     match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt.block_on(async_main(args)),

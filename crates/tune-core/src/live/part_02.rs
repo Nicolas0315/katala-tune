@@ -278,7 +278,7 @@ impl NodeLive {
 
 pub(super) struct Stream {
     pub(super) epoch: u64,
-    destination: (String, collect::RemoteShell, bool, String),
+    destination: (String, collect::RemoteShell, bool, String, bool),
     owners: u8,
     pub(super) last_hb: Instant,
     pub(super) stop: watch::Sender<Option<Stop>>,
@@ -288,8 +288,8 @@ pub(super) struct Stream {
 
 impl Stream {
     fn matches_destination(&self, node: &Node) -> bool {
-        let (alias, shell, local, os) = &self.destination;
-        alias == &node.alias && *shell == collect::remote_shell(node) && *local == node.local && os == &node.os
+        let (alias, shell, local, os, native_live) = &self.destination;
+        alias == &node.alias && *shell == collect::remote_shell(node) && *local == node.local && os == &node.os && *native_live == node.native_live()
     }
 
     fn request_stop(&mut self, why: Stop) {
@@ -424,7 +424,7 @@ impl Live {
             let epoch = st.epoch;
             let (tx, rx) = watch::channel(None);
             let task = tokio::spawn(run_stream(self.clone(), n.clone(), epoch, rx));
-            let destination = (n.alias.clone(), collect::remote_shell(n), n.local, n.os.clone());
+            let destination = (n.alias.clone(), collect::remote_shell(n), n.local, n.os.clone(), n.native_live());
             st.streams.insert(n.id.clone(), Stream { epoch, destination, owners, last_hb: now, stop: tx, task: Some(task), stopping: false });
             let nl = self.node(&mut st, &n.id);
             nl.set(Phase::Connecting, None, None, 0);

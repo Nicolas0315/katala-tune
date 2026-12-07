@@ -12,7 +12,7 @@ const py = process.env.PYTHON || 'python3';
 
 // mac_probe.py の関数を架空の入力で呼ぶ。code は JSON を print する
 function runPy(code) {
-  const r = spawnSync(py, ['-c', `import sys, json\nsys.path.insert(0, 'probes')\nimport mac_probe as m\n${code}`], { cwd: ROOT, encoding: 'utf8' });
+  const r = spawnSync(py, ['-c', `import sys, json\nsys.path.insert(0, 'test/fixtures')\nimport mac_probe as m\n${code}`], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
 }

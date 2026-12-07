@@ -1,6 +1,6 @@
 //! ライブ表示（1〜2 秒ごとの CPU・メモリ・ディスク・ネットワーク・GPU と、5 秒ごとの上位プロセス）。
 //!
-//! 画面が見ているあいだだけ、各機体で軽いサンプラー（`probes/live_mac.py`・`probes/live_win.ps1`）を動かし、
+//! 画面が見ているあいだだけ、各機体で軽いサンプラー（macOS は Rust、Windows は Rust または PowerShell）を動かし、
 //! 1 行 1 JSON を読み続ける。機体に常駐はさせない。サンプラーは読み取り専用で、読み手が居なくなると
 //! （SSH の切断・アプリの終了）次の書き込みで終わり、長くても `sampler_max_age` で終わる（必要ならつなぎ直す）。
 //!
@@ -40,7 +40,8 @@ mod part_02;
 pub use part_01::*;
 pub use part_02::*;
 
-pub const MAC_LIVE: &str = include_str!("../../../probes/live_mac.py");
+#[cfg(all(test, target_os = "macos"))]
+const MAC_ORACLE: &str = include_str!("../../../test/fixtures/live_mac.py");
 
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
 pub const WIN_LIVE: &[u8] = include_bytes!("../../../probes/live_win.ps1");

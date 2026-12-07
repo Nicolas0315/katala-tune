@@ -8,7 +8,7 @@
 | Tauri 2 | Mac / Windows のアプリ化、画面と Rust の橋渡し、常駐・通知・ダイアログ | `src-tauri/` |
 | 分析エンジン（Rust ライブラリ） | 台帳、保存（SQLite）、調査の実行（SSH・ローカル）、判定、状態、ログ、道具の台帳、AI エージェントのセッション、変更操作の計画と検証 | `crates/tune-core`（Tauri に依存しない） |
 | 検証用 CLI | Tauri なしで分析エンジンを動かす | `crates/tune-cli` |
-| 各機体での調査 | 読み取り専用。1 行の JSON を返す | 今は `probes/`（Python・PowerShell）、後で `tune-agent`（Rust の単一バイナリ） |
+| 各機体での調査 | 読み取り専用。1 行の JSON を返す | macOS は Rust サンプラー、Windows は台帳が承認した固定ヘルパー |
 | 機体どうしの接続 | 機体鍵・ペアリング（SPAKE2）・端末間暗号化（Noise）・要求と応答。経路に依存しない（docs/connectivity.md） | `crates/tune-link` |
 | 各機体の常駐 | ペア済みの操作卓だけに読み取り専用の調査を返す。OpenTelemetry の受け口（docs/observability.md） | `crates/tune-agent` |
 
@@ -51,7 +51,7 @@
 
 | 層 | 中身 | 置き場所 |
 |---|---|---|
-| サンプラー | 読み取り専用。1 行目に hello、以後 1 行 1 JSON を出し続ける。macOS は標準ライブラリだけ（ctypes で OS の統計を読み、他ユーザーのプロセスは setuid の ps を 15 秒ごと）。同じ値を sysctl・mach・libproc・IOKit で直接読む Rust 版（`tune-agent sample`、`sample_mac.rs`。live_mac.py と同時に動かして突き合わせる試験つき）を `~/.katala-tune/bin/tune-agent` に置いてあれば先に使い、無い・動かない（古い版・違うアーキテクチャ）ときは live_mac.py に戻る。Windows は Rust のネイティブ版（`tune-agent sample`。PDH で性能カウンタを直接読み、プロセスは NtQuerySystemInformation 1 回。`~/.katala-tune/bin/tune-agent.exe` に置く）を先に使い、無ければ PowerShell 版（.NET の性能カウンタ）。GPU はどちらも 120 回で自分から終わる `nvidia-smi dmon` | `crates/tune-agent/src/sample*.rs`・`probes/live_mac.py`・`probes/live_win.ps1` |
+| サンプラー | macOS は Rust で sysctl・mach・libproc・IOKit を読み取る。ローカルの auto は同梱・管理済みサンプラーを優先し、未導入・起動失敗時はアプリ自身の同じ読み取り専用コードで採取する。遠隔 Mac は固定の `~/.katala-tune/bin/tune-agent` が必要。Windows の auto は Rust を優先し、未導入時は PowerShell を使う。すべてのライブ経路は標準入力を閉じると終了する。 | `crates/tune-agent/src/sample*.rs`・`probes/live_win.ps1` |
 | 取得の経路 | 今は子プロセス（この機体はローカル、ほかは SSH）。将来は tune-agent の暗号化通信に差し替える | `tune-core::live::Route` |
 | 解析・保持 | 行を読んで範囲に収め、機体ごとに直近 300 点を Rust 側に持つ | `tune-core::live`（`parse_line`・`Ring`） |
 | 管理 | 開始・停止、画面からの合図（liveStart の呼び直し）が 2 分途切れたら自動停止、同時に 6 台まで、続けての失敗は 3 回までつなぎ直す、アプリの終了・ウィンドウを閉じたときの停止 | `tune-core::live::Live`、`src-tauri/src/live.rs` |
@@ -69,7 +69,8 @@
 - この機体: アプリは起動のたびに、隣に同梱した `tune`・`tune-agent` を `~/.katala-tune/bin` へ写す（Mac の .app は universal の `tune-agent` を同梱）
 - 同じ OS のほかの機体: 常時監視のハブが、hello の版が古い・ネイティブが無い機体へ同梱のサンプラーを SSH の標準入力で送り、SHA-256 を確かめてから入れ替える（1 機体 1 時間に 1 回まで）
 - 違う OS の機体（Windows のハブから Mac など）: `tune agent-push <機体> --file <その OS 用の tune-agent>` で手で送る。中身がその OS の実行ファイル（PE・Mach-O）でなければ送らない。除外・SSH 禁止の機体へは送らない
-- 送らなくても動く: 無ければ macOS は live_mac.py、Windows は live_win.ps1 に戻る
+- 台帳の `live_sampler` を省略または `auto` にすると、ローカル Mac は追加導入なしで Rust による採取を続ける。遠隔 Mac は上記の `tune agent-push` で固定サンプラーを導入・更新する。Windows は live_win.ps1 を代替に使える。
+- `live_sampler: "native"` は固定の tune-agent を直接起動し、stdin のスクリプト本文は0バイト。接続中は stdin を開き、停止は従来どおり EOF を伝える。欠損時は Live にエラーが出る。SSH の接続・コマンド・サンプル出力の転送は発生する。
 
 ## 電力・Clockと手動の接続診断
 
@@ -129,3 +130,5 @@ Mac の定期分析と GPUI の「分析」は、同じ台帳の機体・接続�
 新しい `tune-agent snapshot-native` はホスト情報・CPU・メモリ・ディスクに加えて、プロセス、launchd、コンテナ、電力、任意の接続状況を Rust で採取する。ネットワーク禁止時は防御・接続状況のコマンドも実行しない。キャッシュの再利用指定ではディレクトリ測定を省略する。
 
 ベンチは通常の採取を終えた後、単一スレッドで固定量の整数計算を5回行う。Rust版の `bench.method` は計算の世代・対象アーキテクチャ・ビルド種別を表す。従来の Python 計測は保存データに method を持たない。前回比は同じ method の組だけで計算し、履歴には旧測定値も残す。`benchmark: false` の台帳では両世代ともベンチを実行しない。
+
+Macの手動分析は `snapshot-native` を持つ固定のサンプラーに接続する。ローカルCLI・GPUI・Tauriは、導入前または旧版なら自分の実行ファイル内の読取り専用収集器を使う。JSとSSHは固定の `tune --local-mac-snapshot` でも復旧できる。両方が旧版のリモート機体には `tune agent-push <機体> --file <macOS用tune-agent>` を案内する。これらの経路はスクリプトを送らず、Pythonは比較試験用fixtureにのみ残る。

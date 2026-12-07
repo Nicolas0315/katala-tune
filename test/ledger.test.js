@@ -218,3 +218,16 @@ test('対象台帳の画面に WSL の欄が出る', () => {
   assert.match(html, /<td>\[orange:動作中だが観測できず 1\]<\/td>/);
   assert.match(html.split('\n').at(-1), /<td><\/td>$/);
 });
+
+test('live_sampler は省略・auto・nativeを受理し、ほかの値を拒否する', (t) => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'kt-live-ledger-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'nodes.json');
+  const read = (options) => {
+    fs.writeFileSync(file, JSON.stringify({ nodes: [{ id: 'fixture', ...options }] }));
+    return loadConfig(file).nodes[0];
+  };
+  assert.equal(Object.hasOwn(read({}), 'live_sampler'), false);
+  for (const mode of ['auto', 'native']) assert.equal(read({ live_sampler: mode }).live_sampler, mode);
+  for (const mode of ['nativ', false, null]) assert.throws(() => read({ live_sampler: mode }), /live_sampler/);
+});

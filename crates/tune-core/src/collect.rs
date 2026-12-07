@@ -1,10 +1,9 @@
 //! 各機体で調査スクリプトを走らせ、snapshot を返す（lib/collect.js と同じやり方）。WSL 内観測は台帳の `wsl: true` でのみ有効だが、停止との競合で起動する可能性がある。
-//! macOS: この機体ならローカル実行、それ以外は ssh で python3 の標準入力へ渡す。
+//! macOS は固定の Rust サンプラーをローカルまたは SSH で実行する。
 //! Windows: ssh（既定シェルは Git Bash）で ~/.katala-tune/ に置いて PowerShell 5.1 で実行。この機体が Windows ならローカルで実行。
-//! 機体で動くのは probes/ の読めるスクリプトだけ（ビルド時に埋め込む）。
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -20,7 +19,6 @@ use crate::db::now_ms;
 use crate::js;
 use crate::nodes::Node;
 
-pub const MAC_PROBE: &str = include_str!("../../../probes/mac_probe.py");
 pub const MAC_LOGS: &str = include_str!("../../../probes/mac_logs.py");
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
 pub const WIN_PROBE: &[u8] = include_bytes!("../../../probes/win_probe.ps1");
@@ -1033,17 +1031,6 @@ fn mac_probe_flags(benchmark: bool, network: bool) -> Vec<String> {
     f
 }
 
-fn mac_probe_args(flags: &[String]) -> Vec<String> {
-    let mut args = vec!["python3".to_string(), "-".to_string()];
-    args.extend_from_slice(flags);
-    args
-}
-
-fn mac_ssh_command(flags: &[String]) -> String {
-    let suffix: String = flags.iter().map(|a| format!(" {a}")).collect();
-    format!("command -v python3 >/dev/null && exec python3 -{suffix} || exec /usr/bin/python3 -{suffix}")
-}
-
 #[cfg(test)]
 fn windows_ssh_command(benchmark: bool, network: bool, observe_wsl: bool) -> String {
     let hash = "a".repeat(64);
@@ -1088,19 +1075,58 @@ impl MeasuredCaches {
     }
 }
 
-async fn mac_snapshot(runner: &dyn Runner, node: &Node, helper: Option<&Path>, flags: &[String], limit: Duration) -> RunResult {
-    if let Some(helper) = helper {
-        let mut args = vec!["snapshot".into()];
-        args.extend_from_slice(flags);
-        runner.run(&helper.to_string_lossy(), &args, None, limit).await
-    } else {
-        let mut cmd = format!("exec {} snapshot", crate::live::NATIVE_REMOTE_MAC);
-        for flag in flags {
-            cmd.push(' ');
-            cmd.push_str(flag);
+// A remote login wrapper can return SSH status zero even after its child exited nonzero.
+// Read the status on the machine which actually ran the sampler before accepting its JSON.
+async fn remote_mac_snapshot(runner: &dyn Runner, node: &Node, program: &str, flags: &[String], limit: Duration) -> RunResult {
+    let cmd = format!(r#"{program} {}; s=$?; printf '\nKT_MAC_SNAPSHOT_EXIT=%s\n' "$s" >&2; exit "$s""#, flags.join(" "));
+    let mut result = runner.run("ssh", &node_ssh_args(node, &cmd), None, limit).await;
+    if result.code == Some(0) {
+        let marker = result.err.trim_end().rsplit_once('\n').map(|(_, last)| last).unwrap_or(result.err.trim_end());
+        match marker.strip_prefix("KT_MAC_SNAPSHOT_EXIT=").and_then(|n| n.parse::<u8>().ok()) {
+            Some(code) => result.code = Some(i32::from(code)),
+            None => {
+                result.code = Some(1);
+                result.err.push_str("\nMac snapshot SSH completion status is missing");
+            }
         }
-        runner.run("ssh", &node_ssh_args(node, &cmd), None, limit).await
     }
+    result
+}
+
+async fn mac_snapshot(runner: &dyn Runner, node: &Node, flags: &[String], limit: Duration) -> RunResult {
+    let started = Instant::now();
+    let helper = node.local.then(crate::live::local_native_command);
+    let mut options = Vec::new();
+    if node.local
+        && let Some(bin) = crate::helpers::bound_bin_dir()
+    {
+        options.extend(["--sensor-dir".into(), bin.to_string_lossy().into_owned()]);
+    }
+    options.extend_from_slice(flags);
+    let unavailable = |r: &RunResult| matches!(r.code, Some(2 | 126 | 127));
+    let mut result = if let Some(path) = &helper {
+        let mut args = vec!["snapshot-native".into()];
+        args.extend_from_slice(&options);
+        runner.run(&path.to_string_lossy(), &args, None, limit).await
+    } else {
+        remote_mac_snapshot(runner, node, "~/.katala-tune/bin/tune-agent snapshot-native", flags, limit).await
+    };
+    if unavailable(&result) || (result.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native)) {
+        let remaining = limit.saturating_sub(started.elapsed());
+        if node.local {
+            if let Ok(exe) = std::env::current_exe() {
+                let mut args = vec!["--local-mac-snapshot".into()];
+                args.extend(options);
+                result = runner.run(&exe.to_string_lossy(), &args, None, remaining).await;
+            }
+        } else {
+            result = remote_mac_snapshot(runner, node, "~/.katala-tune/bin/tune --local-mac-snapshot", flags, remaining).await;
+        }
+        if unavailable(&result) {
+            result.err = "Mac snapshot requires a current Rust sampler. Install the macOS artifact with tune agent-push for this node, then retry.".into();
+        }
+    }
+    result
 }
 
 async fn probe_with_cache(runner: &dyn Runner, node: &Node, cached: Option<MeasuredCaches>) -> Value {
@@ -1115,27 +1141,10 @@ async fn probe_with_cache(runner: &dyn Runner, node: &Node, cached: Option<Measu
     let res = if node.is_mac() {
         let deadline = Duration::from_secs(90);
         let mut flags = mac_probe_flags(benchmark, network);
-        let helper = node.local.then(crate::live::local_native_command);
         if cached.is_some() {
             flags.push("--skip-cache-sizes".into());
         }
-        let mut result = mac_snapshot(runner, node, helper.as_deref(), &flags, deadline).await;
-        // Older native helpers reject new switches before sampling. Keep their full native snapshot.
-        if cached.is_some() && result.code == Some(2) {
-            result = mac_snapshot(runner, node, helper.as_deref(), &flags[..flags.len() - 1], deadline.saturating_sub(started.elapsed())).await;
-        }
-        // An unknown subcommand exits before collecting. Preserve the full old probe only for those hosts.
-        let missing = matches!(result.code, Some(2 | 126 | 127)) || (result.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native));
-        if !missing {
-            result
-        } else {
-            let remaining = deadline.saturating_sub(started.elapsed());
-            if node.local {
-                runner.run("/usr/bin/env", &mac_probe_args(&flags), Some(MAC_PROBE.as_bytes()), remaining).await
-            } else {
-                runner.run("ssh", &node_ssh_args(node, &mac_ssh_command(&flags)), Some(MAC_PROBE.as_bytes()), remaining).await
-            }
-        }
+        mac_snapshot(runner, node, &flags, deadline).await
     } else {
         match crate::actions::action_helper(node) {
             Ok(helper) => runner.probe_exchange(node, &helper, benchmark, network, observe_wsl).await,
@@ -1383,7 +1392,7 @@ mod tests {
                     } else {
                         json!({"probe":"mac","caches":[{"gb":12.5},{"gb":null}],"cache_sizes_can_skip":self.0})
                     };
-                    RunResult { code: Some(if skip && !self.0 { 2 } else { 0 }), out: report.to_string(), err: String::new() }
+                    RunResult { code: Some(0), out: report.to_string(), err: format!("KT_MAC_SNAPSHOT_EXIT={}", if skip && !self.0 { 2 } else { 0 }) }
                 })
             }
         }
@@ -1406,7 +1415,8 @@ mod tests {
         changed.alias = "another".into();
         assert!(MeasuredCaches::recent(&changed, d, at).is_none());
         let downgraded = probe_with_cache(&LegacyOrCurrent(false), &node, Some(cached)).await;
-        assert_eq!(downgraded["data"]["cache_measurement"]["reused"], false);
+        assert_eq!(downgraded["ok"], false);
+        assert!(downgraded["error"].as_str().unwrap().contains("agent-push"));
         assert!(MeasuredCaches::recent(&node, &downgraded["data"], now_ms()).is_none());
     }
 
@@ -1529,17 +1539,13 @@ mod tests {
         assert!(!disabled.contains(BENCH_MARK));
         assert!(!disabled.contains("3000000"));
         assert!(!disabled.contains("command -v python"));
-        assert_eq!(mac_probe_args(&mac_probe_flags(false, true)), vec!["python3", "-", "--skip-benchmark"]);
-        assert_eq!(mac_ssh_command(&mac_probe_flags(false, true)).matches("--skip-benchmark").count(), 2);
-        assert!(!mac_ssh_command(&mac_probe_flags(true, true)).contains("--skip-benchmark"));
+        assert_eq!(mac_probe_flags(false, true), vec!["--skip-benchmark"]);
     }
 
     #[test]
     fn network_false_skips_netsec_independently_of_benchmark() {
-        assert_eq!(mac_probe_args(&mac_probe_flags(true, false)), vec!["python3", "-", "nonet"]);
-        assert_eq!(mac_probe_args(&mac_probe_flags(false, false)), vec!["python3", "-", "--skip-benchmark", "nonet"]);
-        assert_eq!(mac_ssh_command(&mac_probe_flags(false, false)).matches(" --skip-benchmark nonet").count(), 2);
-        assert!(!mac_ssh_command(&mac_probe_flags(true, true)).contains("nonet"));
+        assert_eq!(mac_probe_flags(true, false), vec!["nonet"]);
+        assert_eq!(mac_probe_flags(false, false), vec!["--skip-benchmark", "nonet"]);
         assert!(windows_ssh_command(true, false, false).contains("--network 0"));
         assert!(windows_ssh_command(true, false, false).contains("--benchmark 1"));
         assert!(windows_ssh_command(false, true, false).contains("--network 1"));
@@ -1547,7 +1553,6 @@ mod tests {
 
     #[test]
     fn probes_are_embedded() {
-        assert!(MAC_PROBE.contains("def "));
         assert_eq!(&WIN_PROBE[..3], &[0xEF, 0xBB, 0xBF], "PS 5.1 のため BOM 付き");
         assert_eq!(&WIN_LOGONS[..3], &[0xEF, 0xBB, 0xBF], "PS 5.1 のため BOM 付き");
     }

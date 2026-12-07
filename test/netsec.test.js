@@ -20,7 +20,7 @@ const DAY = 86400e3;
 
 // probes の Python の関数を、架空の入力で呼ぶ（機体には何もしない）
 function py(file, code) {
-  const src = `import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location("m", ${JSON.stringify(path.join(PROBES, file))})\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n${code}`;
+  const src = `import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location("m", ${JSON.stringify(path.join(file === "mac_probe.py" ? path.join(__dirname,"fixtures") : PROBES, file))})\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n${code}`;
   const r = spawnSync(PY, ['-c', src], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
@@ -162,9 +162,9 @@ test('台帳の "network": false で止める（ログインの記録も集め�
   assert.match(fs.readFileSync(path.join(PROBES, 'win_probe.ps1'), 'utf8'), /param\(\[switch\]\$NoNetwork,\s*\[switch\]\$ObserveWsl\)/);
   // 調査スクリプトへの印は benchmark とは別に渡す（lib/collect.js）
   const { macProbeArgs, macSshCommand, windowsSshCommand } = require('../lib/collect');
-  assert.deepEqual(macProbeArgs(true, false), ['python3', '-', 'nonet']);
-  assert.deepEqual(macProbeArgs(false, false), ['python3', '-', '--skip-benchmark', 'nonet']);
-  assert.equal(macSshCommand(false, false).match(/ --skip-benchmark nonet/g).length, 2);
+  assert.deepEqual(macProbeArgs(true, false), ['snapshot-native', 'nonet']);
+  assert.deepEqual(macProbeArgs(false, false), ['snapshot-native', '--skip-benchmark', 'nonet']);
+  assert.equal(macSshCommand(false, false).match(/ --skip-benchmark nonet/g).length, 1);
   assert.match(windowsSshCommand(true, false), /--benchmark 1 --network 0 --observe-wsl 0 --budget-ms 120000$/);
   assert.match(windowsSshCommand(false, true), /--benchmark 0 --network 1 --observe-wsl 0 --budget-ms 120000$/);
 });
