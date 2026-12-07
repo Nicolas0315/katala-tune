@@ -116,11 +116,19 @@ impl LaunchTestDir {
 
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        #[cfg(target_os = "linux")]
-        let parent = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
-        #[cfg(not(target_os = "linux"))]
-        let parent = std::env::temp_dir();
-        Self::create(parent.join(format!("kt-live-launch-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst)))).unwrap()
+        let name = format!("kt-live-launch-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::SeqCst));
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let exe = std::env::current_exe().unwrap();
+            let here = Self::create(exe.parent().unwrap().join(&name));
+            #[cfg(target_os = "macos")]
+            if here.as_ref().is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem)) {
+                return Self::create(std::env::temp_dir().join(name)).unwrap();
+            }
+            here.unwrap()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        Self::create(std::env::temp_dir().join(name)).unwrap()
     }
 }
 
@@ -244,6 +252,26 @@ fn capture_exact_child(command: &mut std::process::Command, dir: &mut LaunchTest
     ExactChildOutput { status: child.status, reason, stdout_bytes, stderr_bytes, stdout, stderr }
 }
 
+#[cfg(target_os = "macos")]
+fn mac_test_executable(
+    source: &std::path::Path,
+    destination: &std::path::Path,
+    link: impl FnOnce(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind::{CrossesDevices, PermissionDenied, Unsupported};
+    match link(source, destination) {
+        Ok(()) => Ok(()),
+        Err(error) if matches!(error.kind(), CrossesDevices | PermissionDenied | Unsupported) => {
+            // A read-only build directory or filesystem without links still gets its own executable.
+            let mut input = std::fs::File::open(source)?;
+            let mut copy = std::fs::File::create_new(destination)?;
+            std::io::copy(&mut input, &mut copy)?;
+            copy.set_permissions(input.metadata()?.permissions())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn launch_test_command(dir: &std::path::Path, test: &str, case: &str) -> std::process::Command {
     let app = dir.join("owned app");
     let home = dir.join("synthetic-home");
@@ -254,7 +282,10 @@ fn launch_test_command(dir: &std::path::Path, test: &str, case: &str) -> std::pr
     // copy while parallel tests spawn children. The owned root is on its FS.
     #[cfg(target_os = "linux")]
     std::fs::hard_link(std::env::current_exe().unwrap(), &executable).unwrap();
-    #[cfg(not(target_os = "linux"))]
+    // macOS can spend the entire watchdog deadline loading a freshly copied inode.
+    #[cfg(target_os = "macos")]
+    mac_test_executable(&std::env::current_exe().unwrap(), &executable, |from, to| std::fs::hard_link(from, to)).unwrap();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     std::fs::copy(std::env::current_exe().unwrap(), &executable).unwrap();
     let mut child = std::process::Command::new(&executable);
     child
@@ -286,7 +317,7 @@ fn launch_test_directory_rejects_collisions_and_cleans_only_owned_paths() {
     assert!(!path.exists(), "successful exclusive owner cleans its own fixture");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn launch_test_links_the_running_inode_and_cleans_only_owned_names() {
     use std::os::unix::fs::MetadataExt as _;
@@ -299,22 +330,59 @@ fn launch_test_links_the_running_inode_and_cleans_only_owned_names() {
     let first = LaunchTestDir::new();
     let second = LaunchTestDir::new();
     assert_ne!(first.path, second.path);
-    assert_eq!(first.path.parent(), source.parent());
-    assert_eq!(second.path.parent(), source.parent());
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(first.path.parent(), source.parent());
+        assert_eq!(second.path.parent(), source.parent());
+    }
     let first_command = launch_test_command(&first.path, "live::tests::launch_follows_the_probe_conventions", "absent");
     let second_command = launch_test_command(&second.path, "live::tests::launch_follows_the_probe_conventions", "absent");
     let first_executable = std::path::Path::new(first_command.get_program());
     let second_executable = std::path::Path::new(second_command.get_program());
     assert_ne!(first_executable, second_executable);
-    assert_eq!(identity(first_executable), source_identity);
-    assert_eq!(identity(second_executable), source_identity);
+    for (dir, executable) in [(&first.path, first_executable), (&second.path, second_executable)] {
+        #[cfg(target_os = "macos")]
+        if let Err(error) = std::fs::hard_link(&source, dir.join("link-capability")) {
+            use std::io::ErrorKind::{CrossesDevices, PermissionDenied, Unsupported};
+            assert!(matches!(error.kind(), CrossesDevices | PermissionDenied | Unsupported));
+            assert_ne!(identity(executable), source_identity);
+            assert_eq!(std::fs::read(executable).unwrap(), std::fs::read(&source).unwrap());
+            continue;
+        }
+        #[cfg(target_os = "linux")]
+        let _ = dir;
+        assert_eq!(identity(executable), source_identity);
+    }
+    let second_identity = identity(second_executable);
     drop(first);
     assert!(!first_executable.exists());
     assert_eq!(identity(&source), source_identity);
-    assert_eq!(identity(second_executable), source_identity);
+    assert_eq!(identity(second_executable), second_identity);
     drop(second);
     assert!(!second_executable.exists());
     assert_eq!(identity(&source), source_identity);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_fixture_copies_only_into_a_new_name_when_linking_is_unavailable() {
+    use std::io::ErrorKind::{AlreadyExists, CrossesDevices, PermissionDenied, Unsupported};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = LaunchTestDir::new();
+    let src = dir.path.join("source");
+    std::fs::write(&src, b"preserve this").unwrap();
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for kind in [CrossesDevices, Unsupported, PermissionDenied] {
+        let dst = dir.path.join("fallback");
+        let denied = |_: &std::path::Path, _: &std::path::Path| Err(std::io::Error::from(kind));
+        mac_test_executable(&src, &dst, denied).unwrap();
+        assert_ne!(src.metadata().unwrap().ino(), dst.metadata().unwrap().ino());
+        assert_eq!(src.metadata().unwrap().mode(), dst.metadata().unwrap().mode());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"preserve this");
+        assert_eq!(mac_test_executable(&src, &dst, denied).unwrap_err().kind(), AlreadyExists);
+        std::fs::remove_file(dst).unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), b"preserve this");
+    }
 }
 
 // Invoked only as an exact child with the test-only case environment set.
