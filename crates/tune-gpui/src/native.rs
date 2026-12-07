@@ -1226,7 +1226,7 @@ impl TuneApp {
                     .bg(palette::card())
                     .border_1()
                     .border_color(palette::line())
-                    .child("GPU を1回計測")
+                    .child("GPU を1回計測 (Alt+G)")
                     .on_mouse_down(MouseButton::Left, |_, window, cx| window.dispatch_action(Box::new(ReadGpuOnce), cx)),
             );
         }
@@ -2607,6 +2607,7 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("escape", FocusContent, Some("Browser")),
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
+            KeyBinding::new("alt-g", ReadGpuOnce, Some("Browser && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
         ]);
@@ -2850,7 +2851,9 @@ pub fn run(options: startup::Options) {
                             .update(cx, |app, window, cx| {
                                 app.navigate(Page::Overview, Some(id.clone()), cx);
                                 window.focus(&app.focus);
-                                window.on_next_frame(|window, cx| window.dispatch_action(Box::new(ReadGpuOnce), cx));
+                                window.on_next_frame(|window, cx| {
+                                    window.dispatch_keystroke(gpui::Keystroke::parse("alt-g").expect("static GPU shortcut"), cx);
+                                });
                             })
                             .map_err(|e| e.to_string())?;
                         let deadline = Instant::now() + Duration::from_secs(22);
