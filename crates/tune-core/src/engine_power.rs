@@ -26,6 +26,24 @@ pub fn validate(patch: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Default)]
+struct Subtotal {
+    count: usize,
+    watts: f64,
+}
+impl Subtotal {
+    fn add(&mut self, watts: f64) {
+        self.count += 1;
+        self.watts += watts;
+    }
+    fn value(&self) -> Option<f64> {
+        (self.count > 0).then_some(self.watts)
+    }
+    fn json(&self) -> Value {
+        json!({"count":self.count,"watts":self.value()})
+    }
+}
+
 impl Engine {
     pub fn power_observation(&self, node_id: &str, points: &[Value], save: bool) -> Result<Value, String> {
         let cfg = self.reload_config();
@@ -73,24 +91,44 @@ impl Engine {
         let saved = self.with_db(|d| d.get_meta("power_observations_v1"))?.unwrap_or_else(|| json!({}));
         let now = crate::db::now_ms();
         let mut rows = Vec::new();
-        let mut sum = 0.0;
-        let mut count = 0;
+        let mut fleet = Subtotal::default();
+        let mut active = Subtotal::default();
+        let mut measured = Subtotal::default();
+        let mut estimated = Subtotal::default();
+        let mut expected = 0;
+        let mut stale = 0;
         for n in &cfg.nodes {
             let r = snapshots.iter().find(|r| r["node_id"] == n.id && r["ok"] == true);
             let at = r.and_then(|v| v["at"].as_i64());
-            let fresh = at.is_some_and(|at| (-5000..=300000).contains(&(now - at)));
+            let fresh = at.is_some_and(|at| (-5000..=300000).contains(&now.saturating_sub(at)));
             let s = settings.get(&n.id).cloned().unwrap_or_else(|| json!({}));
             let data = r.map(|v| v["data"].clone()).unwrap_or_else(|| json!({}));
             let summary = crate::power::summary(&data, &s);
-            if fresh && let Some(w) = summary["total_w"].as_f64() {
-                sum += w;
-                count += 1;
+            let included = n.is_active();
+            expected += usize::from(included);
+            if let Some(w) = summary["total_w"].as_f64() {
+                if fresh {
+                    fleet.add(w);
+                    if included {
+                        active.add(w);
+                        match summary["kind"].as_str() {
+                            Some("measured") => measured.add(w),
+                            Some("estimated") => estimated.add(w),
+                            _ => {}
+                        }
+                    }
+                } else if included {
+                    stale += 1;
+                }
             }
             rows.push(json!({ "node_id": n.id, "at": at, "fresh": fresh, "settings": s, "data": data, "summary": summary,"observation":saved.get(&n.id) }));
         }
-        Ok(
-            json!({ "nodes": rows, "fleet": { "expected": cfg.nodes.len(), "available": count, "available_w": if count > 0 { Some(sum) } else { None }, "total_w": if count > 0 && count == cfg.nodes.len() { Some(sum) } else { None } } }),
-        )
+        Ok(json!({
+            "nodes":rows,
+            "fleet":{"expected":cfg.nodes.len(),"available":fleet.count,"available_w":fleet.value(),"total_w":fleet.value().filter(|_| fleet.count==cfg.nodes.len())},
+            "active_fleet":{"expected":expected,"available":active.count,"available_w":active.value(),"total_w":active.value().filter(|_| active.count==expected),
+                "measured":measured.json(),"estimated":estimated.json(),"stale":stale,"missing":expected-active.count-stale}
+        }))
     }
 }
 
