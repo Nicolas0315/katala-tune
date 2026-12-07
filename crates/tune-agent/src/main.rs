@@ -18,6 +18,8 @@
 
 #[cfg(target_os = "macos")]
 mod capabilities_mac;
+#[cfg(windows)]
+mod inventory_win;
 mod listen;
 #[cfg(target_os = "macos")]
 mod network_mac;
@@ -392,6 +394,11 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.as_slice() == ["inventory"] {
+        println!("{}", inventory_win::report());
+        return ExitCode::SUCCESS;
+    }
     #[cfg(target_os = "macos")]
     if args.first().is_some_and(|s| s == "snapshot-important-capacity") {
         return probe::snapshot_mac::important_capacity(&args[1..]);

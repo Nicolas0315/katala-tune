@@ -7951,11 +7951,13 @@ dependencies = [
  "gethostname",
  "httparse",
  "libc",
+ "roxmltree",
  "serde_json",
  "tokio",
  "tune-link",
  "tune-volume",
  "windows-sys 0.61.2",
+ "winreg",
  "zeroize",
 ]
 
