@@ -162,6 +162,27 @@ pub struct ScheduleStatus {
     pub last_completed: Option<i64>,
     pub error: Option<String>,
 }
+/// E2E supplies a private existing file to the test executable and its contender children.
+#[cfg(test)]
+fn test_collection_owner() -> Result<(), tune_core::gui_collection::AdmissionError> {
+    use std::fs::{File, TryLockError};
+    use tune_core::gui_collection::AdmissionError;
+    let Some(path) = std::env::var_os("TUNE_TEST_COLLECTION_LOCK") else {
+        return ensure_gui_collection_owner();
+    };
+    static CLAIM: Mutex<Option<File>> = Mutex::new(None);
+    let mut claim = CLAIM.lock().map_err(|_| AdmissionError::Unavailable)?;
+    if claim.is_none() {
+        let file = File::options().read(true).write(true).open(path).map_err(|_| AdmissionError::Unavailable)?;
+        file.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => AdmissionError::Busy,
+            TryLockError::Error(_) => AdmissionError::Unavailable,
+        })?;
+        *claim = Some(file);
+    }
+    Ok(())
+}
+
 impl MonitorHost {
     pub fn new(engine: Arc<Engine>, live: Arc<Live>, rt: Handle, dirty: Arc<AtomicBool>) -> Self {
         let (request, _) = watch::channel(RunRequest { mode: RunMode::Paused, pull_seq: 0, start_seq: 0 });
@@ -175,7 +196,7 @@ impl MonitorHost {
             live,
             remote_updates: None,
             #[cfg(test)]
-            collection_owner: None,
+            collection_owner: std::env::var_os("TUNE_TEST_COLLECTION_LOCK").map(|_| Arc::new(test_collection_owner) as _),
             rt,
             dirty,
             request,
