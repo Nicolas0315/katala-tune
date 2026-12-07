@@ -489,6 +489,13 @@ async fn async_main(args: Vec<String>) -> ExitCode {
             }
             tune_core::inventory::local_report().await.map(|v| print(&v))
         }
+        "codex-limits-local" => {
+            if !rest.is_empty() {
+                return usage();
+            }
+            print(&tune_core::codex_limits::local_report().await);
+            Ok(())
+        }
         "specs" => specs::run(rest).await.map(|v| print(&v)),
         "versions" => match specs::audit_targets(rest) {
             Ok(selected) => {

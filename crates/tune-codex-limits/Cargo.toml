@@ -1,0 +1,16 @@
+[package]
+name = "tune-codex-limits"
+description = "Read-only Codex app-server rate limits for the local controller and native fleet sampler"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

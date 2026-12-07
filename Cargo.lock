@@ -7954,6 +7954,7 @@ dependencies = [
  "roxmltree",
  "serde_json",
  "tokio",
+ "tune-codex-limits",
  "tune-link",
  "tune-volume",
  "windows-sys 0.61.2",
@@ -7974,6 +7975,14 @@ dependencies = [
  "tune-volume",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "tune-codex-limits"
+version = "0.7.0-rc.1"
+dependencies = [
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -7999,6 +8008,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.6+spec-1.1.0",
+ "tune-codex-limits",
  "windows-sys 0.61.2",
 ]
 

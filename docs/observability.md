@@ -67,7 +67,7 @@ ccusage・CodexBar は取り込まない（全走査型で差分の収集と噛�
 
 ### 実装（2026-10-07、Codex だけ）
 
-- `probes/codex_limits.py` が各機体で `codex app-server` を起動し、`initialize` → `initialized` → `account/rateLimits/read` を送って、応答のうち窓の長さ（分）・使用率・リセット時刻だけを出す（プラン・クレジット・メールなどは出さない）。Tune は Cookie・トークン・auth.json を読まない。標準入力を閉じると app-server は終わる
+- Rust の残量コレクター が各機体で `codex app-server` を起動し、`initialize` → `initialized` → `account/rateLimits/read` を送って、応答のうち窓の長さ（分）・使用率・リセット時刻だけを出す（プラン・クレジット・メールなどは出さない）。Tune は Cookie・トークン・auth.json を読まない。標準入力を閉じると app-server は終わる。遠隔Macは管理CLI `codex-limits-local`、遠隔Windowsは管理サンプラー `codex-limits` を使う。未対応の機体では `native_limits_update_required` と前回の観測を表示し、次回の取得前に該当バイナリを更新する。
 - 起動の直後は窓が空で返ることがあるので、空なら 2 秒待って 1 回だけ読み直す。それでも空なら「窓の報告なし」
 - 呼ぶのは AI の取り込みのとき（既定 30 分ごと）だけ。続きを読むための 2 分ごとの取り込みでは呼ばない（25 分の間隔の下限）。共用機（`shared: true`）では呼ばない。台帳に `"codex_limits": true / false` と書けば従う。codex が無い機体は「codex が無い」
 - 保存は `ai_limits`（機体×窓の長さの、最後の使用率・リセット時刻・観測時刻）と `ai_limits_status`（最後に問い合わせた時刻と結果）。失敗したときは前に読めた窓を「最後に観測した値」として時刻つきで残す

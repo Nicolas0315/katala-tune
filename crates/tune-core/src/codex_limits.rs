@@ -1,23 +1,22 @@
-//! Codex の残り枠。各機体で probes/codex_limits.py を流し、Codex 自身の `codex app-server` に JSON-RPC の
+//! Codex の残り枠。各機体の Rust コレクターから Codex 自身の `codex app-server` に JSON-RPC の
 //! `account/rateLimits/read` を問い合わせる。受け取るのは窓の長さ（分）・使用率・リセット時刻だけ。
 //! 認証は Codex が持ち、Tune は Cookie・トークン・auth.json を読まない。
 //!
 //! - 呼ぶのは AI の取り込みのときだけ（既定 30 分ごと）。続きを読むための 2 分ごとの取り込みでは呼ばない（[`MIN_INTERVAL_MINUTES`]）
 //! - 共用機（shared）では呼ばない。台帳の機体に `"codex_limits": true / false` と書けば、それに従う
 //! - 窓は長さで見分ける（5 時間 = 300 分、7 日 = 10080 分）。報告に無い窓は「未報告」（無制限とは扱わない）
-//! - 起動の直後は窓が空で返ることがあるので、調査スクリプトが少し待って 1 回だけ読み直す。それでも空なら empty
+//! - 起動の直後は窓が空で返ることがあるので、コレクターが2秒待って 1 回だけ読み直す。それでも空なら empty
 
 use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::ai_sessions;
-use crate::collect::{RunResult, last_json_line};
+use crate::collect;
 use crate::db::LimitWindow;
-use crate::js;
 use crate::nodes::Node;
+pub use tune_codex_limits::collect as local_report;
 
-pub const LIMITS_PROBE: &str = include_str!("../../../probes/codex_limits.py");
 /// 同じ機体に問い合わせる間隔の下限（分）。取り込み（既定 30 分ごと）のたびに 1 回で、続きの取り込みでは呼ばない
 pub const MIN_INTERVAL_MINUTES: i64 = 25;
 /// 画面に並べる窓（長さ（分）, 名前）
@@ -44,7 +43,6 @@ pub enum Limits {
         version: Option<String>,
     },
     NoCodex,
-    NoPython(String),
     Error(String),
 }
 
@@ -55,89 +53,101 @@ impl Limits {
             Limits::Ok { empty: true, .. } => "empty",
             Limits::Ok { .. } => "ok",
             Limits::NoCodex => "no_codex",
-            Limits::NoPython(_) => "no_python",
             Limits::Error(_) => "error",
         }
     }
 }
 
 /// 出力を結果にする。窓は長さ・使用率・リセット時刻だけを取り出す（ほかの項目があっても使わない）
-pub fn parse(r: &RunResult) -> Limits {
-    if let Some(v) = last_json_line(&r.out).filter(|v| v.get("codex").is_some_and(Value::is_boolean)) {
-        if v["codex"] == Value::Bool(false) {
-            return Limits::NoCodex;
-        }
-        if let Some(e) = v.get("error").and_then(Value::as_str).filter(|e| !e.is_empty()) {
-            return Limits::Error(js::slice16(e, 300));
-        }
-        let windows: Vec<LimitWindow> = js::arr(v.get("windows"))
-            .iter()
-            .filter_map(|w| {
-                let used = w.get("used_pct").and_then(Value::as_f64).filter(|x| x.is_finite())?;
-                Some(LimitWindow {
-                    mins: w.get("mins").and_then(Value::as_i64).filter(|m| *m > 0),
-                    used_pct: used.clamp(0.0, 1000.0),
-                    resets_at: w.get("resets_at").and_then(Value::as_i64).filter(|t| *t > 0),
-                })
-            })
-            .collect();
-        let empty = windows.is_empty();
-        return Limits::Ok { windows, empty, version: v.get("version").and_then(Value::as_str).map(str::to_string) };
+fn parse(v: &Value) -> Limits {
+    let invalid = || Limits::Error("invalid_native_limits_report".into());
+    if v["schema"] != "katala_codex_limits.v1" || v["implementation"] != "rust" || !v["version"].is_string() {
+        return invalid();
     }
-    match ai_sessions::parse(r) {
-        ai_sessions::Fetched::NoPython(m) => Limits::NoPython(m),
-        ai_sessions::Fetched::Error(e) => Limits::Error(e),
-        ai_sessions::Fetched::Ok(_) => Limits::Error("残り枠の結果が無い".into()),
+    let (Some(codex), Some(empty), Some(window_rows)) = (v["codex"].as_bool(), v["empty"].as_bool(), v["windows"].as_array()) else { return invalid() };
+    if window_rows.len() > 2 {
+        return invalid();
     }
+    if let Some(error) = v["error"].as_str() {
+        if !codex || empty || !window_rows.is_empty() || !tune_codex_limits::ERRORS.contains(&error) {
+            return invalid();
+        }
+        return Limits::Error(error.into());
+    }
+    if !v["error"].is_null() || empty != (codex && window_rows.is_empty()) {
+        return invalid();
+    }
+    if !codex {
+        return if window_rows.is_empty() { Limits::NoCodex } else { invalid() };
+    }
+    let mut windows = Vec::new();
+    for w in window_rows {
+        let (Some(used), Some(mins), Some(reset)) = (w["used_pct"].as_f64().filter(|n| n.is_finite()), w.get("mins"), w.get("resets_at")) else {
+            return invalid();
+        };
+        if !(mins.is_null() || mins.is_i64()) || !(reset.is_null() || reset.is_i64()) {
+            return invalid();
+        }
+        windows.push(LimitWindow { mins: mins.as_i64().filter(|m| *m > 0), used_pct: used.clamp(0.0, 1000.0), resets_at: reset.as_i64().filter(|t| *t > 0) });
+    }
+    Limits::Ok { windows, empty, version: v["version"].as_str().map(str::to_owned) }
 }
 
-/// 1台に問い合わせる
+/// The normal scheduling gate is shared by manual and periodic entry points.
 pub async fn fetch(node: &Node) -> Limits {
-    let r = ai_sessions::run_python(node, LIMITS_PROBE, TIMEOUT).await;
-    parse(&r)
-}
-
-/// 調査スクリプトの版
-pub fn probe_version() -> Option<String> {
-    ai_sessions::script_const(LIMITS_PROBE, "KT_VERSION")
+    if !enabled(node) {
+        return Limits::Error("limits_collection_disabled".into());
+    }
+    if node.local {
+        return parse(&tune_codex_limits::collect().await);
+    }
+    let remote = if node.is_mac() {
+        "exec ~/.katala-tune/bin/tune codex-limits-local".into()
+    } else if collect::remote_shell(node) == collect::RemoteShell::PowerShell {
+        let script = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; if (!(Test-Path -LiteralPath $p -PathType Leaf)) {exit 127}; & $p codex-limits; exit $LASTEXITCODE"#;
+        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", crate::logs::base64(&bytes))
+    } else {
+        format!("exec {} codex-limits", crate::live::NATIVE_REMOTE)
+    };
+    if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
+        return Limits::Error(refusal.token().into());
+    }
+    let result = collect::run_bounded("ssh", &collect::node_ssh_args(node, &remote), b"", TIMEOUT, 64 * 1024, 16 * 1024).await;
+    if result.timed_out || result.output_limited {
+        return Limits::Error("limits_transport_failed".into());
+    }
+    let output = String::from_utf8(result.stdout).unwrap_or_default();
+    let error = String::from_utf8(result.stderr).unwrap_or_default();
+    if matches!(result.code, Some(2 | 126 | 127)) || (output.trim().is_empty() && error.trim_start().starts_with("使い方: tune")) {
+        return Limits::Error("native_limits_update_required".into());
+    }
+    if result.code != Some(0) {
+        return Limits::Error("limits_transport_failed".into());
+    }
+    collect::last_json_line(&output).as_ref().map(parse).unwrap_or_else(|| Limits::Error("invalid_native_limits_report".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai_sessions::NO_PYTHON;
     use serde_json::json;
 
-    fn out(s: &str) -> RunResult {
-        RunResult { code: Some(0), out: s.into(), err: String::new() }
-    }
-
     #[test]
-    fn parses_windows_by_length_and_drops_other_fields() {
-        let r = out(&json!({ "codex": true, "windows": [
-            { "mins": 300, "used_pct": 12.5, "resets_at": 1_900_000_000, "plan": "x" },
-            { "mins": null, "used_pct": 3, "resets_at": null },
-            { "mins": 10080, "used_pct": "bad" }
-        ], "error": null })
-        .to_string());
-        let Limits::Ok { windows, empty, .. } = parse(&r) else { panic!() };
-        assert!(!empty);
-        assert_eq!(
-            windows,
-            vec![LimitWindow { mins: Some(300), used_pct: 12.5, resets_at: Some(1_900_000_000) }, LimitWindow { mins: None, used_pct: 3.0, resets_at: None }]
-        );
-    }
-
-    #[test]
-    fn outcomes() {
-        assert_eq!(parse(&out("{\"codex\":false,\"windows\":[]}")), Limits::NoCodex);
-        assert_eq!(parse(&out("{\"codex\":true,\"windows\":[],\"empty\":true,\"error\":null}")).state(), "empty");
-        assert!(
-            matches!(parse(&out("{\"codex\":true,\"windows\":[],\"error\":\"chatgpt authentication required to read rate limits\"}")), Limits::Error(e) if e.contains("authentication"))
-        );
-        assert!(matches!(parse(&out(&format!("{NO_PYTHON}\n"))), Limits::NoPython(_)));
-        let ssh = RunResult { code: Some(255), out: String::new(), err: "ssh: connect to host x port 22: Operation timed out".into() };
-        assert!(matches!(parse(&ssh), Limits::Error(_)));
+    fn rejects_unknown_errors_and_malformed_windows() {
+        let mut v = json!({"schema":"katala_codex_limits.v1","implementation":"rust","version":"fixture","codex":true,"empty":false,"windows":[{"used_pct":22.5,"mins":300,"resets_at":null}],"error":null});
+        assert_eq!(parse(&v).state(), "ok");
+        v["windows"][0]["used_pct"] = json!("invalid");
+        assert_eq!(parse(&v).state(), "error");
+        v["windows"] = json!([]);
+        v["error"] = json!("fixture private details");
+        assert_eq!(parse(&v), Limits::Error("invalid_native_limits_report".into()));
+        v["error"] = Value::Null;
+        v["empty"] = json!(true);
+        assert_eq!(parse(&v).state(), "empty");
+        v["codex"] = json!(false);
+        v["empty"] = json!(false);
+        assert_eq!(parse(&v).state(), "no_codex");
     }
 
     #[test]
@@ -149,14 +159,5 @@ mod tests {
         assert!(enabled(&n(json!({ "id": "s", "alias": "s", "os": "windows", "shared": true, "codex_limits": true }))));
         assert!(!enabled(&n(json!({ "id": "a", "alias": "a", "os": "macos", "ai_sessions": false }))));
         assert!(!enabled(&n(json!({ "id": "a", "alias": "a", "os": "macos", "codex_limits": false }))));
-    }
-
-    #[test]
-    fn probe_has_a_version_and_reads_no_credentials() {
-        assert!(probe_version().is_some());
-        // 認証情報のファイルを開かない（Codex に任せる）
-        for bad in ["auth.json", "cookie", "Cookie", "access_token", "refresh_token"] {
-            assert!(!LIMITS_PROBE.lines().filter(|l| !l.trim_start().starts_with('#')).any(|l| l.contains(bad)), "{bad}");
-        }
     }
 }
