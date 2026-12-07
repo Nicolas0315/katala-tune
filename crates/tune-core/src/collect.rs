@@ -870,8 +870,7 @@ fn read_into_buffer<R: AsyncRead + Unpin + Send + 'static>(pipe: Option<R>) -> (
 
 /// 出力の最後の JSON 行（`{` で始まる行を後ろから読めるまで）
 pub fn last_json_line(text: &str) -> Option<Value> {
-    let lines: Vec<&str> = text.split('\n').map(|l| js::trim(l.strip_suffix('\r').unwrap_or(l))).filter(|l| l.starts_with('{')).collect();
-    lines.iter().rev().find_map(|l| serde_json::from_str(l).ok())
+    text.rsplit('\n').map(|l| js::trim(l.strip_suffix('\r').unwrap_or(l))).filter(|l| l.starts_with('{')).find_map(|l| serde_json::from_str(l).ok())
 }
 
 /// この機体（アプリを動かしている機体）でのコマンド実行
