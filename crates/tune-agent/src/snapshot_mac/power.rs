@@ -1,6 +1,6 @@
 //! Snapshot power metadata and optional macmon samples. Live GPU memory uses the same adapter schema.
-use super::{py_round, run, sysctl, text};
-use crate::sample_mac::{fill_gpu, macmon_path};
+use super::{py_round, run, text};
+use crate::sample_mac::{fill_gpu, macmon_path, sysctl};
 use serde_json::{Value, json};
 use std::time::Duration;
 
