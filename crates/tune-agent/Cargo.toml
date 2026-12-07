@@ -13,6 +13,7 @@ name = "tune-agent"
 path = "src/main.rs"
 
 [dependencies]
+tune-codex-limits.workspace = true
 tune-link.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }

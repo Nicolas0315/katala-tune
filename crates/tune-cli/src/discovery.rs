@@ -191,6 +191,14 @@ const COMMANDS: &[Command] = &[
         notes: "指定ファイルを読む。台帳・DBは開かない。",
     },
     Command {
+        name: "codex-limits-local",
+        arguments: &[],
+        summary: "この機体のCodex残量の窓を読み取り",
+        format: "json",
+        effects: 0,
+        notes: "Codex app-server の標準入出力で照会する。Tuneの台帳・DBは開かない。",
+    },
+    Command {
         name: "inventory",
         arguments: &["[node ...]"],
         summary: "道具の棚卸しを DB に保存",

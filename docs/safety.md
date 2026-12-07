@@ -121,7 +121,7 @@ CPU 使用率・実行ファイル名・同名プロセス数だけでは、不�
 
 ## Codex の残り枠
 
-- `probes/codex_limits.py` は各機体で `codex app-server` を起動して `account/rateLimits/read` を問い合わせ、窓の長さ・使用率・リセット時刻だけを出す。認証は Codex が持ち、Tune は Cookie・トークン・auth.json を読まない（`crates/tune-core/src/codex_limits.rs` のテストで、調査スクリプトが認証のファイルに触れないことを確かめている）。このスクリプト自身は機体に何も書かない（Codex が自分の認証を更新するなど、Codex 自身の動きはある）
+- Rust の残量コレクター は各機体で `codex app-server` を起動して `account/rateLimits/read` を問い合わせ、窓の長さ・使用率・リセット時刻だけを出す。認証は Codex が持ち、Tune は Cookie・トークン・auth.json を読まない（CLIの固定fixture試験で、送るRPCと返す窓を確認する）。このコレクター自身は機体に何も書かない（Codex が自分の認証を更新するなど、Codex 自身の動きはある）
 - 呼ぶのは AI の取り込みのとき（既定 30 分ごと）だけ。**共用機では呼ばない**（`ai_sessions: true` と書いた共用機でも。呼ぶなら `"codex_limits": true`）
 - テストは偽の codex（標準入出力で同じ受け答えをするスクリプト）で行い、本物の codex は呼ばない
 

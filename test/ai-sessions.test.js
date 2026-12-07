@@ -363,7 +363,7 @@ test('AI セッション: 検算モードは区間を読み直して指紋だけ
 
 // ---- Codex の残り枠（probes/codex_limits.py）。偽の codex で app-server の受け答えを確かめる ----
 
-const LIMITS = fs.readFileSync(path.join(__dirname, '..', 'probes', 'codex_limits.py'), 'utf8');
+const LIMITS = fs.readFileSync(path.join(__dirname, 'fixtures/reference/codex_limits.py'), 'utf8');
 
 function fakeCodex(mode) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kt-codex-'));
