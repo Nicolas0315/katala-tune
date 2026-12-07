@@ -56,6 +56,7 @@ mod e2e;
 mod specs;
 mod storage;
 mod topology_native;
+mod topology_posix;
 mod topology_reader;
 mod windows_action;
 mod windows_probe;
@@ -393,6 +394,9 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = discovery::run(&args) {
         return code;
+    }
+    if args.first().is_some_and(|cmd| cmd == "topology-posix-reader") {
+        return topology_posix::main(&args[1..], started);
     }
     if args.first().is_some_and(|cmd| cmd == "topology-reader") {
         return topology_reader::main(&args[1..], started);

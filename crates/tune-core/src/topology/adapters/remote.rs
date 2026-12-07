@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-pub const POSIX_PROBE: &str = include_str!("../../../../../probes/topology_posix.py");
+pub const POSIX_READER: &str = "exec ~/.katala-tune/bin/tune topology-posix-reader --budget-ms";
 pub const WINDOWS_PROBE: &str = include_str!("../../../../../probes/topology_win.ps1");
 
 /// Existing Windows bootstrap pattern: consume exactly the bounded script bytes, without waiting for EOF.
@@ -63,7 +63,7 @@ pub struct RemoteRequest {
     pub roots: Vec<String>,
     pub configs: Vec<Value>,
     pub source_allowlist: Option<Vec<RemoteSourceCheckout>>,
-    pub python_program: String,
+    pub posix_reader: String,
     pub windows_reader_program: Option<String>,
     pub git_program: Option<String>,
     pub observed_at_ms: i64,
@@ -233,8 +233,11 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
     let mut failed = empty_capture(request);
     let alias_ok =
         !request.alias.is_empty() && !request.alias.starts_with('-') && request.alias.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    let python_ok = request.python_program.starts_with('/') && request.python_program.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b));
-    if !alias_ok || (request.platform == RemotePlatform::Posix && !python_ok) {
+    // Existing ledgers explicitly selected an absolute interpreter. Keep that
+    // previous opt-in as a compatibility marker without executing its value.
+    let selected = request.posix_reader == "managed"
+        || (request.posix_reader.starts_with('/') && request.posix_reader.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)));
+    if !alias_ok || (request.platform == RemotePlatform::Posix && !selected) {
         failed.failures.push(Failure::new(FailureCode::Unsupported, "invalid existing SSH surface or roots"));
         return failed;
     }
@@ -250,11 +253,7 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
     }
     let mut reader_binding = None;
     let (command, stdin) = if request.platform == RemotePlatform::Posix {
-        let encoded_config = crate::logs::base64(&serialized);
-        (
-            format!("exec {} -B -", request.python_program),
-            format!("import base64,json\nCONFIG=json.loads(base64.b64decode(\"{encoded_config}\"))\n{POSIX_PROBE}").into_bytes(),
-        )
+        (format!("{POSIX_READER} {}", request.limits.remote_timeout_seconds.saturating_mul(1000)), serialized)
     } else {
         use super::windows_reader::{ReaderRequest, encode_request, fresh_nonce, valid_program_path};
         let Some(program) = request.windows_reader_program.as_deref().filter(|p| valid_program_path(p)) else {
@@ -302,6 +301,20 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
         request.limits.stdout_bytes
     };
     let output = runner.run("ssh", &args, &stdin, Duration::from_secs(request.limits.remote_timeout_seconds), stdout_limit, request.limits.stderr_bytes).await;
+    if request.platform == RemotePlatform::Posix && !output.spawn_failed && !output.timed_out && !output.output_limited {
+        let error = match output.code {
+            Some(2 | 126 | 127) => Some((FailureCode::ToolMissing, "managed POSIX reader requires update")),
+            Some(65) => Some((FailureCode::PermissionDenied, "approved checkout or manifest unavailable")),
+            Some(75) => Some((FailureCode::LimitReached, "approved selection exceeds reader budget")),
+            Some(77) => Some((FailureCode::PermissionDenied, "reader policy or target identity mismatch")),
+            Some(124) => Some((FailureCode::Timeout, "POSIX reader timed out")),
+            _ => None,
+        };
+        if let Some((code, message)) = error {
+            failed.failures.push(Failure::new(code, message));
+            return failed;
+        }
+    }
     if let Some(failure) = failure_from_process(&output) {
         failed.failures.push(failure);
         return failed;

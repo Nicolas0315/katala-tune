@@ -14,12 +14,13 @@ use tune_core::{
             CommandFuture, CommandRunner,
             github::{GithubCache, GithubCacheEntry, GithubRequest, collect_github_with, repository_scope},
             remote::{
-                POSIX_PROBE, RemotePlatform, RemoteRequest, RemoteRuntimeKind, RemoteSourceCheckout, RemoteSourceManifest, WINDOWS_PROBE, collect_remote_with,
+                POSIX_READER, RemotePlatform, RemoteRequest, RemoteRuntimeKind, RemoteSourceCheckout, RemoteSourceManifest, WINDOWS_PROBE, collect_remote_with,
                 identity_hash, source_root_fingerprint,
             },
         },
     },
 };
+const POSIX_PROBE: &str = include_str!("../../../test/fixtures/reference/topology_posix.py");
 type TransportCall = (String, Vec<String>, Vec<u8>);
 
 struct Fake {
@@ -92,7 +93,7 @@ fn remote() -> RemoteRequest {
                 sha256: tune_core::db::sha256_hex(b"{\"name\":\"example-package\"}"),
             }],
         }]),
-        python_program: "/usr/bin/python3".into(),
+        posix_reader: "/usr/bin/python3".into(),
         windows_reader_program: None,
         git_program: None,
         observed_at_ms: 1000,
@@ -351,13 +352,13 @@ async fn remote_payload_is_stdin_strict_and_redacts_metadata() {
     assert_eq!(calls[0].0, "ssh");
     assert!(calls[0].1.contains(&"StrictHostKeyChecking=yes".into()));
     assert!(calls[0].1.contains(&"BatchMode=yes".into()));
-    assert!(calls[0].1.last().unwrap().starts_with("exec /usr/bin/python3 -B -"));
+    assert!(calls[0].1.last().unwrap().starts_with(POSIX_READER));
     let args = calls[0].1.join(" ");
     assert!(!args.contains(&request.roots[0]));
     assert!(!args.contains("wsl.exe"));
-    let script = String::from_utf8_lossy(&calls[0].2);
-    assert!(script.contains("GIT_NO_LAZY_FETCH"));
-    assert!(!script.contains("open(path, \"w\")"));
+    let data: Value = serde_json::from_slice(&calls[0].2).unwrap();
+    assert_eq!(data["roots"][0], request.roots[0]);
+    assert!(data["source_allowlist"].is_array());
 }
 #[tokio::test]
 async fn remote_rejects_identity_scope_nul_hash_and_unsafe_alias() {
@@ -739,7 +740,7 @@ async fn approved_remote_smoke_receipts() {
             roots: item["roots"].as_array().unwrap().iter().map(|value| value.as_str().unwrap().to_owned()).collect(),
             configs: vec![],
             source_allowlist: item.get("source_allowlist").cloned().and_then(|value| serde_json::from_value(value).ok()),
-            python_program: "/usr/bin/python3".into(),
+            posix_reader: "/usr/bin/python3".into(),
             windows_reader_program: item.get("windows_reader_program").and_then(Value::as_str).map(str::to_owned),
             git_program: item.get("git_program").and_then(Value::as_str).map(str::to_owned),
             observed_at_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64,
@@ -747,7 +748,7 @@ async fn approved_remote_smoke_receipts() {
         };
         let started = std::time::Instant::now();
         let capture = collect_remote(&request).await;
-        receipts.push(json!({"schema":"topology_adapter_live_receipt.v1","scope_id":request.scope_id,"observed_at_ms":request.observed_at_ms,"duration_ms":started.elapsed().as_millis(),"identity_matches":capture.target_identity==request.expected_identity_hash,"target_identity":capture.target_identity,"limits":capture.limits,"repositories":capture.repositories.len(),"manifests":capture.repositories.iter().map(|repo|repo.manifests.len()).sum::<usize>(),"counters":capture.counters,"failures":capture.failures,"probe_sha256":tune_core::db::sha256_hex(if request.platform==RemotePlatform::Windows { WINDOWS_PROBE.as_bytes() } else { POSIX_PROBE.as_bytes() }),"raw_content_persisted":false,"transport":"existing_strict_ssh_stdin"}));
+        receipts.push(json!({"schema":"topology_adapter_live_receipt.v1","scope_id":request.scope_id,"observed_at_ms":request.observed_at_ms,"duration_ms":started.elapsed().as_millis(),"identity_matches":capture.target_identity==request.expected_identity_hash,"target_identity":capture.target_identity,"limits":capture.limits,"repositories":capture.repositories.len(),"manifests":capture.repositories.iter().map(|repo|repo.manifests.len()).sum::<usize>(),"counters":capture.counters,"failures":capture.failures,"probe_sha256":(request.platform==RemotePlatform::Windows).then(||tune_core::db::sha256_hex(WINDOWS_PROBE.as_bytes())),"managed_reader_command":(request.platform==RemotePlatform::Posix).then_some("topology-posix-reader"),"raw_content_persisted":false,"transport":"existing_strict_ssh_stdin"}));
     }
     std::fs::write(output, serde_json::to_vec_pretty(&receipts).unwrap()).unwrap();
     assert!(

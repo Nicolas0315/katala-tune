@@ -14,6 +14,8 @@ const GIT_BYTES: usize = 8192;
 pub(crate) const MAX_GIT_CHILDREN: usize = 4094;
 const MAX_PATH_BYTES: usize = 4096;
 
+#[cfg(unix)]
+pub mod posix;
 #[cfg(windows)]
 pub mod windows;
 
@@ -52,6 +54,7 @@ pub struct GitCommand {
     directory: String,
     operation: GitOperation,
     environment: Vec<(OsString, OsString)>,
+    platform: RemotePlatform,
     deadline: Instant,
     stdout_limit: usize,
     stderr_limit: usize,
@@ -80,7 +83,13 @@ impl GitCommand {
         self.stderr_limit
     }
     pub fn arguments(&self) -> Vec<&'static str> {
-        let mut args = vec!["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL"];
+        let mut args = vec![
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            if self.platform == RemotePlatform::Windows { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" },
+        ];
         args.extend(match self.operation {
             GitOperation::GitDir => &["rev-parse", "--absolute-git-dir"][..],
             GitOperation::CommonDir => &["rev-parse", "--path-format=absolute", "--git-common-dir"][..],
@@ -155,9 +164,8 @@ fn kind(path: &str) -> Option<&'static str> {
 /// The return value counts conservative filesystem path checks, not enumeration.
 fn preflight(request: &RemoteRequest, deadline: Instant) -> Result<usize, NativeReaderError> {
     time_left(deadline)?;
-    if request.platform != RemotePlatform::Windows
-        || request.expected_runtime != RemoteRuntimeKind::Native
-        || request.expected_distro.is_some()
+    let windows = request.platform == RemotePlatform::Windows;
+    if (windows && (request.expected_runtime != RemoteRuntimeKind::Native || request.expected_distro.is_some()))
         || request.cursor.is_some()
         || !request.configs.is_empty()
     {
@@ -167,10 +175,20 @@ fn preflight(request: &RemoteRequest, deadline: Instant) -> Result<usize, Native
         || request.scope_id.len() > 512
         || request.scope_id.chars().any(char::is_control)
         || request.observed_at_ms <= 0
-        || !request.expected_identity_hash.as_deref().is_some_and(remote::hash)
-        || !request.git_program.as_deref().is_some_and(super::windows_reader::valid_program_path)
+        || (windows && request.expected_identity_hash.is_none())
+        || request.expected_identity_hash.as_deref().is_some_and(|h| !remote::hash(h))
+        || !request.git_program.as_deref().is_some_and(|p| {
+            if windows {
+                super::windows_reader::valid_program_path(p)
+            } else {
+                matches!(p, "/usr/bin/git" | "/usr/local/bin/git" | "/opt/homebrew/bin/git" | "/bin/git")
+            }
+        })
         || request.roots.len() > 128
-        || !request.roots.iter().all(|root| root_ok(root))
+        || !request
+            .roots
+            .iter()
+            .all(|root| if windows { root_ok(root) } else { root.starts_with('/') && root.len() <= MAX_PATH_BYTES && !root.chars().any(char::is_control) })
     {
         return Err(NativeReaderError::Policy);
     }
@@ -197,10 +215,14 @@ fn preflight(request: &RemoteRequest, deadline: Instant) -> Result<usize, Native
     for checkout in policy {
         time_left(deadline)?;
         let root = &request.roots[checkout.root_index];
-        if !relative_ok(&checkout.relative_path, true)
+        if (!windows && checkout.relative_path.split('/').any(super::local::is_skipped_directory))
+            || (windows && !relative_ok(&checkout.relative_path, true))
             || parts(&checkout.relative_path) > request.limits.depth
             || joined(root, &checkout.relative_path).len() > MAX_PATH_BYTES
-            || !checkouts.insert((remote::source_root_fingerprint(root, RemotePlatform::Windows), checkout.relative_path.to_lowercase()))
+            || !checkouts.insert((
+                remote::source_root_fingerprint(root, request.platform),
+                if windows { checkout.relative_path.to_lowercase() } else { checkout.relative_path.clone() },
+            ))
         {
             return Err(NativeReaderError::Policy);
         }
@@ -211,9 +233,13 @@ fn preflight(request: &RemoteRequest, deadline: Instant) -> Result<usize, Native
             time_left(deadline)?;
             let selected_path =
                 if checkout.relative_path == "." { file.relative_path.clone() } else { format!("{}/{}", checkout.relative_path, file.relative_path) };
-            if !relative_ok(&file.relative_path, false)
+            if (!windows && file.relative_path.split('/').any(super::local::is_skipped_directory))
+                || (windows && !relative_ok(&file.relative_path, false))
                 || parts(&selected_path).saturating_sub(1) > request.limits.depth
-                || !selected.insert((remote::source_root_fingerprint(root, RemotePlatform::Windows), selected_path.to_lowercase()))
+                || !selected.insert((
+                    remote::source_root_fingerprint(root, request.platform),
+                    if windows { selected_path.to_lowercase() } else { selected_path.clone() },
+                ))
             {
                 return Err(NativeReaderError::Policy);
             }
@@ -272,11 +298,26 @@ pub fn collect_with(request: &RemoteRequest, deadline: Instant, source: &dyn Sou
     let started = Instant::now();
     let entries = preflight(request, deadline)?;
     let identity = source.identity_hash()?;
-    if request.expected_identity_hash.as_deref() != Some(identity.as_str()) {
+    if request.expected_identity_hash.as_deref().is_some_and(|h| h != identity) {
         return Err(NativeReaderError::Identity);
     }
     time_left(deadline)?;
-    let env = environment(source)?;
+    let env = if request.platform == RemotePlatform::Windows {
+        environment(source)?
+    } else {
+        [
+            ("PATH", "/usr/bin:/bin"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_SYSTEM", "/dev/null"),
+            ("GIT_OPTIONAL_LOCKS", "0"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
+    };
     time_left(deadline)?;
     let mut capture = RawCapture {
         scope_id: request.scope_id.clone(),
@@ -301,6 +342,7 @@ pub fn collect_with(request: &RemoteRequest, deadline: Instant, source: &dyn Sou
                 directory: directory.clone(),
                 operation,
                 environment: env.clone(),
+                platform: request.platform,
                 deadline,
                 stdout_limit: GIT_BYTES.min(request.limits.stdout_bytes),
                 stderr_limit: GIT_BYTES.min(request.limits.stderr_bytes),
@@ -325,14 +367,18 @@ pub fn collect_with(request: &RemoteRequest, deadline: Instant, source: &dyn Sou
             return Err(NativeReaderError::Source);
         }
         let mut repo = RawRepository {
-            root_fingerprint: remote::source_root_fingerprint(root, RemotePlatform::Windows),
+            root_fingerprint: remote::source_root_fingerprint(root, request.platform),
             relative_path: approved.relative_path.clone(),
             git: RawGitMetadata {
                 origin: normalize_git_origin(&origin),
                 head: Some(head.clone()),
                 git_dir: Some(crate::db::sha256_hex(git_dir.as_bytes())),
                 common_dir: Some(crate::db::sha256_hex(common_dir.as_bytes())),
-                is_worktree: git_dir.to_lowercase() != common_dir.to_lowercase(),
+                is_worktree: if request.platform == RemotePlatform::Windows {
+                    git_dir.to_lowercase() != common_dir.to_lowercase()
+                } else {
+                    git_dir != common_dir
+                },
             },
             manifests: vec![],
             configs: vec![],
@@ -381,6 +427,7 @@ pub fn collect_with(request: &RemoteRequest, deadline: Instant, source: &dyn Sou
             directory: joined(&request.roots[approved.root_index], &approved.relative_path),
             operation: GitOperation::Head,
             environment: env.clone(),
+            platform: request.platform,
             deadline,
             stdout_limit: GIT_BYTES.min(request.limits.stdout_bytes),
             stderr_limit: GIT_BYTES.min(request.limits.stderr_bytes),
