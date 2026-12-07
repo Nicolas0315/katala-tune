@@ -137,6 +137,41 @@ fn hub(engine: &Engine) {
     engine.with_db(|d| d.set_meta("monitor", &json!({"enabled":true,"hub":"a"}))).unwrap();
 }
 #[tokio::test]
+async fn future_receipts_do_not_suppress_either_monitor_or_supply_dashboard_values() {
+    let (engine, _live, dir) = fixture();
+    hub(&engine);
+    let now = now_ms();
+    let settings = Settings { enabled: true, hub: Some("a".into()) };
+    for (offset, collect) in [(1, true), (0, false), (-HUB_STALE_MS, false), (-HUB_STALE_MS - 1, true)] {
+        engine.with_db(|d| d.set_meta("hubPull", &json!({"ok":true,"at":now+offset,"fresh":true,"snapshot_fresh":true}))).unwrap();
+        assert_eq!(engine.with_db(|d| Ok(should_collect(d, now))).unwrap(), collect);
+        assert_eq!(engine.with_db(|d| Ok(hub_analysis_fresh(d, now))).unwrap(), !collect);
+        assert_eq!(controlled_collect(&engine, &settings, now).unwrap(), collect);
+    }
+    for key in ["hub_at", "freshest_minute"] {
+        let mut receipt = json!({"ok":true,"at":now,"fresh":true});
+        receipt[key] = json!(now + 1);
+        engine.with_db(|d| d.set_meta("hubPull", &receipt)).unwrap();
+        assert!(engine.with_db(|d| Ok(should_collect(d, now))).unwrap());
+        assert!(controlled_collect(&engine, &settings, now).unwrap());
+    }
+    let row = |minute, cpu| MinuteRow { node_id: "a".into(), minute, n: 1, v: json!({"cpu":[cpu,cpu]}), src: None };
+    let future = now + 60_000;
+    engine.with_db(|d| d.add_metrics(&[row(future, 99)])).unwrap();
+    let only_future = dashboard(&engine, None, 60).unwrap();
+    assert!(only_future["nodes"][0]["latest"].is_null());
+    assert_eq!(only_future["nodes"][0]["future_minute"], future);
+    engine.with_db(|d| d.add_metrics(&[row(now - 1000, 12)])).unwrap();
+    let report = dashboard(&engine, None, 60).unwrap();
+    assert_eq!(report["nodes"][0]["latest"]["v"]["cpu"], json!([12, 12]));
+    assert_eq!(report["nodes"][0]["future_minute"], future);
+    assert!(report["nodes"][0]["series"]["cpu"].as_array().unwrap().iter().all(|v| v.as_f64() != Some(99.0)));
+    assert_eq!(engine.with_db(|d| d.metrics(None, 0, i64::MAX)).unwrap().len(), 2);
+    drop(engine);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn controlled_fresh_hub_does_not_start_local_then_stale_and_db_error_transition() {
     let (engine, live, dir) = fixture();
     hub(&engine);

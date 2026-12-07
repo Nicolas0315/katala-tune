@@ -34,23 +34,26 @@ pub fn load_saved(engine: &Engine, minutes: i64) -> Result<DashboardView, String
 
 struct CurrentValues<'a> {
     live: Option<&'a Value>,
-    saved_time_label: &'static str,
+    saved: &'a Value,
+    future_minute: Option<i64>,
     values: Value,
     at: Option<i64>,
     source: &'static str,
 }
 
-fn current_values<'a>(node: &DashboardNode, brief: Option<&'a Value>, now: i64) -> CurrentValues<'a> {
+fn current_values<'a>(node: &'a DashboardNode, brief: Option<&'a Value>, now: i64) -> CurrentValues<'a> {
     let latest = &node.saved["latest"];
-    let at = latest["minute"].as_i64();
-    let saved_time_label = if at.is_some_and(|t| t > now) { "保存時刻異常（未来）" } else { "保存時刻" };
+    let minute = latest["minute"].as_i64();
+    let future_minute = node.saved["future_minute"].as_i64().or(minute).filter(|t| *t > now);
+    let at = minute.filter(|t| *t <= now);
+    let saved = if at.is_some() { latest } else { &Value::Null };
     if let Some(point) = brief.and_then(|b| b.get("point"))
         && let Some(t) = point["t"].as_i64()
         && (0..=10_000).contains(&now.saturating_sub(t))
     {
-        return CurrentValues { live: brief, saved_time_label, values: point.clone(), at: Some(t), source: "Live（10秒以内）" };
+        return CurrentValues { live: brief, saved, future_minute, values: point.clone(), at: Some(t), source: "Live（10秒以内）" };
     }
-    let values = latest["v"]
+    let values = saved["v"]
         .as_object()
         .map(|v| {
             v.iter()
@@ -69,7 +72,7 @@ fn current_values<'a>(node: &DashboardNode, brief: Option<&'a Value>, now: i64) 
         Some(t) if now.saturating_sub(t) > 180_000 => "古い保存分平均（温度は最大）",
         _ => "保存分平均（温度は最大）",
     };
-    CurrentValues { live: None, saved_time_label, values: Value::Object(values), at, source }
+    CurrentValues { live: None, saved, future_minute, values: Value::Object(values), at, source }
 }
 
 // Rendering reads only the shared Live memory. It never starts or renews a stream.
@@ -150,6 +153,16 @@ pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bo
                 if node.observation.at_ms.is_some_and(|t| now.saturating_sub(t) > 7_200_000) { "古い分析（2時間超）" } else { "保存済み分析" }
             ),
         };
+        let mut saved_time = format!("保存時刻 {}", crate::panels::time(&current.saved["minute"]));
+        if let Some(future) = current.future_minute {
+            let warning = format!("保存時刻異常（未来） {}", crate::panels::time(&future.into()));
+            if current.saved.is_null() {
+                saved_time = warning;
+            } else {
+                saved_time.push_str(" · ");
+                saved_time.push_str(&warning);
+            }
+        }
         let mut card = div()
             .p_4()
             .rounded_lg()
@@ -162,12 +175,11 @@ pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bo
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{} · {}", node.observation.id, node.observation.os)))
             .child(div().text_sm().text_color(palette::muted()).child(observation))
             .child(div().text_xs().text_color(palette::muted()).child(format!(
-                "{} · 値の時刻 {} · 保存元 {} · {} {}",
+                "{} · 値の時刻 {} · 保存元 {} · {}",
                 current.source,
                 crate::panels::time(&current.at.into()),
-                text(&node.saved["latest"]["src"]),
-                current.saved_time_label,
-                crate::panels::time(&node.saved["latest"]["minute"])
+                text(&current.saved["src"]),
+                saved_time
             )));
         let mut metrics = div().flex().flex_wrap().gap_2();
         for (key, label, unit) in [
@@ -247,7 +259,7 @@ pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bo
                         number(&p[if key == "top_cpu" { "cpu" } else { "mem_mb" }], unit)
                     )));
                 }
-            } else if let Some(top) = node.saved["latest"]["v"][key].as_array() {
+            } else if let Some(top) = current.saved["v"][key].as_array() {
                 card = card.child(div().text_xs().child(format!("保存{label} · {} {}", text(&top[0]), number(&top[1], unit))));
             }
         }
@@ -487,14 +499,16 @@ mod tests {
             let selected = current_values(&node, Some(&brief), now);
             assert_eq!(selected.live.is_some(), live);
             assert_eq!(selected.values["cpu"], if live { 7 } else { 45 });
-            assert_eq!(selected.saved_time_label, "保存時刻");
+            assert_eq!(selected.future_minute, None);
         }
         assert_eq!(current_values(&node, None, now + 180_000).source, "保存分平均（温度は最大）");
         assert_eq!(current_values(&node, None, now + 180_001).source, "古い保存分平均（温度は最大）");
         node.saved["latest"]["minute"] = json!(now + 1);
         for brief in [None, Some(&brief)] {
             let selected = current_values(&node, brief, now);
-            assert_eq!(selected.saved_time_label, "保存時刻異常（未来）");
+            assert_eq!(selected.future_minute, Some(now + 1));
+            assert!(selected.saved.is_null());
+            assert_eq!(selected.values["cpu"], if brief.is_some() { json!(7) } else { Value::Null });
             assert_eq!(selected.live.is_some(), brief.is_some());
         }
     }
