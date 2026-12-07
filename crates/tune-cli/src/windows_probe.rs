@@ -42,7 +42,7 @@ fn arguments(args: &[String]) -> Option<(String, bool, bool, bool)> {
 /// declaration's scope; wrapping the script in another `param` block makes a
 /// PowerShell payload invalid.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn powershell_payload(benchmark: bool, network: bool, observe_wsl: bool, volumes: &tune_windows_metrics::volumes::Volumes) -> Option<String> {
+fn powershell_payload(benchmark: bool, network: bool, observe_wsl: bool, volumes: &tune_windows_metrics::snapshot_wmi::Report) -> Option<String> {
     let stored = std::str::from_utf8(tune_core::collect::WIN_PROBE).ok()?;
     // PS5.1 needs a BOM when reading the .ps1 file, but ScriptBlock::Create
     // receives decoded text: a leading U+FEFF becomes a command before the
@@ -136,7 +136,7 @@ fn run_once(sha256: String, benchmark: bool, network: bool, observe_wsl: bool, h
         Ok(shell) => shell,
         Err(_) => return false,
     };
-    let volumes = tune_windows_metrics::volumes::collect(backend_end.saturating_duration_since(Instant::now()));
+    let volumes = tune_windows_metrics::snapshot_wmi::collect(backend_end.saturating_duration_since(Instant::now()));
     let Some(payload) = powershell_payload(benchmark, network, observe_wsl, &volumes) else { return false };
     let Some(input) = powershell_stdin(&payload) else { return false };
     let mut command = Command::new(shell);
@@ -273,7 +273,7 @@ mod tests {
     #[test]
     fn native_os_sections_do_not_fall_back_to_powershell_cim() {
         let label = "Windows 雪 🪟 \"'$([Math]::Abs(-3))";
-        let report: tune_windows_metrics::volumes::Volumes = serde_json::from_value(serde_json::json!({
+        let report: tune_windows_metrics::snapshot_wmi::Report = serde_json::from_value(serde_json::json!({
             "complete":true,"disks":[],"os":{"label":label,"uptime_h":1.5,"commit_pct":0.0,"complete":true}
         }))
         .unwrap();
@@ -289,7 +289,7 @@ function Get-CimInstance {
 }
 $physicalMemory = "#;
         for (payload, calls, expected) in [(native.as_str(), 0, Some(label)), (absent.as_str(), 0, None), (legacy, 1, Some("Legacy 123"))] {
-            let (os_prefix, _) = payload.split_once("$cpu = Get-CimInstance").unwrap();
+            let (os_prefix, _) = payload.split_once("$nativeCpu = ").unwrap();
             let mut fixture = os_prefix.replacen("$physicalMemory = ", counter, 1);
             fixture.push_str(r#"$j=@{calls=$script:osCalls;label=$hostOs;commit=$commitPct}|ConvertTo-Json -Compress;$b=[Text.Encoding]::UTF8.GetBytes($j);[Console]::OpenStandardOutput().Write($b,0,$b.Length)"#);
             let observed = run_probe_payload(&fixture);

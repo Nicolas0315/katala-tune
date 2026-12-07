@@ -1,6 +1,7 @@
 //! Windows physical memory as visible to the OS, sampled once per snapshot.
+mod cpu_pagefile;
 mod operating_system;
-pub mod volumes;
+pub mod snapshot_wmi;
 #[cfg(windows)]
 pub mod wmi;
 
@@ -54,4 +55,9 @@ mod tests {
         assert!(bind(Some(PhysicalMemory { total_bytes: 0, available_bytes: 0 })).contains("total_gb=$null;free_gb=$null;available_pct=$null"));
         assert!(bind(None).contains("total_gb=$null;free_gb=$null;available_pct=$null"));
     }
+}
+
+// Only numeric UTF-16 units enter the generated PowerShell source.
+fn powershell_text(value: Option<&str>) -> String {
+    value.map(|s| format!("(-join [char[]]@({}))", s.encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(","))).unwrap_or_else(|| "$null".into())
 }
