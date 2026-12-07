@@ -1,4 +1,4 @@
-//! macOS のサンプラーの取得部分（sample.rs から使う）。行・値・止まり方は probes/live_mac.py と同じ:
+//! macOS のサンプラーの取得部分（sample.rs から使う）。行・値・止まり方は test/fixtures/live_mac.py と同じ:
 //!
 //! - CPU・コア: host_processor_info のコアごとの tick（user・system・idle・nice）。差は 2^32 で割った余り
 //! - メモリ: sysctl の kern.memorystatus_level（使える割合）・vm.swapusage・kern.memorystatus_vm_pressure_level
@@ -228,6 +228,14 @@ pub(super) fn sysctl<T: Copy + Default>(name: &str) -> Option<T> {
     (r == 0 && n == std::mem::size_of::<T>()).then_some(v)
 }
 
+pub fn sysctl_i32(name: &str) -> Option<i32> {
+    sysctl(name)
+}
+
+pub fn sysctl_u64(name: &str) -> Option<u64> {
+    sysctl(name)
+}
+
 // ---------------------------------------------------------------------------
 // メモリ
 // ---------------------------------------------------------------------------
@@ -251,7 +259,7 @@ pub fn pressure_name(level: i32) -> &'static str {
     }
 }
 
-pub(super) fn memory() -> Value {
+pub fn memory() -> Value {
     // 使える割合（%）。mac_probe.py の available_pct と同じ値
     let level = sysctl::<i32>("kern.memorystatus_level");
     let sw = sysctl::<XswUsage>("vm.swapusage");
@@ -277,7 +285,7 @@ fn host_port() -> u32 {
     *HOST.get_or_init(|| unsafe { mach_host_self() })
 }
 
-pub(super) async fn snapshot_cpu_busy() -> Value {
+pub async fn snapshot_cpu_busy() -> Value {
     let host = host_port();
     let Some(first) = cpu_ticks(host) else { return Value::Null };
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -731,7 +739,13 @@ pub fn macmon_metrics(data: &Value) -> Option<Map<String, Value>> {
     Some(m)
 }
 
+// Preview passes its bound data/bin to the embedded child before any sampler threads start.
+pub(super) static EMBEDDED_SENSOR_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn macmon_path() -> PathBuf {
+    if let Some(dir) = EMBEDDED_SENSOR_DIR.get() {
+        return dir.join("macmon");
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let managed = home.join(".katala-tune/bin/macmon");
     let exec = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
@@ -1442,7 +1456,7 @@ mod tests {
 
     /// live_mac.py を import して（main は動かない）、同じ入力の結果を JSON で返す
     fn python(code: &str, input: &Value) -> Value {
-        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../probes/live_mac.py");
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/live_mac.py");
         let boot = format!(
             "import importlib.util,json,sys\nspec=importlib.util.spec_from_file_location('live_mac',{script:?})\nm=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\nI=json.loads(sys.stdin.read())\n{code}"
         );

@@ -27,6 +27,7 @@ publish = false
 [workspace.dependencies]
 tune-repo-hygiene = { path = "crates/tune-repo-hygiene" }
 tune-codex-limits = { path = "crates/tune-codex-limits" }
+tune-agent = { path = "crates/tune-agent" }
 tune-core = { path = "crates/tune-core" }
 tune-volume = { path = "crates/tune-volume" }
 tune-link = { path = "crates/tune-link" }

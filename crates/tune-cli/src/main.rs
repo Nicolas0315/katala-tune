@@ -428,6 +428,8 @@ fn preview_entry() -> std::io::Result<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(target_os = "macos")]
+    tune_agent::run_local_sample_mode();
     if let Err(error) = preview_entry() {
         eprintln!("tune-preview: {error}");
         return ExitCode::FAILURE;

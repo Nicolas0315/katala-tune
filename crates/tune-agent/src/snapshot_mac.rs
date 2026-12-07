@@ -1,12 +1,12 @@
 //! Native host, load, memory and CPU utilization sections of the macOS snapshot.
 use super::{MAC_PROBE, run};
-use crate::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl};
 use serde_json::{Value, json};
 use std::{
     path::Path,
     process::ExitCode,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tune_agent::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sysctl_u64};
 
 async fn text(cmd: &str, args: &[&str]) -> String {
     run(cmd, args, None, Duration::from_secs(8)).await.out.trim().to_owned()
@@ -77,12 +77,12 @@ async fn system() -> (Value, Value, Value) {
     let boot_secs = boot.split_once("sec = ").and_then(|(_, s)| s.split(',').next()?.trim().parse::<u64>().ok());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|t| t.as_secs_f64());
     let host = json!({"hostname":gethostname::gethostname().to_string_lossy(),"os":format!("macOS {os}"),"model":model,"cpu":cpu,
-        "cores":sysctl::<i32>("hw.ncpu").unwrap_or_default(),"p_cores":sysctl::<i32>("hw.perflevel0.logicalcpu").unwrap_or_default(),
-        "e_cores":sysctl::<i32>("hw.perflevel1.logicalcpu").unwrap_or_default(),"uptime_h":boot_secs.zip(now).map(|(b,n)| py_round((n-b as f64)/3600.0,1))});
-    let page = sysctl::<u64>("hw.pagesize").filter(|n| *n > 0);
+        "cores":sysctl_i32("hw.ncpu").unwrap_or_default(),"p_cores":sysctl_i32("hw.perflevel0.logicalcpu").unwrap_or_default(),
+        "e_cores":sysctl_i32("hw.perflevel1.logicalcpu").unwrap_or_default(),"uptime_h":boot_secs.zip(now).map(|(b,n)| py_round((n-b as f64)/3600.0,1))});
+    let page = sysctl_u64("hw.pagesize").filter(|n| *n > 0);
     let gib = 1024_f64.powi(3);
     let live = memory();
-    let mem = json!({"total_gb":sysctl::<u64>("hw.memsize").map(|n| py_round(n as f64/gib,1)),
+    let mem = json!({"total_gb":sysctl_u64("hw.memsize").map(|n| py_round(n as f64/gib,1)),
         "free_gb":page_gib(&vm,"Pages free",page),"wired_gb":page_gib(&vm,"Pages wired down",page),"compressed_gb":page_gib(&vm,"Pages occupied by compressor",page),
         "available_pct":live["used_pct"].as_f64().map(|v|100.0-v),"pressure":live["pressure"].as_str().unwrap_or("unknown"),
         "swap_used_gb":live["swap_used_gb"],"swap_total_gb":live["swap_total_gb"]});
