@@ -22,7 +22,7 @@ const ANCHOR: u64 = 4096;
 const ROOTS: [(&str, &str); 2] = [("claude", ".claude/projects"), ("codex", ".codex/sessions")];
 
 fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 fn anchor(f: &mut File, end: u64, length: u64) -> io::Result<Value> {
     let n = end.min(length);
@@ -230,7 +230,7 @@ fn read_file(tool: &str, path: &Path, key: &str, state: &Value, initial: u64, ro
         digest = next;
     }
     let bookmark = anchor(f.get_mut(), pos, ANCHOR)?;
-    rec["span"] = json!({"start":off,"end":pos,"sha256":format!("{:x}",digest.finalize()),"lines":lines,"used":used,"skipped":skipped,"anchor":bookmark});
+    rec["span"] = json!({"start":off,"end":pos,"sha256":hex::encode(digest.finalize()),"lines":lines,"used":used,"skipped":skipped,"anchor":bookmark});
     if invalid > 0 {
         page.error(format!("{key}: {invalid} invalid metadata field(s); metadata unavailable"));
     }
@@ -364,7 +364,7 @@ fn verify(roots: &Roots<'_>, items: &[Value]) -> io::Result<Value> {
                 if remaining == 0 {
                     row["state"] = "ok".into();
                 }
-                row["sha256"] = format!("{:x}", digest.finalize()).into();
+                row["sha256"] = hex::encode(digest.finalize()).into();
                 row["lines"] = lines.into();
             }
         }
