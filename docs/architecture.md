@@ -12,6 +12,8 @@
 | 機体どうしの接続 | 機体鍵・ペアリング（SPAKE2）・端末間暗号化（Noise）・要求と応答。経路に依存しない（docs/connectivity.md） | `crates/tune-link` |
 | 各機体の常駐 | ペア済みの操作卓だけに読み取り専用の調査を返す。OpenTelemetry の受け口（docs/observability.md） | `crates/tune-agent` |
 
+macOS の通常のsnapshotでは、対応版の `tune-agent snapshot` がhost・load・memoryを採取し、`section_implementations` に採取元を返す。残りの項目は同梱の `mac_probe.py --native-system` が担当し、移行済み3項目を再取得しない。CLIと互換版は `benchmark:false` および `network:false` を引き継ぐ。旧版・未配備の端末は従来の完全なPython probeを使う。対応版の実行失敗はその診断の失敗として報告する。ベンチマーク有効時の計算と履歴の比較基準はまだPython版を使う。
+
 ## なぜこの組み合わせか
 
 - **軽さ**: Tauri は OS の WebView（macOS は WKWebView、Windows は WebView2）を使い、ブラウザエンジンを同梱しない。Electron 版は約 250MB で、常駐中もメモリを使い続ける

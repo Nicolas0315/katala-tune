@@ -1070,10 +1070,32 @@ pub async fn probe_node_with(runner: &dyn Runner, node: &Node) -> Value {
     let benchmark = node.get("benchmark") != Some(&Value::Bool(false));
     let observe_wsl = node.is_windows() && node.get("wsl") == Some(&Value::Bool(true));
     let res = if node.is_mac() {
-        if node.local {
-            runner.run("/usr/bin/env", &mac_probe_args(benchmark, network), Some(MAC_PROBE.as_bytes()), Duration::from_secs(90)).await
+        let deadline = Duration::from_secs(90);
+        let flags = mac_probe_flags(benchmark, network);
+        let helper = node.local.then(crate::live::local_native_command);
+        let result = if let Some(helper) = &helper {
+            let mut args = vec!["snapshot".into()];
+            args.extend_from_slice(&flags);
+            runner.run(&helper.to_string_lossy(), &args, None, deadline).await
         } else {
-            runner.run("ssh", &node_ssh_args(node, &mac_ssh_command(benchmark, network)), Some(MAC_PROBE.as_bytes()), Duration::from_secs(90)).await
+            let mut cmd = format!("exec {} snapshot", crate::live::NATIVE_REMOTE_MAC);
+            for flag in &flags {
+                cmd.push(' ');
+                cmd.push_str(flag);
+            }
+            runner.run("ssh", &node_ssh_args(node, &cmd), None, deadline).await
+        };
+        // An unknown subcommand exits before collecting. Preserve the full old probe only for those hosts.
+        let missing = matches!(result.code, Some(2 | 126 | 127)) || (result.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native));
+        if !missing {
+            result
+        } else {
+            let remaining = deadline.saturating_sub(started.elapsed());
+            if node.local {
+                runner.run("/usr/bin/env", &mac_probe_args(benchmark, network), Some(MAC_PROBE.as_bytes()), remaining).await
+            } else {
+                runner.run("ssh", &node_ssh_args(node, &mac_ssh_command(benchmark, network)), Some(MAC_PROBE.as_bytes()), remaining).await
+            }
         }
     } else {
         match crate::actions::action_helper(node) {

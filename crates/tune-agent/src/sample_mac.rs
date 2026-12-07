@@ -219,7 +219,7 @@ const CF_UTF8: u32 = 0x0800_0100;
 const CF_SINT64: c_int = 4;
 
 /// sysctlbyname で固定長の値を 1 つ読む。大きさが合わなければ None
-fn sysctl<T: Copy + Default>(name: &str) -> Option<T> {
+pub(super) fn sysctl<T: Copy + Default>(name: &str) -> Option<T> {
     let c = CString::new(name).ok()?;
     let mut v = T::default();
     let mut n = std::mem::size_of::<T>();
@@ -251,7 +251,7 @@ pub fn pressure_name(level: i32) -> &'static str {
     }
 }
 
-fn memory() -> Value {
+pub(super) fn memory() -> Value {
     // 使える割合（%）。mac_probe.py の available_pct と同じ値
     let level = sysctl::<i32>("kern.memorystatus_level");
     let sw = sysctl::<XswUsage>("vm.swapusage");
