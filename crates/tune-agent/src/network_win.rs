@@ -50,7 +50,8 @@ struct Adapters {
 
 fn adapters() -> Option<Adapters> {
     let mut bytes = 15 * 1024u32;
-    let flags = GAA_FLAG_INCLUDE_ALL_INTERFACES | GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    // The reference enumerates IP-enabled interfaces. INCLUDE_ALL_INTERFACES would also count NDIS filter layers.
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_FRIENDLY_NAME;
     for _ in 0..3 {
         if bytes == 0 || bytes > 16 * 1024 * 1024 {
             return None;
