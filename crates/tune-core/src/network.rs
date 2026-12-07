@@ -7,8 +7,6 @@ use crate::collect::{self, Runner, System};
 use crate::db::now_ms;
 use crate::nodes::Node;
 
-// Check support before any requested external traffic.
-const MAC_LAUNCH: &str = r#"helper=$1; shift; if [ -x "$helper" ] && "$helper" network-probe --supported </dev/null >/dev/null 2>&1; then exec "$helper" network-probe "$@"; fi; echo katala-mac-network:unsupported >&2; exit 78"#;
 const WIN: &[u8] = include_bytes!("../../../probes/win_network.ps1");
 const TIMEOUT: Duration = Duration::from_secs(35);
 static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -53,17 +51,18 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
     if node.get("connectivity") == Some(&Value::Bool(false)) || (!node.is_mac() && !node.is_windows()) {
         return json!({ "node_id": node.id, "at": at, "ok": false, "error": "disabled_or_unsupported" });
     }
+    let mut local_helper = None;
     let result = if node.is_mac() {
         let suffix = if active { " --probe" } else { "" };
         if node.local {
-            let helper = crate::live::local_native().unwrap_or_default();
-            let mut args = vec!["-c".into(), MAC_LAUNCH.into(), "network".into(), helper.to_string_lossy().into_owned()];
+            let helper = local_helper.insert(crate::live::local_native_command());
+            let mut args = vec!["network-probe".into()];
             if active {
                 args.push("--probe".into());
             }
-            runner.run("/bin/sh", &args, None, TIMEOUT).await
+            runner.run(&helper.to_string_lossy(), &args, None, TIMEOUT).await
         } else {
-            let command = format!("exec /bin/sh -c '{MAC_LAUNCH}' network {}{suffix}", crate::live::NATIVE_REMOTE_MAC);
+            let command = format!("exec {} network-probe{suffix}", crate::live::NATIVE_REMOTE_MAC);
             runner.run("ssh", &collect::node_ssh_args(node, &command), None, TIMEOUT).await
         }
     } else {
@@ -86,7 +85,9 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
         }
     };
     let data = (result.code == Some(0)).then(|| collect::last_json_line(&result.out).and_then(|v| sanitize(&v, node, active))).flatten();
-    let error = if node.is_mac() && result.code == Some(78) && result.err.lines().any(|line| line.trim() == "katala-mac-network:unsupported") {
+    let unsupported =
+        matches!(result.code, Some(2 | 126 | 127)) || (result.code.is_none() && local_helper.as_deref().is_some_and(crate::live::unavailable_native));
+    let error = if node.is_mac() && unsupported {
         Some("native_helper_update_required")
     } else if result.code != Some(0) {
         Some(collect::classify_failure(&result))
@@ -191,7 +192,9 @@ mod tests {
                 assert!(!r.to_string().contains("192.0.2.1"));
             }
         }
-        assert_eq!(*fake.0.lock().unwrap(), ["/bin/sh", "ssh", "powershell.exe", "ssh"]);
+        let calls = fake.0.lock().unwrap();
+        assert!(calls[0].ends_with(&crate::helpers::exe("tune-agent")));
+        assert_eq!(calls[1..], ["ssh", "powershell.exe", "ssh"]);
     }
     #[tokio::test]
     async fn missing_helper_reports_upgrade_without_transferring_or_repeating_a_probe() {
@@ -204,7 +207,7 @@ mod tests {
             fn run<'a>(&'a self, cmd: &'a str, args: &'a [String], input: Option<&'a [u8]>, timeout: Duration) -> RunFuture<'a> {
                 assert_eq!(cmd, "ssh");
                 assert!(timeout <= TIMEOUT);
-                assert!(args.last().unwrap().ends_with(" --probe"));
+                assert_eq!(args.last().unwrap(), "exec ~/.katala-tune/bin/tune-agent network-probe --probe");
                 self.calls.lock().unwrap().push(input.is_some());
                 let (code, err) = (self.first_code, self.first_stderr);
                 Box::pin(async move {
@@ -215,7 +218,9 @@ mod tests {
         }
         for (code, stderr, expected, implementation) in [
             (0, "", vec![false], Some("rust")),
-            (78, "katala-mac-network:unsupported", vec![false], None),
+            (2, "", vec![false], None),
+            (126, "", vec![false], None),
+            (127, "", vec![false], None),
             (78, "unexpected error", vec![false], None),
             (255, "", vec![false], None),
         ] {
@@ -225,33 +230,26 @@ mod tests {
             if code != 0 {
                 assert!(result["data"].is_null());
             }
-            if stderr == "katala-mac-network:unsupported" {
+            if matches!(code, 2 | 126 | 127) {
                 assert_eq!(result["error"], "native_helper_update_required");
             }
             assert_eq!(*runner.calls.lock().unwrap(), expected);
         }
     }
 
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn launcher_checks_support_before_probing() {
+    #[cfg(unix)]
+    #[test]
+    fn missing_or_nonexecutable_agent_needs_an_update() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("kt-network-test-{}-{}", std::process::id(), now_ms()));
         std::fs::create_dir(&dir).unwrap();
         let helper = dir.join("helper with space");
-        let args = ["-c", MAC_LAUNCH, "network", helper.to_str().unwrap(), "--probe"].map(str::to_owned);
-        for (script, wanted, code, implementation) in [
-            ("#!/bin/sh\nexit 2", "", 78, "katala-mac-network:unsupported"),
-            ("#!/bin/sh\n[ \"$2\" = --supported ] && exit 0\nprintf 'new %s' \"$2\"", "new --probe", 0, ""),
-            ("#!/bin/sh\n[ \"$2\" = --supported ] && exit 0\nexit 4", "", 4, ""),
-        ] {
-            std::fs::write(&helper, script).unwrap();
-            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let result = System.run("/bin/sh", &args, None, TIMEOUT).await;
-            assert_eq!(result.code, Some(code));
-            assert_eq!(result.out.trim(), wanted);
-            assert_eq!(result.err.trim(), implementation);
-        }
+        assert!(crate::live::unavailable_native(&helper));
+        std::fs::write(&helper, b"example").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(crate::live::unavailable_native(&helper));
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!crate::live::unavailable_native(&helper));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

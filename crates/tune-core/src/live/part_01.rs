@@ -682,6 +682,24 @@ pub(crate) fn local_native() -> Option<PathBuf> {
     [beside, Some(managed)].into_iter().flatten().find(|p| p.is_file())
 }
 
+/// The deterministic managed path also identifies a missing install without consulting PATH.
+pub(crate) fn local_native_command() -> PathBuf {
+    local_native().unwrap_or_else(|| crate::helpers::bin_dir().join(crate::helpers::exe("tune-agent")))
+}
+
+pub(crate) fn unavailable_native(path: &std::path::Path) -> bool {
+    let Ok(meta) = path.metadata() else { return true };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        !meta.is_file() || meta.permissions().mode() & 0o111 == 0
+    }
+    #[cfg(not(unix))]
+    {
+        !meta.is_file()
+    }
+}
+
 /// native 指定では固定のサンプラーに直接つなぎ、auto では既存のスクリプト fallback を使う。
 /// どちらも stdin を EOF 監視用に開き、停止時に閉じる。SSH は多重化しない。
 pub fn launch(node: &Node, o: &Opts) -> Result<Launch, String> {
