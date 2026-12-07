@@ -1075,6 +1075,24 @@ impl MeasuredCaches {
     }
 }
 
+// A remote login wrapper can return SSH status zero even after its child exited nonzero.
+// Read the status on the machine which actually ran the sampler before accepting its JSON.
+async fn remote_mac_snapshot(runner: &dyn Runner, node: &Node, program: &str, flags: &[String], limit: Duration) -> RunResult {
+    let cmd = format!(r#"{program} {}; s=$?; printf '\nKT_MAC_SNAPSHOT_EXIT=%s\n' "$s" >&2; exit "$s""#, flags.join(" "));
+    let mut result = runner.run("ssh", &node_ssh_args(node, &cmd), None, limit).await;
+    if result.code == Some(0) {
+        let marker = result.err.trim_end().rsplit_once('\n').map(|(_, last)| last).unwrap_or(result.err.trim_end());
+        match marker.strip_prefix("KT_MAC_SNAPSHOT_EXIT=").and_then(|n| n.parse::<u8>().ok()) {
+            Some(code) => result.code = Some(i32::from(code)),
+            None => {
+                result.code = Some(1);
+                result.err.push_str("\nMac snapshot SSH completion status is missing");
+            }
+        }
+    }
+    result
+}
+
 async fn mac_snapshot(runner: &dyn Runner, node: &Node, flags: &[String], limit: Duration) -> RunResult {
     let started = Instant::now();
     let helper = node.local.then(crate::live::local_native_command);
@@ -1091,8 +1109,7 @@ async fn mac_snapshot(runner: &dyn Runner, node: &Node, flags: &[String], limit:
         args.extend_from_slice(&options);
         runner.run(&path.to_string_lossy(), &args, None, limit).await
     } else {
-        let command = format!("exec {} snapshot-native {}", crate::live::NATIVE_REMOTE_MAC, flags.join(" "));
-        runner.run("ssh", &node_ssh_args(node, command.trim_end()), None, limit).await
+        remote_mac_snapshot(runner, node, "~/.katala-tune/bin/tune-agent snapshot-native", flags, limit).await
     };
     if unavailable(&result) || (result.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native)) {
         let remaining = limit.saturating_sub(started.elapsed());
@@ -1103,8 +1120,7 @@ async fn mac_snapshot(runner: &dyn Runner, node: &Node, flags: &[String], limit:
                 result = runner.run(&exe.to_string_lossy(), &args, None, remaining).await;
             }
         } else {
-            let command = format!("exec ~/.katala-tune/bin/tune --local-mac-snapshot {}", flags.join(" "));
-            result = runner.run("ssh", &node_ssh_args(node, command.trim_end()), None, remaining).await;
+            result = remote_mac_snapshot(runner, node, "~/.katala-tune/bin/tune --local-mac-snapshot", flags, remaining).await;
         }
         if unavailable(&result) {
             result.err = "Mac snapshot requires a current Rust sampler. Install the macOS artifact with tune agent-push for this node, then retry.".into();
@@ -1376,7 +1392,7 @@ mod tests {
                     } else {
                         json!({"probe":"mac","caches":[{"gb":12.5},{"gb":null}],"cache_sizes_can_skip":self.0})
                     };
-                    RunResult { code: Some(if skip && !self.0 { 2 } else { 0 }), out: report.to_string(), err: String::new() }
+                    RunResult { code: Some(0), out: report.to_string(), err: format!("KT_MAC_SNAPSHOT_EXIT={}", if skip && !self.0 { 2 } else { 0 }) }
                 })
             }
         }
