@@ -81,7 +81,7 @@ pub fn settings(db: &Store) -> Settings {
 }
 
 pub fn read_settings(db: &Store) -> rusqlite::Result<Settings> {
-    decode_settings(db.get_meta_checked("monitor")?.unwrap_or(Value::Null))
+    decode_settings(db.get_meta("monitor")?.unwrap_or(Value::Null))
 }
 
 fn decode_settings(v: Value) -> rusqlite::Result<Settings> {
@@ -96,7 +96,12 @@ fn decode_settings(v: Value) -> rusqlite::Result<Settings> {
 
 /// 変える。hub は台帳にあり、この機体でないものだけ（"" か null で外す）
 pub fn set_settings(db: &Store, cfg: &Config, patch: &Value) -> Result<Settings, String> {
-    let mut s = read_settings(db).map_err(|e| e.to_string())?;
+    let mut saved = db.get_meta("monitor").map_err(|e| e.to_string())?.unwrap_or(Value::Null);
+    if patch.get("targets").is_some() && decode_settings(saved.clone()).is_err() {
+        // An explicit replacement can repair a malformed target list. Keep other fields.
+        saved["targets"] = json!([]);
+    }
+    let mut s = decode_settings(saved).map_err(|e| e.to_string())?;
     let previous = s.targets.clone();
     if let Some(value) = patch.get("targets") {
         let next: Option<BTreeSet<String>> = serde_json::from_value(value.clone()).map_err(|_| "監視対象は機体 ID の配列か null です")?;
@@ -926,6 +931,10 @@ async fn run_loop(
                 }
             }
         }
+        if s.targets.is_some() && !cfg.nodes.iter().any(|n| s.includes(n)) {
+            collect = false;
+            policy = Policy::Disabled;
+        }
         if let (Some(updates), Some(control)) = (&updates, &control)
             && updates.busy()
         {
@@ -1053,6 +1062,7 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
     }
     let eligible = cfg.nodes.iter().filter(|node| s.includes(node)).count();
     let selected = s.targets.as_ref().map(BTreeSet::len);
+    let collecting = collecting && (selected.is_none() || eligible != 0);
     let configured: BTreeSet<_> = cfg.nodes.iter().map(|n| n.id.as_str()).collect();
     let removed = s.targets.iter().flatten().filter(|id| !configured.contains(id.as_str())).count();
     let scope = json!({"selected":selected,"eligible":eligible,"removed":removed,"inactive":selected.map_or(0,|n|n-eligible-removed)});

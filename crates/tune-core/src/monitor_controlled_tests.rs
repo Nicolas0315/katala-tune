@@ -1244,6 +1244,8 @@ async fn selected_history_targets_preserve_empty_excluded_removed_and_ui_ownersh
     engine.with_db(|d| d.set_meta("monitor", &json!({"enabled":true,"targets":"invalid"}))).unwrap();
     assert!(controlled_inputs(&engine).is_err());
     assert!(engine.with_db(read_settings).is_err());
+    assert!(engine.with_db(|d| Ok(set_settings(d, &changed, &json!({"targets":[]})))).unwrap().is_ok());
+    assert_eq!(controlled_inputs(&engine).unwrap().1.targets, Some(BTreeSet::new()));
     live.release_owned(Owner::Ui, &live.active(), Stop::User);
     live.shutdown(Duration::from_secs(1)).await;
     assert!(engine.finish_monitor_journal(Duration::from_secs(1)).await);
