@@ -4,8 +4,9 @@
 # 実機の台帳・DB には触れない（--config / --data で一時領域を使う）。
 set -euo pipefail
 repo=$(dirname "$(dirname "$(realpath "$0")")")
-cargo test --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked
-cargo build --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked
+gpui_cargo() { node "$repo/scripts/gpui-cargo.js" "$@"; }
+gpui_cargo test --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked
+gpui_cargo build --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # Disable connectivity in the smoke ledger as a second guard against accidental
 # diagnostics; the executable also rejects any collection Job started by render.
@@ -23,13 +24,13 @@ out=$("${CARGO_TARGET_DIR:-$repo/target}/release/katala-tune-gpui" --selftest --
 echo "$out"
 [ "$out" = "selftest ok nodes=$n views=17" ] || { echo "E2E 失敗: 期待 nodes=$n" >&2; exit 1; }
 # 合成保存データがある状態でも全ルートを開き、観測値・状態が不変なことを検証。
-cargo test --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked --test saved_views -- --ignored
+gpui_cargo test --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked --test saved_views -- --ignored
 echo "e2e-gpui OK"
 
 # macOS の native terminate でも、受理済みの合成収集と保存 ACK を待つ。
 # 実 SSH / 実機の統計取得は使わず、Close / Quit と保存故障を専用 fixture で検証する。
 if [ "$(uname -s)" = "Darwin" ]; then
-  cargo test --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked --test native_shutdown -- --ignored --test-threads=1
+  gpui_cargo test --manifest-path "$repo/Cargo.toml" -p tune-gpui --release --locked --test native_shutdown -- --ignored --test-threads=1
   echo "e2e-gpui native shutdown OK"
 fi
 
