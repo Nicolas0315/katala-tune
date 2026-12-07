@@ -17,6 +17,7 @@ use windows_sys::Win32::{
 
 pub(super) mod network;
 pub(super) mod resources;
+pub(crate) mod services;
 pub(super) mod tasks;
 
 type Fields = Vec<(&'static str, u64)>;
