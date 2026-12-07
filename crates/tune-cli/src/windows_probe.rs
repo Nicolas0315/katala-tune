@@ -270,13 +270,45 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn native_os_sections_do_not_fall_back_to_powershell_cim() {
+        let label = "Windows 雪 🪟 \"'$([Math]::Abs(-3))";
+        let report: tune_windows_metrics::volumes::Volumes = serde_json::from_value(serde_json::json!({
+            "complete":true,"disks":[],"os":{"label":label,"uptime_h":1.5,"commit_pct":0.0,"complete":true}
+        }))
+        .unwrap();
+        let native = powershell_payload(false, false, false, &report).unwrap();
+        let absent = powershell_payload(false, false, false, &Default::default()).unwrap();
+        let legacy = std::str::from_utf8(tune_core::collect::WIN_PROBE).unwrap().trim_start_matches('\u{feff}');
+        let counter = r#"$script:osCalls=0
+function Get-CimInstance {
+  param([string]$ClassName,[string[]]$Property)
+  if ($ClassName -ne "Win32_OperatingSystem") {throw "unexpected fixture class"}
+  $script:osCalls++
+  [pscustomobject]@{Caption="Legacy";BuildNumber="123";LastBootUpTime=Get-Date;TotalVirtualMemorySize=100;FreeVirtualMemory=100;TotalVisibleMemorySize=100;FreePhysicalMemory=50}
+}
+$physicalMemory = "#;
+        for (payload, calls, expected) in [(native.as_str(), 0, Some(label)), (absent.as_str(), 0, None), (legacy, 1, Some("Legacy 123"))] {
+            let (os_prefix, _) = payload.split_once("$cpu = Get-CimInstance").unwrap();
+            let mut fixture = os_prefix.replacen("$physicalMemory = ", counter, 1);
+            fixture.push_str(r#"$j=@{calls=$script:osCalls;label=$hostOs;commit=$commitPct}|ConvertTo-Json -Compress;$b=[Text.Encoding]::UTF8.GetBytes($j);[Console]::OpenStandardOutput().Write($b,0,$b.Length)"#);
+            let observed = run_probe_payload(&fixture);
+            assert!(observed.status.success());
+            let data: serde_json::Value = serde_json::from_slice(&observed.stdout).unwrap();
+            assert_eq!(data["calls"], calls);
+            assert_eq!(data["label"].as_str(), expected);
+            assert_eq!(data["commit"].as_f64(), expected.map(|_| 0.0));
+        }
+    }
+
+    #[cfg(windows)]
     const SYSTEM32_CMD_NONZERO: &str = "& (Join-Path ([System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::System)) 'cmd.exe') /c exit 23";
 
     #[cfg(windows)]
     #[test]
     fn actual_probe_header_executes_without_treating_the_file_bom_as_a_command() {
         let payload = powershell_payload(false, false, false, &Default::default()).unwrap();
-        let (header, _) = payload.split_once("\n$os = Get-CimInstance").expect("fixed observation boundary");
+        let (header, _) = payload.split_once("\n$nativeOs = ").expect("fixed observation boundary");
         let fixture = format!("{header}\nWrite-Output 'actual-header'\n");
         let result = run_probe_payload(&fixture);
         assert!(result.status.success(), "actual embedded header must execute: {:?}", result.status);
