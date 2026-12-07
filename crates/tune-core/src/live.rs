@@ -43,8 +43,5 @@ pub use part_02::*;
 #[cfg(all(test, target_os = "macos"))]
 const MAC_ORACLE: &str = include_str!("../../../test/fixtures/live_mac.py");
 
-/// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
-pub const WIN_LIVE: &[u8] = include_bytes!("../../../probes/live_win.ps1");
-
 #[cfg(test)]
 mod tests;

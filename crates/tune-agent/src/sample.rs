@@ -1,4 +1,4 @@
-//! `tune-agent sample`: ライブ表示のサンプラー（probes/live_win.ps1 と同じ行・同じ値）。
+//! `tune-agent sample`: ライブ表示のサンプラー（test/fixtures/live_win.ps1 と同じ行・同じ値）。
 //!
 //!   tune-agent sample [interval=1] [procs=5] [max=900] [count=0] [watch=1]
 //!
