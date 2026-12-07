@@ -53,12 +53,21 @@ esac
     run(true, json!({"cursor":"17:123","rows":[],"dropped":0}));
     run(true, json!({"note":"no-permission","cursor":"0","rows":[],"dropped":0}));
     run(false, json!({"cursor":"99:900","rows":[],"dropped":0}));
+    // An otherwise successful response must not discard the unread range.
+    let mut broken: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("events")).unwrap()).unwrap();
+    broken["sources"]["win_system"]["cursor"] = json!("99");
+    broken["sources"]["win_system"]["rows"][0]["ts"] = serde_json::Value::Null;
+    fs::write(dir.join("events"), broken.to_string()).unwrap();
+    run(false, serde_json::Value::Null);
     let store = Store::open(&dir.join("db")).unwrap();
     assert_eq!(store.query_logs(&json!({"node_id":"fixture-win"})).unwrap().len(), 1);
+    let system = store.cursor("fixture-win", "win_system").unwrap().unwrap();
+    assert_eq!(system["cursor"], "42");
+    assert_eq!(system["last_error"], "Invalid Windows log report");
     let security = store.cursor("fixture-win", "win_security").unwrap().unwrap();
     assert_eq!(security["cursor"], "17:123");
     assert!(security["last_error"].is_string());
     let calls = fs::read_to_string(dir.join("calls")).unwrap();
-    assert_eq!(calls.lines().filter(|s| *s == "events").count(), 3);
+    assert_eq!(calls.lines().filter(|s| *s == "events").count(), 4);
     assert_eq!(calls.lines().filter(|s| *s == "security").count(), 2);
 }

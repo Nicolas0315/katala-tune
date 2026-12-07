@@ -6,7 +6,7 @@ const { windowsRemoteTransport, windowsLogonsTransport } = require('./fixtures/r
 
 const sourceNames = ['win_system', 'win_application', 'neonmonitor'];
 const node = { id: 'example-node', alias: 'example-node', os: 'windows', network: false };
-const data = { sources: Object.fromEntries(sourceNames.map(s => [s, { cursor: '10', rows: [] }])) };
+const data = { probe: 'win_logs', implementation: 'rust', sources: Object.fromEntries(sourceNames.map(s => [s, { cursor: '10', rows: [], dropped: 0 }])) };
 const ok = { code: 0, out: JSON.stringify(data), err: '' };
 
 test('Windows log body travels on SSH stdin while bootstrap command stays fixed', () => {
@@ -61,7 +61,7 @@ test('nonzero/timeout with valid JSON cannot advance log cursors', async () => {
 });
 
 test('failed Security transport preserves verified event sources without accepting Security JSON', () => {
-  const sec = { code: 255, out: JSON.stringify({ sources: { win_security: { cursor: '9', rows: [] } } }), err: 'synthetic disconnect' };
+  const sec = { code: 255, out: JSON.stringify({ probe: 'win_logons', implementation: 'rust', sources: { win_security: { cursor: '9', rows: [], dropped: 0 } } }), err: 'synthetic disconnect' };
   const merged = JSON.parse(mergeLogons(ok, sec).out);
   assert.deepEqual(merged.sources.win_system, data.sources.win_system);
   assert.ok(merged.sources.win_security.error);
@@ -122,8 +122,8 @@ test('verified logs keep DB idempotency; failed transport preserves stored curso
   const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'kt-log-'));
   const db = openDb(dir);
   t.after(() => { db.db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
-  const row = { uid: '10', ts: 1800000000000, message: 'synthetic', level: 'info' };
-  const result = { ...ok, out: JSON.stringify({ sources: { ...data.sources, win_system: { cursor: '10', rows: [row] } } }) };
+  const row = { uid: '10', ts: 1800000000000, message: 'synthetic', level: 'info', provider: 'Display', event_id: null };
+  const result = { ...ok, out: JSON.stringify({ ...data, sources: { ...data.sources, win_system: { cursor: '10', rows: [row], dropped: 0 } } }) };
   assert.equal((await syncNode(db, node, { runWindows: async () => result })).sources.win_system.inserted, 1);
   assert.equal((await syncNode(db, node, { runWindows: async () => result })).sources.win_system.inserted, 0);
   assert.ok((await syncNode(db, node, { runWindows: async () => ({ ...result, code: 255 }) })).error);
@@ -220,7 +220,7 @@ test('fetch launches independent native modes and honors disabled Security colle
       assert.match(args.at(-1), /^exec ~\/\.katala-tune\/bin\/tune-agent\.exe logs-(events|logons) [0-9 -]+$/);
       assert.equal(options.timeoutMs, 90000);
       return args.at(-1).includes('logs-logons')
-        ? { code: 0, out: JSON.stringify({ sources: { win_security: { cursor: '10', rows: [] } } }), err: '' } : ok;
+        ? { code: 0, out: JSON.stringify({ probe: 'win_logons', implementation: 'rust', sources: { win_security: { cursor: '10', rows: [], dropped: 0 } } }), err: '' } : ok;
     } });
     assert.equal(calls.length, network ? 2 : 1);
     if (network) assert.notEqual(calls[0].args.at(-1), calls[1].args.at(-1));
