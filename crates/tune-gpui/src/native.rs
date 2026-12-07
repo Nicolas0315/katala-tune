@@ -2413,7 +2413,6 @@ fn live_percent(value: Option<f64>) -> String {
 impl Render for TuneApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pending = self.gate.pending();
-        let tools = self.page == Page::Tools && self.selected.is_none();
         let sampler_confirmation = pending.as_ref().filter(|p| p.title == sampler_install::CONFIRM_TITLE).map(|p| p.id);
         let main = match self.selected.clone() {
             Some(id) => self.detail(&id, cx).into_any_element(),
