@@ -21,11 +21,29 @@ pub struct Report {
     cpu: Option<crate::cpu_pagefile::Processor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pagefiles: Option<crate::cpu_pagefile::PageFiles>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    startup: Option<crate::startup::Startup>,
     disks: Vec<(char, u64, Option<u64>)>,
     complete: bool,
 }
 
+pub const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
+
 impl Report {
+    /// Merge names as JSON data, after PowerShell exits; never put private values in
+    /// its generated script, command line, environment, or temporary script file.
+    pub fn add_startup(&mut self, snapshot: &mut serde_json::Value) {
+        let items = self.startup.take();
+        let status = match items.as_ref() {
+            Some(s) if s.complete => "available",
+            Some(s) if !s.names.is_empty() => "partial",
+            _ => "unavailable",
+        };
+        snapshot["startup_availability"] = serde_json::json!(status);
+        snapshot["startup_items"] = if status == "unavailable" { serde_json::Value::Null } else { serde_json::json!(items.map(|s| s.names)) };
+        snapshot["section_implementations"]["startup_items"] = serde_json::json!("rust");
+    }
+
     pub fn bind(&self, script: &str) -> Option<String> {
         let absent = crate::operating_system::OperatingSystem::default();
         let script = self.os.as_ref().unwrap_or(&absent).bind(script)?;
@@ -88,7 +106,7 @@ fn read_worker(mut command: std::process::Command, budget: Duration) -> Option<R
     let (send, recv) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let read = pipe.take(4 * MAX_FRAME as u64 + 5).read_to_end(&mut bytes);
+        let read = pipe.take(MAX_STREAM as u64 + 1).read_to_end(&mut bytes);
         let _ = send.send(read.ok().and_then(|_| last_report(&bytes)));
     });
     loop {
@@ -107,17 +125,22 @@ fn read_worker(mut command: std::process::Command, budget: Duration) -> Option<R
 
 #[cfg(any(test, windows))]
 const MAX_FRAME: usize = 8192;
+#[cfg(any(test, windows))]
+const MAX_FINAL_FRAME: usize = MAX_SNAPSHOT_BYTES + MAX_FRAME;
+#[cfg(any(test, windows))]
+const MAX_STREAM: usize = 4 * (MAX_FRAME + 1) + MAX_FINAL_FRAME + 1;
 
 #[cfg(any(test, windows))]
 fn last_report(bytes: &[u8]) -> Option<Report> {
     // A partial final write is ignored. Only fully flushed, bounded frames are authoritative.
-    let bytes = &bytes[..bytes.len().min(4 * (MAX_FRAME + 1))];
+    let bytes = &bytes[..bytes.len().min(MAX_STREAM)];
     bytes
         .split_inclusive(|b| *b == b'\n')
-        .take(4)
-        .filter_map(|line| {
+        .take(5)
+        .enumerate()
+        .filter_map(|(index, line)| {
             let line = line.strip_suffix(b"\n")?;
-            if line.len() > MAX_FRAME {
+            if line.len() > if index == 4 { MAX_FINAL_FRAME } else { MAX_FRAME } {
                 return None;
             }
             serde_json::from_slice::<Report>(line).ok().filter(|r| r.disks.len() <= 26)
@@ -137,7 +160,7 @@ pub enum Scope {
 fn emit(report: &Report, stream: bool) -> Result<(), &'static str> {
     use std::io::Write;
     let mut bytes = serde_json::to_vec(report).map_err(|_| "encoding")?;
-    if bytes.len() > MAX_FRAME {
+    if bytes.len() > if report.startup.is_some() { MAX_FINAL_FRAME } else { MAX_FRAME } {
         return Err("size");
     }
     if stream {
@@ -172,6 +195,8 @@ pub fn worker(scope: Scope) -> std::process::ExitCode {
             report.cpu = crate::cpu_pagefile::processor(svc);
             emit(&report, true)?;
             report.pagefiles = crate::cpu_pagefile::pagefiles(svc);
+            emit(&report, true)?;
+            report.startup = crate::startup::collect(svc);
         }
         Ok(report)
     });
@@ -217,6 +242,31 @@ fn collect_disks(svc: &windows::Win32::System::Wmi::IWbemServices, read_deadline
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_fifth_frame_preserves_long_lists_partial_names_and_empty_success() {
+        let earlier = b"{\"disks\":[],\"complete\":true}\n".repeat(4);
+        for (source, status, names) in [
+            (serde_json::json!({"names":[],"complete":true}), "available", Some(0)),
+            (serde_json::json!({"names":["one"],"complete":false}), "partial", Some(1)),
+            (serde_json::json!({"names":[],"complete":false}), "unavailable", None),
+            (serde_json::json!({"names":["a".repeat(MAX_FRAME+5)],"complete":true}), "available", Some(1)),
+        ] {
+            let mut stream = earlier.clone();
+            let frame = serde_json::json!({"disks":[],"complete":true,"startup":source});
+            stream.extend(serde_json::to_vec(&frame).unwrap());
+            stream.push(b'\n');
+            let mut snapshot = serde_json::json!({});
+            last_report(&stream).unwrap().add_startup(&mut snapshot);
+            assert_eq!(snapshot["startup_availability"], status);
+            assert_eq!(snapshot["startup_items"].as_array().map(Vec::len), names);
+            stream.pop();
+            let mut incomplete = last_report(&stream).unwrap();
+            assert!(incomplete.complete);
+            incomplete.add_startup(&mut snapshot);
+            assert!(snapshot["startup_items"].is_null());
+        }
+    }
+
     #[test]
     fn slow_volumes_leave_the_other_snapshot_observations_time_to_run() {
         assert_eq!(volume_budget(Duration::from_secs(120)), Duration::from_secs(17));
