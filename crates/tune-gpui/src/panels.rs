@@ -947,15 +947,33 @@ fn power(engine: &Engine, p: &mut Panel) -> Result<(), String> {
     let v = engine.power_report()?;
     let latest = engine.last()?;
     let config = engine.config();
-    // The core fleet aggregation covers every ledger entry, including excluded
-    // nodes. Hide that aggregation instead of publishing their old watts or
-    // reimplementing a second calculation for a different target set.
-    if config.nodes.iter().any(|n| !tune_core::nodes::op_state(&n.raw).active) {
-        fact(p, "全機体の総電力", "運用対象外を含む集計のため非表示。運用対象の個別保存値を参照してください。");
+    let active = &v["active_fleet"];
+    let watts = |v: &Value| v.as_f64().map_or_else(|| "未取得".to_owned(), |w| format!("{w:.1} W"));
+    fact(
+        p,
+        "運用対象の取得台数",
+        format!(
+            "{} / {} 台（古い値 {} 台・欠測 {} 台）",
+            field(active, "available"),
+            field(active, "expected"),
+            field(active, "stale"),
+            field(active, "missing")
+        ),
+    );
+    if active["future"].as_u64().is_some_and(|count| count > 0) {
+        fact(p, "未来の保存値（集計対象外）", format!("{} 台", field(active, "future")));
+    }
+    if active["expected"] == 0 {
+        fact(p, "運用対象の電力", "対象 0 台");
+    } else if active["total_w"].is_number() {
+        fact(p, "運用対象の合計電力", watts(&active["total_w"]));
     } else {
-        fact(p, "全機体の総電力", v["fleet"]["total_w"].as_f64().map_or_else(|| "未取得（全機体の新鮮な値が揃っていません）".into(), |w| format!("{w:.1} W")));
-        fact(p, "新鮮な数値がある機体 / 期待数", format!("{} / {}", field(&v["fleet"], "available"), field(&v["fleet"], "expected")));
-        fact(p, "新鮮な値の部分合計", v["fleet"]["available_w"].as_f64().map_or_else(|| "未取得".into(), |w| format!("{w:.1} W（全体総量ではありません）")));
+        fact(p, "取得できた機体の部分合計", watts(&active["available_w"]));
+    }
+    for (kind, label) in [("measured", "実測"), ("estimated", "推定")] {
+        let group = &active[kind];
+        let detail = if group["count"] == 0 { "0 台".into() } else { format!("{} 台 · {}", field(group, "count"), watts(&group["watts"])) };
+        fact(p, label, detail);
     }
     for n in array(&v, "nodes") {
         let Some(node) = config.nodes.iter().find(|node| n["node_id"] == node.id) else { continue };
@@ -1429,6 +1447,59 @@ mod tests {
         let panel = load(&f.engine, Page::Actions, "other", LogLevel::All).unwrap();
         assert_eq!(panel.rows.len(), 99);
     }
+    #[test]
+    fn active_fleet_power_excludes_paused_watts_and_distinguishes_partial_zero_and_empty() {
+        let zero = json!({"id":"zero","alias":"unused","os":"macos"});
+        let paused = json!({"id":"paused","alias":"unused","os":"macos","status":"paused"});
+        let f = Fixture::new(
+            json!([zero,paused,{"id":"estimate","alias":"unused","os":"macos"},{"id":"stale","alias":"unused","os":"macos"},{"id":"missing","alias":"unused","os":"macos"}]),
+        );
+        let now = tune_core::db::now_ms();
+        f.engine.power_settings("estimate", &json!({"base_w":5,"psu_efficiency":0.5})).unwrap();
+        f.engine
+            .with_db(|d| {
+                for (id, at, power) in [
+                    ("zero", now, json!({"wall_w":0})),
+                    ("paused", now, json!({"wall_w":1111})),
+                    ("estimate", now, json!({"soc_w":10})),
+                    ("stale", now - 600_000, json!({"wall_w":900})),
+                ] {
+                    d.add_snapshot(id, at, None, None, &json!([]), &json!({"power":power}), &json!({}))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let report = f.engine.power_report().unwrap();
+        assert_eq!(report["fleet"], json!({"available":3,"expected":5,"available_w":1141.0,"total_w":null}));
+        assert_eq!(
+            report["active_fleet"],
+            json!({"available":2,"expected":4,"available_w":30.0,"total_w":null,"stale":1,"future":0,"missing":1,"measured":{"count":1,"watts":0.0},"estimated":{"count":1,"watts":30.0}})
+        );
+        let panel = load(&f.engine, Page::Power, "", LogLevel::All).unwrap();
+        assert!(panel.facts.contains(&("取得できた機体の部分合計".into(), "30.0 W".into())));
+        assert!(panel.facts.contains(&("運用対象の取得台数".into(), "2 / 4 台（古い値 1 台・欠測 1 台）".into())));
+        assert!(panel.facts.contains(&("実測".into(), "1 台 · 0.0 W".into())));
+        assert!(panel.facts.contains(&("推定".into(), "1 台 · 30.0 W".into())));
+        f.engine.with_db(|d| d.add_snapshot("stale", now + 60_000, None, None, &json!([]), &json!({"power":{"wall_w":900}}), &json!({}))).unwrap();
+        let future = f.engine.power_report().unwrap();
+        assert_eq!(future["active_fleet"]["future"], 1);
+        assert_eq!(future["active_fleet"]["stale"], 0);
+        assert_eq!(future["active_fleet"]["available_w"], 30.0);
+        let cfg = f.dir.join("nodes.json");
+        std::fs::write(&cfg, json!({"nodes":[zero,paused]}).to_string()).unwrap();
+        let report = f.engine.power_report().unwrap();
+        assert_eq!(report["fleet"]["total_w"], 1111.0);
+        assert_eq!(report["active_fleet"]["total_w"], 0.0);
+        let panel = load(&f.engine, Page::Power, "", LogLevel::All).unwrap();
+        assert!(panel.facts.contains(&("運用対象の合計電力".into(), "0.0 W".into())));
+        std::fs::write(&cfg, json!({"nodes":[paused]}).to_string()).unwrap();
+        let report = f.engine.power_report().unwrap();
+        assert_eq!(report["active_fleet"]["expected"], 0);
+        assert!(report["active_fleet"]["available_w"].is_null() && report["active_fleet"]["total_w"].is_null());
+        let panel = load(&f.engine, Page::Power, "", LogLevel::All).unwrap();
+        assert!(panel.facts.contains(&("運用対象の電力".into(), "対象 0 台".into())));
+    }
+
     #[test]
     fn power_preserves_failure_exclusion_and_missing_sensor_states() {
         let f = Fixture::new(json!([
