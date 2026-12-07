@@ -673,6 +673,20 @@ mod tests {
             assert_eq!(engine.with_db(|d| d.get_meta(marker)).unwrap(), None);
         }
     }
+    #[tokio::test]
+    async fn maintenance_requires_exactly_one_currently_permitted_node() {
+        let f = Fixture(std::env::temp_dir().join(format!("tune-ui-maintenance-{}-{}", std::process::id(), tune_core::db::now_ms())));
+        std::fs::create_dir_all(&f.0).unwrap();
+        let config = f.0.join("nodes.json");
+        std::fs::write(&config, json!({"nodes":[{"id":"fixture","os":"macos","local":true}]}).to_string()).unwrap();
+        let engine = Engine::open(config.clone(), f.0.join("data"), Arc::new(NoHost)).unwrap();
+        std::fs::write(&config, json!({"nodes":[{"id":"fixture","os":"macos","local":true,"capabilities":false}]}).to_string()).unwrap();
+        for ids in [None, Some(vec![]), Some(vec!["fixture".into(), "other".into()]), Some(vec!["unknown".into()]), Some(vec!["fixture".into()])] {
+            let result = run(engine.clone(), Kind::Maintenance, ids, Progress::default()).await;
+            assert_eq!(result.failed, 1);
+            assert!(result.maintenance.is_none());
+        }
+    }
     struct NetworkFake;
     impl tune_core::collect::Runner for NetworkFake {
         fn run<'a>(&'a self, _cmd: &'a str, args: &'a [String], _input: Option<&'a [u8]>, _timeout: std::time::Duration) -> tune_core::collect::RunFuture<'a> {
