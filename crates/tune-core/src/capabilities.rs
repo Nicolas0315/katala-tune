@@ -2,7 +2,8 @@
 use crate::{collect, nodes::Node};
 use serde_json::{Value, json};
 use std::time::Duration;
-const MAC: &[u8] = include_bytes!("../../../probes/mac_capabilities.py");
+// Older agents reject this subcommand with exit 2. Use a distinct result for required upgrades.
+const MAC_LAUNCH: &str = r#"[ -x "$1" ] || exit 78; "$1" capabilities-probe; code=$?; [ "$code" != 2 ] || exit 78; exit "$code""#;
 const WIN: &str = include_str!("../../../probes/win_capabilities.ps1");
 const TIMEOUT: Duration = Duration::from_secs(35);
 const OUT_LIMIT: usize = 64 * 1024;
@@ -35,15 +36,13 @@ pub fn select(nodes: &[Node], ids: &[String]) -> Result<Vec<Node>, String> {
     Ok(selected)
 }
 
-/// Fixed script over stdin. No helper installation or remote file creation.
+/// Fixed native subcommand on macOS; Windows carries its fixed collector over stdin.
 pub fn transport(node: &Node) -> (String, Vec<String>, Vec<u8>) {
     let (cmd, args, input, remote) = if node.is_mac() {
-        (
-            "/usr/bin/env".into(),
-            vec!["python3".into(), "-I".into(), "-".into()],
-            MAC.to_vec(),
-            "if command -v python3 >/dev/null 2>&1; then exec python3 -I -; else exec /usr/bin/python3 -I -; fi".into(),
-        )
+        let helper = if node.local { crate::live::local_native().unwrap_or_default() } else { Default::default() };
+        let args = vec!["-c".into(), MAC_LAUNCH.into(), "firmware".into(), helper.to_string_lossy().into_owned()];
+        let remote = format!("exec /bin/sh -c '{MAC_LAUNCH}' firmware {}", crate::live::NATIVE_REMOTE_MAC);
+        ("/bin/sh".into(), args, Vec::new(), remote)
     } else {
         let script = WIN.trim_start_matches('\u{feff}');
         let input = format!("{}\n", crate::logs::base64(script.as_bytes())).into_bytes();
@@ -159,6 +158,8 @@ async fn check_one(executor: &impl Executor, node: &Node) -> Value {
         Some("output_limit")
     } else if result.spawn_failed {
         Some("spawn_failed")
+    } else if node.is_mac() && result.code == Some(78) {
+        Some("native_helper_update_required")
     } else if result.code != Some(0) {
         Some("transport_failed")
     } else {
@@ -249,7 +250,7 @@ mod tests {
             assert_eq!((out, err), (65536, 8192));
             assert_eq!(cmd, "ssh");
             assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
-            assert!(!input.is_empty());
+            assert_eq!(input.is_empty(), args.last().unwrap().contains("capabilities-probe"));
             Box::pin(async { self.0.lock().unwrap().take().unwrap() })
         }
     }
@@ -347,6 +348,11 @@ mod tests {
         assert_eq!(answer["ok"], true);
         assert_eq!(answer["data"]["model"], "Model");
         assert!(answer.get("remote_completion").is_none());
+        let outdated = collect::BoundedResult { code: Some(78), stdout: b"PRIVATE".to_vec(), ..Default::default() };
+        let answer = check_one(&Fake(Mutex::new(Some(outdated))), &n).await;
+        assert_eq!(answer["error"], "native_helper_update_required");
+        assert!(answer["data"].is_null());
+        assert!(!answer.to_string().contains("PRIVATE"));
     }
     #[test]
     fn missing_fields_and_inventory_errors_are_explicit() {
