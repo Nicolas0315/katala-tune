@@ -127,6 +127,7 @@ fn apply_readings(rows: &mut Vec<Value>, readings: Vec<Option<f64>>) {
     }
     if ["power_w", "temp_c", "clocks_graphics_mhz"].iter().any(|k| aggregate[*k].is_number()) {
         aggregate["name"] = json!("Apple GPU (macmon aggregate)");
+        aggregate["aggregate"] = json!(true);
         rows.push(aggregate);
     }
 }

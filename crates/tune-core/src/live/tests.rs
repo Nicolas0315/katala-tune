@@ -29,6 +29,19 @@ fn vram_keeps_adapter_fields_and_missing_memory_is_not_zero() {
 }
 
 #[test]
+fn apple_gpu_rows_keep_machine_power_without_attributing_it_to_one_device() {
+    let row = json!({"type":"s","t":1000,"gpu":[{"util":0},{"util":42},
+        {"aggregate":true,"power_w":3.5,"temp_c":42,"source":"macmon IOReport"}]});
+    let Some(Msg::Sample(raw)) = parse_line(&row.to_string()) else { panic!("sample") };
+    let (sample, _, _) = Sample::from_raw(*raw, 1000);
+    let point = sample.point();
+    assert_eq!(point["gpu"], 42.0);
+    assert_eq!(point["power_gpu_w"], 3.5);
+    assert_eq!(point["power_gpu_source"], "macmon IOReport");
+    assert_eq!(point["gtemp"], 42.0);
+}
+
+#[test]
 fn disk_null_partial_and_legacy_samples_preserve_unknown_and_idle() {
     for (disk, read, write) in [
         (None, None, None),
