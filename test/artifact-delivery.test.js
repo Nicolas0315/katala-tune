@@ -34,8 +34,8 @@ function fixture(t) {
   }
   fs.writeFileSync(path.join(root, 'sidecars.json'), JSON.stringify({ bundle: { externalBin: ['binaries/tune', 'binaries/tune-agent'] } }));
   const env = { SOURCE_SHA: sha, GITHUB_SHA: sha, GITHUB_WORKFLOW_SHA: sha, GITHUB_EVENT_NAME: 'workflow_dispatch',
-    GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'katalalab/katala-tune',
-    GITHUB_WORKFLOW_REF: 'katalalab/katala-tune/.github/workflows/artifact-delivery.yml@refs/heads/main',
+    GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'Nicolas0315/katala-tune', GITHUB_REPOSITORY_ID: '1408318775',
+    GITHUB_WORKFLOW_REF: 'Nicolas0315/katala-tune/.github/workflows/artifact-delivery.yml@refs/heads/main',
     GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', RUNNER_OS: 'Windows', RUNNER_ARCH: 'X64', ImageOS: 'win25', ImageVersion: '20261020.1' };
   const version = (cmd, args) => cmd === 'rustc' ? 'rustc 1.99.0 (fixture)\nhost: x86_64-pc-windows-msvc'
     : args[0] === 'tauri' ? 'tauri-cli 2.12.1' : 'cargo 1.99.0 (fixture)';
@@ -85,6 +85,8 @@ test('reject malformed/mismatched SHA, non-main dispatch, missing CI identity an
   for (const patch of [
     { SOURCE_SHA: '../main' }, { SOURCE_SHA: 'a'.repeat(40) }, { GITHUB_SHA: 'a'.repeat(40) },
     { GITHUB_WORKFLOW_SHA: 'a'.repeat(40) }, { GITHUB_EVENT_NAME: 'pull_request' },
+    { GITHUB_REPOSITORY: 'other/katala-tune' }, { GITHUB_REPOSITORY: 'katalalab/katala-tune' },
+    { GITHUB_REPOSITORY_ID: '1408318776' }, { GITHUB_REPOSITORY_ID: undefined },
     { GITHUB_REF: 'refs/heads/other' }, { GITHUB_REPOSITORY: 'other/repo' }, { GITHUB_WORKFLOW_REF: 'other.yml' },
     { GITHUB_RUN_ATTEMPT: '0' }, { GITHUB_RUN_ID: '' }, { ImageVersion: '' }, { RUNNER_ARCH: 'ARM64' },
     { RUSTFLAGS: '-C target-cpu=native' },
@@ -103,10 +105,32 @@ test('reject source outside main ancestry, modified source and substituted helpe
   assert.throws(f.proof, /sidecar input mismatch/);
 });
 
+test('new deliveries pin the transferred repository ID and historical proofs keep their original workflow', t => {
+  const f = fixture(t);
+  const proof = f.proof();
+  assert.equal(proof.source.repositoryId, '1408318775');
+  validateProof(proof, 'windows-x64');
+  const legacy = structuredClone(proof);
+  legacy.schema = 'katala-artifact-source/v1';
+  delete legacy.source.repositoryId;
+  legacy.source.repository = 'katalalab/katala-tune';
+  assert.throws(() => validateProof(legacy, 'windows-x64'), /workflow identity/);
+  legacy.ci.workflowRef = legacy.ci.workflowRef.replace('Nicolas0315/', 'katalalab/');
+  validateProof(legacy, 'windows-x64');
+  for (const owner of ['example', 'katalalab']) {
+    const fork = structuredClone(proof);
+    fork.source.repository = owner + '/katala-tune';
+    fork.ci.workflowRef = fork.ci.workflowRef.replace('Nicolas0315/', owner + '/');
+    assert.throws(() => validateProof(fork, 'windows-x64'), /source identity/);
+  }
+  proof.source.repositoryId = '1';
+  assert.throws(() => validateProof(proof, 'windows-x64'), /repository ID/);
+});
+
 test('unknown schemas/fields and fabricated build recipes fail closed', t => {
   const f = fixture(t), valid = f.proof();
   for (const mutate of [
-    p => { p.schema = 'katala-artifact-source/v2'; }, p => { p.extra = true; },
+    p => { p.schema = 'katala-artifact-source/v3'; }, p => { p.extra = true; },
     p => { p.source.extra = true; }, p => { p.source.files[0].path = '../outside'; },
     p => { p.build.extra = true; }, p => { p.build.commands[1].push('--debug'); },
     p => { p.build.runner.extra = true; }, p => { p.build.sidecars[0].extra = true; },
