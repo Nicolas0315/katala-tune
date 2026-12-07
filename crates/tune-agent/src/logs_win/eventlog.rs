@@ -272,11 +272,24 @@ fn boot_row(xml: &str) -> Option<String> {
     Some(format!("{} id={id} provider={provider}", time.with_timezone(&chrono::Local).format("%m-%d %H:%M")))
 }
 
+// Get-WinEvent receives (Get-Date).AddDays(-7), a local calendar date. Windows
+// chooses standard time in an autumn overlap and the pre-transition offset for
+// the skipped spring hour when converting that wall time to UTC.
+fn boot_start() -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::{Days, Local, TimeZone};
+    let target = Local::now().naive_local().checked_sub_days(Days::new(7))?;
+    if let Some(stamp) = Local.from_local_datetime(&target).latest() {
+        return Some(stamp.to_utc());
+    }
+    let previous = Local.from_local_datetime(&target.checked_sub_days(Days::new(1))?).latest()?;
+    Some(previous.offset().from_local_datetime(&target).single()?.to_utc())
+}
+
 pub(crate) fn boot_history() {
     println!("fleet_light_windows_boot_v1");
     let mut errors = 0;
-    if let Some(start) = chrono::Local::now().checked_sub_days(chrono::Days::new(7)) {
-        let utc = start.to_utc().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    if let Some(start) = boot_start() {
+        let utc = start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let filter = |ids: &str| format!("*[System[({ids}) and TimeCreated[@SystemTime >= '{utc}']]]");
         let all = filter("EventID=6005 or EventID=6006 or EventID=41 or EventID=6008 or EventID=1074");
         let read = visit("System", &all, 40, |handle| {
