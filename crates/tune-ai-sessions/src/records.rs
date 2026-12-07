@@ -33,7 +33,15 @@ fn location(r: &mut Value, v: &Value, home: &Path) {
                 found == part || cfg!(windows) && found.as_os_str().to_string_lossy().to_lowercase() == part.as_os_str().to_string_lossy().to_lowercase()
             })
         });
-        let result = if in_home { Path::new("~").join(suffix.as_path()).to_string_lossy().into_owned() } else { s.to_owned() };
+        let result = if !in_home {
+            s.to_owned()
+        } else if let Some(tail) = suffix.as_path().to_str().filter(|tail| !tail.is_empty()) {
+            let prefix = s.strip_suffix(tail).unwrap_or("");
+            let separator = prefix.chars().next_back().filter(|c| std::path::is_separator(*c)).unwrap_or(std::path::MAIN_SEPARATOR);
+            format!("~{separator}{tail}")
+        } else {
+            "~".into()
+        };
         r["cwd"] = result.into();
     }
 }
@@ -235,4 +243,22 @@ pub(crate) fn codex(r: &mut Value, line: &[u8], home: &Path) -> Result<bool, ()>
         _ => {}
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn home_is_redacted_at_component_boundaries_and_suffix_spelling_is_preserved() {
+        let (home, example, other) = if cfg!(windows) {
+            (r"C:\Users\Demo", r"C:\Users\demo/Mixed", r"C:\Users\Demo2\test")
+        } else {
+            ("/users/demo", "/users/demo/Mixed", "/users/demo2/test")
+        };
+        let mut row = record("claude", "claude:test.jsonl");
+        for (raw, expected) in [(home, "~"), (example, "~/Mixed"), (other, other)] {
+            location(&mut row, &raw.into(), Path::new(home));
+            assert_eq!(row["cwd"], expected);
+        }
+    }
 }
