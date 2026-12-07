@@ -1,5 +1,13 @@
-//! Native host, load, memory and CPU utilization sections of the macOS snapshot.
-use super::{MAC_PROBE, run};
+//! Read-only macOS snapshot and its bounded filesystem collection workers.
+use super::run;
+#[path = "snapshot_mac/jobs.rs"]
+mod jobs;
+#[path = "snapshot_mac/netsec.rs"]
+mod netsec;
+#[path = "snapshot_mac/power.rs"]
+mod power;
+#[path = "snapshot_mac/processes.rs"]
+mod processes;
 #[path = "snapshot_mac/tools.rs"]
 mod tools;
 use crate::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl};
@@ -92,50 +100,90 @@ async fn system() -> (Value, Value, Value) {
 }
 
 pub(super) async fn snapshot(benchmark: bool, network: bool, skip_cache_sizes: bool) -> Result<Value, String> {
+    tokio::time::timeout(Duration::from_secs(90), collect(benchmark, network, skip_cache_sizes)).await.map_err(|_| "Mac snapshot timed out")?
+}
+
+fn benchmark() -> Value {
+    // A Rust loop has different costs from the historical CPython generator.
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let method = format!("rust-u64-squares-30m-v1-{}-{profile}", std::env::consts::ARCH);
+    let mut runs = Vec::with_capacity(5);
+    for _ in 0..5 {
+        let start = Instant::now();
+        let mut sum = 0u64;
+        for n in 0..30_000_000u64 {
+            let n = std::hint::black_box(n);
+            sum = sum.wrapping_add(n * n);
+        }
+        std::hint::black_box(sum);
+        runs.push(py_round(start.elapsed().as_secs_f64() * 1000.0, 1).as_f64().unwrap_or_default());
+    }
+    let mut sorted = runs.clone();
+    sorted.sort_by(f64::total_cmp);
+    json!({"runs_ms":runs,"median_ms":sorted[2],"method":method})
+}
+
+// Directory enumeration and plist reads can block inside the OS on network volumes.
+async fn worker(kind: &str, seconds: u64) -> Result<Value, String> {
+    let binary = std::env::current_exe().map_err(|e| e.to_string())?;
+    let r = run(binary, &[kind], None, Duration::from_secs(seconds)).await;
+    if !r.ok {
+        return Err(format!("{kind} {}", if r.timed_out { "timed out" } else { "failed" }));
+    }
+    serde_json::from_str(&r.out).map_err(|e| e.to_string())
+}
+
+pub(crate) fn filesystem_worker(mode: &str) -> ExitCode {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
+    let value = rt.block_on(async {
+        match mode {
+            "snapshot-launchd-jobs" => {
+                let (jobs, failing) = jobs::read().await;
+                Some(json!({"jobs":jobs,"launchd_failing":failing}))
+            }
+            "snapshot-netsec" => netsec::read(true).await.ok().flatten(),
+            _ => None,
+        }
+    });
+    if let Some(value) = value {
+        println!("{value}");
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+async fn collect(with_benchmark: bool, network: bool, skip_cache_sizes: bool) -> Result<Value, String> {
     let started = Instant::now();
-    let limit = Duration::from_secs(90);
-    let mut args = vec!["python3", "-", "--native-system", "--skip-benchmark"];
-    if skip_cache_sizes {
-        args.push("--skip-cache-sizes");
-    }
-    if !network {
-        args.push("nonet");
-    }
-    let (cpu, legacy, (host, load, memory), disk, containers, caches, tm, spotlight) = tokio::join!(
+    let (cpu, (host, load, memory), disk, containers, caches, tm, spotlight, (power, clock, gpus), jobs, processes, netsec) = tokio::join!(
         snapshot_cpu_busy(),
-        run("/usr/bin/env", &args, Some(MAC_PROBE.as_bytes()), limit),
         system(),
         disk(),
         tools::containers(),
         tools::caches(skip_cache_sizes),
         text("/usr/bin/tmutil", &["status"]),
-        text("/usr/bin/mdutil", &["-s", "/"])
+        text("/usr/bin/mdutil", &["-s", "/"]),
+        power::read(),
+        worker("snapshot-launchd-jobs", 25),
+        processes::read(),
+        async { if network { Some(worker("snapshot-netsec", 17).await) } else { None } }
     );
-    if !legacy.ok {
-        return Err(if legacy.err.contains("秒で打ち切った") { "Mac snapshot timed out" } else { "Mac snapshot collection failed" }.into());
+    let mut report = json!({"probe":"mac","probe_version":2,"implementation":"rust","bench":null});
+    if with_benchmark {
+        report["bench"] = benchmark();
+    } else {
+        report["benchmark_skipped"] = json!(true);
     }
-    let mut report: Value = serde_json::from_str(legacy.out.trim()).map_err(|_| "invalid Mac snapshot")?;
-    if report["probe"] != "mac"
-        || report["probe_version"] != 2
-        || !report["host"].is_null()
-        || !report["load"].is_null()
-        || !report["memory"].is_null()
-        || report.get("cpu_busy").is_some()
-        || ["disk", "caches", "cache_sizes_skipped", "containers", "time_machine_running", "spotlight"].iter().any(|key| report.get(*key).is_some())
-    {
-        return Err("unexpected Mac snapshot sections".into());
+    if let Some(netsec) = netsec {
+        report["netsec"] = netsec.unwrap_or_else(|reason| json!({"v":1,"errors":{"collection":reason}}));
     }
-    // Keep the historical single-threaded benchmark isolated from the CPU sampling interval.
-    if benchmark {
-        let result = run("/usr/bin/env", &["python3", "-", "--benchmark-only"], Some(MAC_PROBE.as_bytes()), limit.saturating_sub(started.elapsed())).await;
-        if !result.ok {
-            return Err("Mac snapshot benchmark failed".into());
-        }
-        report["bench"] = serde_json::from_str(result.out.trim()).map_err(|_| "invalid Mac benchmark")?;
-        if let Some(object) = report.as_object_mut() {
-            object.remove("benchmark_skipped");
-        }
-    }
+    report["processes"] = processes;
+    let mut jobs = jobs?;
+    report["jobs"] = jobs["jobs"].take();
+    report["launchd_failing"] = jobs["launchd_failing"].take();
+    report["power"] = power;
+    report["cpu_clock"] = clock;
+    report["gpus"] = gpus;
     report["containers"] = containers;
     report["time_machine_running"] = json!(tm.contains("Running = 1"));
     report["spotlight"] = json!(spotlight.lines().last().unwrap_or_default().trim());
@@ -151,7 +199,10 @@ pub(super) async fn snapshot(benchmark: bool, network: bool, skip_cache_sizes: b
     report["load"] = load;
     report["memory"] = memory;
     report["elapsed_s"] = py_round(started.elapsed().as_secs_f64(), 1);
-    report["section_implementations"] = json!({"host":"rust","load":"rust","memory":"rust","cpu_busy":"rust","disk":"rust","containers":"rust","caches":"rust","time_machine_running":"rust","spotlight":"rust"});
+    report["section_implementations"] = json!({"host":"rust","load":"rust","memory":"rust","cpu_busy":"rust","disk":"rust","containers":"rust","caches":"rust","time_machine_running":"rust","spotlight":"rust","power":"rust","cpu_clock":"rust","gpus":"rust","jobs":"rust","processes":"rust","launchd_failing":"rust"});
+    if network {
+        report["section_implementations"]["netsec"] = json!("rust");
+    }
     Ok(report)
 }
 

@@ -7948,9 +7948,12 @@ dependencies = [
 name = "tune-agent"
 version = "0.7.0-rc.1"
 dependencies = [
+ "chrono",
  "gethostname",
  "httparse",
  "libc",
+ "plist",
+ "regex",
  "serde_json",
  "tokio",
  "tune-link",

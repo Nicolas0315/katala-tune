@@ -12,7 +12,6 @@
 | 機体どうしの接続 | 機体鍵・ペアリング（SPAKE2）・端末間暗号化（Noise）・要求と応答。経路に依存しない（docs/connectivity.md） | `crates/tune-link` |
 | 各機体の常駐 | ペア済みの操作卓だけに読み取り専用の調査を返す。OpenTelemetry の受け口（docs/observability.md） | `crates/tune-agent` |
 
-macOS の通常のsnapshotでは、対応版の `tune-agent snapshot` がhost・load・memoryを採取し、`section_implementations` に採取元を返す。残りの項目は同梱の `mac_probe.py --native-system` が担当し、移行済み3項目を再取得しない。CLIと互換版は `benchmark:false` および `network:false` を引き継ぐ。旧版・未配備の端末は従来の完全なPython probeを使う。対応版の実行失敗はその診断の失敗として報告する。ベンチマーク有効時の計算と履歴の比較基準はまだPython版を使う。
 
 ## なぜこの組み合わせか
 
@@ -123,3 +122,10 @@ macOS の通常のsnapshotでは、対応版の `tune-agent snapshot` がhost・
 対象はcpu/mem/commit百分率のhourly means。過去28日を対象に、直近24時間を除いた27日からUTC曜日×4時間帯の基準を作り、直近24時間と比較する。未成熟/欠測は所見を出さず理由・coverageを返す。壊れた保存参照・時計rollback・行数超過は保留、I/O/busyはerrorとして伝える。日集約からhourを復元しない。UI/IPC/自動所見には未接続で、速度・リーク・変更因果・操作効果を示す機能ではない。検証範囲は [saved baseline受入記録](acceptance/saved-baseline.md)。
 
 Mac の定期分析と GPUI の「分析」は、同じ台帳の機体・接続先で15分以内に計測したディレクトリ容量を SQLite の前回 snapshot から再利用する。CPU、メモリ、空きディスク容量など他の項目は毎回計測する。機体詳細の Library/Caches には最終計測時刻と実測・保存値の区別を表示する。容量なし、権限で一部しか読めない場合、タイムアウトをゼロ容量に換算しない。完全診断の `tune probe` は毎回ディレクトリ容量を測り直す。旧サンプラーは従来どおり完全診断を行う。
+
+
+### Mac のスナップショット計測
+
+新しい `tune-agent snapshot-native` はホスト情報・CPU・メモリ・ディスクに加えて、プロセス、launchd、コンテナ、電力、任意の接続状況を Rust で採取する。ネットワーク禁止時は防御・接続状況のコマンドも実行しない。キャッシュの再利用指定ではディレクトリ測定を省略する。
+
+ベンチは通常の採取を終えた後、単一スレッドで固定量の整数計算を5回行う。Rust版の `bench.method` は計算の世代・対象アーキテクチャ・ビルド種別を表す。従来の Python 計測は保存データに method を持たない。前回比は同じ method の組だけで計算し、履歴には旧測定値も残す。`benchmark: false` の台帳では両世代ともベンチを実行しない。

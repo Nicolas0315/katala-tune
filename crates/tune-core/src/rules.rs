@@ -1017,7 +1017,7 @@ pub fn score(findings: &[Value]) -> i64 {
 pub fn compare(prev: Option<&Value>, cur: Option<&Value>) -> Value {
     let pm = get(get(prev, "bench"), "median_ms");
     let cm = get(get(cur, "bench"), "median_ms");
-    if !truthy(pm) || !truthy(cm) {
+    if !truthy(pm) || !truthy(cm) || get(get(prev, "bench"), "method").and_then(Value::as_str) != get(get(cur, "bench"), "method").and_then(Value::as_str) {
         return Value::Null;
     }
     let ratio = num(cm) / num(pm);
@@ -1035,6 +1035,15 @@ pub fn compare(prev: Option<&Value>, cur: Option<&Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generations_preserve_old_benchmarks_without_comparing_unlike_loops() {
+        let old = json!({"bench":{"median_ms":100}});
+        let new = json!({"bench":{"method":"rust-fixture","median_ms":10}});
+        assert!(compare(Some(&old), Some(&new)).is_null());
+        assert_eq!(compare(Some(&old), Some(&old))["verdict"], "same");
+        assert_eq!(compare(Some(&new), Some(&new))["verdict"], "same");
+    }
 
     #[test]
     fn same_name_roots_have_distinct_selectable_ids() {

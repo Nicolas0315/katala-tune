@@ -14,7 +14,7 @@ use tokio::process::Command;
 #[path = "snapshot_mac.rs"]
 pub(super) mod snapshot_mac;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 pub const MAC_PROBE: &str = include_str!("../../../probes/mac_probe.py");
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
 #[cfg(any(not(target_os = "macos"), test))]
@@ -40,6 +40,8 @@ fn path_env() -> std::ffi::OsString {
 struct Out {
     #[cfg(target_os = "macos")]
     started: bool,
+    #[cfg(target_os = "macos")]
+    code: Option<i32>,
     #[cfg(target_os = "macos")]
     timed_out: bool,
     ok: bool,
@@ -67,6 +69,8 @@ where
             return Out {
                 #[cfg(target_os = "macos")]
                 started: false,
+                #[cfg(target_os = "macos")]
+                code: None,
                 #[cfg(target_os = "macos")]
                 timed_out: false,
                 ok: false,
@@ -109,6 +113,8 @@ where
             #[cfg(target_os = "macos")]
             started: true,
             #[cfg(target_os = "macos")]
+            code: st.as_ref().ok().and_then(|s| s.code()),
+            #[cfg(target_os = "macos")]
             timed_out: false,
             ok: st.map(|s| s.success()).unwrap_or(false),
             out: String::from_utf8_lossy(&o).into_owned(),
@@ -117,6 +123,8 @@ where
         Err(_) => Out {
             #[cfg(target_os = "macos")]
             started: true,
+            #[cfg(target_os = "macos")]
+            code: None,
             #[cfg(target_os = "macos")]
             timed_out: true,
             ok: false,
