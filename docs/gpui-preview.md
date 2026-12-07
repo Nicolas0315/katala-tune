@@ -13,11 +13,11 @@
 macOSのメニューバー「OS 連携」からは「OS 状態を照会」「通知の許可を要求」「通知設定を開く」「合成テスト通知を送信」「ログイン起動を有効にする」「ログイン起動を無効にする」を選べる。ダッシュボードの「詳細」と同じ操作で、結果と前回の観測時刻もそこで確認する。操作中やウィンドウがない間は使えない。メニューを開くだけではOSへ問い合わせず、許可要求やログイン起動の操作後も観測値は前回照会のままなので、改めて「OS 状態を照会」を選ぶ。OSの通常の同意や配布条件は引き続き必要で、通知の受理は実表示の証明ではない。収集は開始しない。アプリメニューの「Katala Tune を終了」は既存の終了処理を使う。
 
 ```sh
-cargo run -p tune-gpui --release --locked
-cargo run -p tune-gpui --release --locked -- --config /path/to/ledger.json --data /path/to/preview-data
+cargo gpui run -p tune-gpui --release --locked
+cargo gpui run -p tune-gpui --release --locked -- --config /path/to/ledger.json --data /path/to/preview-data
 ```
 
-開発時は `npm run gpui:dev` で起動する。画面を指定する例は `npm run gpui:dev -- --open dashboard`。macOS で Command Line Tools のみを使い、Metal のコンパイラが見つからない場合は GPUI の `runtime_shaders` 機能で起動時にシェーダーをコンパイルする。`npm run check`、`scripts/e2e-gpui.sh`、Finder 用のアプリを作る `npm run gpui:package:mac` も同じ条件でビルドする。
+Cargo で開発するときは `cargo gpui run --locked -p tune-gpui` で起動する。既存の `npm run gpui:dev` からも同じコマンドを使える。画面を指定する例は `npm run gpui:dev -- --open dashboard`。macOS で Command Line Tools のみを使い、Metal のコンパイラが見つからない場合は GPUI の `runtime_shaders` 機能で起動時にシェーダーをコンパイルする。`npm run check`、`scripts/e2e-gpui.sh`、Finder 用のアプリを作る `npm run gpui:package:mac` も同じ条件でビルドする。
 
 実行ファイルは`katala-tune-gpui`。Tauri版の`katala-tune`を上書きしない。既定のDBは通常のdataディレクトリの`gpui-preview`配下に分ける。`--data`で指定したDBは初期化・移行・分析保存の対象となるため、既存版と同時に同じDBを使わない。
 
