@@ -747,7 +747,7 @@ pub(super) fn macmon_path() -> PathBuf {
     if exec(&managed) {
         return managed;
     }
-    let found = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join("macmon")).find(exec));
+    let found = std::env::split_paths(&crate::probe::path_env()).map(|d| d.join("macmon")).find(exec);
     found.unwrap_or(managed)
 }
 

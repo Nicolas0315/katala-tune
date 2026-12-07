@@ -22,7 +22,7 @@ pub const WIN_PROBE: &[u8] = include_bytes!("../../../probes/win_probe.ps1");
 const BENCH_PY: &str = "import time,json,statistics as s\nr=[]\nfor _ in range(5):\n t=time.perf_counter();sum(i*i for i in range(3000000));r.append(round((time.perf_counter()-t)*1000,1))\nprint(json.dumps({'runs_ms':r,'median_ms':s.median(r)}))";
 
 /// Finder・launchd から起動すると PATH が最小なので、python3 が見えるよう足す（collect.rs と同じ）
-fn path_env() -> std::ffi::OsString {
+pub(crate) fn path_env() -> std::ffi::OsString {
     let mut paths: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if !cfg!(windows) {
         for p in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
