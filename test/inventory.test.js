@@ -168,10 +168,10 @@ test('Mac inventory uses one native command and refuses to save invalid or obsol
   const { inventoryNode } = require('../lib/inventory');
   const report = { schema:'katala_inventory.v1', os:'macos', implementation:'rust', items:[], failed_sources:['bin'], errors:['unavailable'] };
   for (const local of [true,false]) {
-    for (const [code, raw, expected] of [[0,report,null],[2,report,'native_cli_update_required'],[0,{},'inventory_collection_failed']]) {
+    for (const [code, raw, expected] of [[0,report,null],[2,report,'native_cli_update_required'],[0,{},'inventory_collection_failed'],[0,null,'native_cli_update_required']]) {
       const calls=[];
       const row=await inventoryNode({id:'fixture',alias:'test',os:'macos',local}, {
-        run: async (cmd,args,options) => { calls.push([cmd,args,options]); return {code,out:JSON.stringify(raw),err:''}; },
+        run: async (cmd,args,options) => { calls.push([cmd,args,options]); return {code,out:raw ? JSON.stringify(raw) : '',err:raw ? '' : '使い方: tune <paths|probe>'}; },
       });
       assert.equal(calls.length,1);
       const [program,args,options]=calls[0];

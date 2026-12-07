@@ -292,7 +292,8 @@ async fn mac_report(node: &Node) -> Result<Value, String> {
         return local_report().await;
     }
     let result = collect::run("ssh", &node_ssh_args(node, "exec ~/.katala-tune/bin/tune inventory-local"), None, Duration::from_secs(60)).await;
-    if matches!(result.code, Some(2 | 126 | 127)) {
+    // Some SSH login wrappers discard the old CLI exit status, leaving only its usage line.
+    if matches!(result.code, Some(2 | 126 | 127)) || (result.out.trim().is_empty() && result.err.trim_start().starts_with("使い方: tune <")) {
         return Err("native_cli_update_required".into());
     }
     if result.code != Some(0) {
