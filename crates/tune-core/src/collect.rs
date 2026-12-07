@@ -944,6 +944,16 @@ pub fn node_ssh_args(node: &Node, remote: &str) -> Vec<String> {
     ssh_args(&node.alias, &remote_command(node, remote))
 }
 
+pub(crate) fn strict_node_ssh_args(node: &Node, remote: &str) -> Vec<String> {
+    let mut args = node_ssh_args(node, remote);
+    args.insert(args.len() - 2, "--".into());
+    args.splice(
+        0..0,
+        ["-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no"].map(String::from),
+    );
+    args
+}
+
 /// Windows の OpenSSH の既定シェル（台帳の `ssh_shell`）。省略時は Git Bash とみなす
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteShell {

@@ -817,12 +817,12 @@ impl TuneApp {
         cx.notify();
     }
 
-    fn collect(&mut self, kind: Kind, cx: &mut Context<Self>) {
+    fn collect(&mut self, kind: Kind, id: Option<String>, cx: &mut Context<Self>) {
         if self.probing || self.collection.borrow().running.is_some() {
             return;
         }
         let mut job = self.collection.borrow_mut();
-        if let Err(error) = self.monitor.start_manual_from_ui(&mut job, kind, &self.gate) {
+        if let Err(error) = self.monitor.start_manual_from_ui(&mut job, kind, id.map(|id| vec![id]), &self.gate) {
             job.result = Some(collection::Receipt::error(kind, &error));
         }
         cx.notify();
@@ -1029,7 +1029,7 @@ impl TuneApp {
                     .text_color(if busy { palette::muted() } else { rgb(0xffffff).into() })
                     .when(!busy, |d| d.cursor_pointer())
                     .child(if busy { "収集実行中…" } else { "全機を分析" })
-                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.collect(Kind::Probe, cx))),
+                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.collect(Kind::Probe, None, cx))),
             )
     }
 
@@ -1211,6 +1211,23 @@ impl TuneApp {
                 )
         };
         facts = facts.child(toggle);
+        if n.os == "windows" && !matches!(n.health, Health::Excluded(_)) {
+            let node_id = id.to_owned();
+            facts = facts.child(
+                div()
+                    .id("gpu-reading")
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .bg(palette::card())
+                    .border_1()
+                    .border_color(palette::line())
+                    .child("GPU を1回計測")
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(Kind::GpuReading, Some(node_id.clone()), cx))),
+            );
+        }
         let live_panel = if on { Some(self.live_panel(id)) } else { None };
         let mut trends = div().flex().flex_wrap().gap_5();
         for (label, values, max, color) in [
@@ -1765,7 +1782,7 @@ impl TuneApp {
                         } else {
                             "全対象の設定確認（HTTPSなし）"
                         })
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(Kind::Network(active), cx))),
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(Kind::Network(active), None, cx))),
                 );
             }
         }
@@ -1793,7 +1810,7 @@ impl TuneApp {
                     .text_sm()
                     .when(!busy, |d| d.cursor_pointer())
                     .child(if busy { "収集実行中…".to_owned() } else { format!("全対象の{}", kind.label()) })
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(kind, cx))),
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(kind, None, cx))),
             );
         }
         let mut body = div().flex_1().min_h_0().flex().flex_col().child(toolbar);
@@ -2717,7 +2734,7 @@ pub fn run(options: startup::Options) {
                     window
                         .update(cx, |app, _, cx| {
                             app.monitor.start_diagnostic_journal_from_ui(&app.gate)?;
-                            app.collect(Kind::Probe, cx);
+                            app.collect(Kind::Probe, None, cx);
                             Ok::<(), String>(())
                         })
                         .map_err(|e| e.to_string())??;

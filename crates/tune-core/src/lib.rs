@@ -41,6 +41,7 @@ pub mod engine_power;
 pub mod engine_specs;
 pub mod engine_tools;
 pub mod engine_topology;
+pub mod gpu_reading;
 pub mod gui_collection;
 pub mod handoff;
 pub mod health;

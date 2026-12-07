@@ -674,11 +674,11 @@ impl MonitorHost {
         state.ever_collection_admitted = true;
         Ok(())
     }
-    pub fn start_manual_from_ui(&self, job: &mut Job, kind: Kind, gate: &crate::gate::Gate) -> Result<(), String> {
+    pub fn start_manual_from_ui(&self, job: &mut Job, kind: Kind, ids: Option<Vec<String>>, gate: &crate::gate::Gate) -> Result<(), String> {
         let engine = self.engine.clone();
         let progress = job.progress.clone();
         let handle = self.rt.clone();
-        self.start_manual_admitted(job, kind, Some(gate), move || handle.block_on(collection::run(engine, kind, None, progress)))
+        self.start_manual_admitted(job, kind, Some(gate), move || handle.block_on(collection::run(engine, kind, ids, progress)))
     }
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_manual(&self, job: &mut Job, kind: Kind) -> Result<(), String> {

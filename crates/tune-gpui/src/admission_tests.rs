@@ -199,9 +199,9 @@ fn collection_owner_rejects_independent_gui_admission() {
         assert!(host.admit_install_work(&gate, || panic!("another GUI owns collection")).is_err());
         assert!(!host.native_install_snapshot().ever_collection_admitted);
         assert!(host.state.lock().unwrap().install_job.is_none());
-        for kind in [Kind::Probe, Kind::Logs, Kind::Inventory, Kind::Ai, Kind::Specs, Kind::Network(false), Kind::Network(true)] {
+        for kind in [Kind::Probe, Kind::GpuReading, Kind::Logs, Kind::Inventory, Kind::Ai, Kind::Specs, Kind::Network(false), Kind::Network(true)] {
             assert!(host.start_manual(&mut job, kind).is_err());
-            assert!(host.start_manual_from_ui(&mut job, kind, &gate).is_err());
+            assert!(host.start_manual_from_ui(&mut job, kind, None, &gate).is_err());
             let calls = count.clone();
             assert!(
                 host.start_manual_with(&mut job, kind, move || {
@@ -351,7 +351,7 @@ async fn install_reservation_blocks_every_common_start_before_any_mutation() {
     .unwrap();
     ready.await.unwrap();
     crate::native::tests::assert_install_blocks_live_pending(&host, host.live.clone());
-    for kind in [Kind::Probe, Kind::Logs, Kind::Inventory, Kind::Ai, Kind::Specs, Kind::Network(false), Kind::Network(true)] {
+    for kind in [Kind::Probe, Kind::GpuReading, Kind::Logs, Kind::Inventory, Kind::Ai, Kind::Specs, Kind::Network(false), Kind::Network(true)] {
         for gated in [false, true] {
             let mut job = Job::default();
             assert!(host.start_manual_admitted(&mut job, kind, gated.then_some(&gate), || panic!("not admitted")).is_err());
@@ -403,7 +403,7 @@ async fn live_pending_commits_ever_atomically_and_rejected_intent_does_not() {
 
 #[tokio::test]
 async fn all_manual_kinds_commit_lifetime_even_after_work_finishes() {
-    for kind in [Kind::Probe, Kind::Logs, Kind::Inventory, Kind::Ai, Kind::Specs, Kind::Network(false), Kind::Network(true)] {
+    for kind in [Kind::Probe, Kind::GpuReading, Kind::Logs, Kind::Inventory, Kind::Ai, Kind::Specs, Kind::Network(false), Kind::Network(true)] {
         let (dir, engine, host) = fixture("manual-ever");
         let gate = Gate::new(|| {});
         let mut job = Job::default();

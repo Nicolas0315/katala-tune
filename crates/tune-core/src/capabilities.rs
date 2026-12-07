@@ -54,19 +54,7 @@ pub fn transport(node: &Node) -> (String, Vec<String>, Vec<u8>) {
         let remote = format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}");
         ("powershell.exe".into(), args, input, remote)
     };
-    if node.local {
-        (cmd, args, input)
-    } else {
-        let mut args = collect::node_ssh_args(node, &remote);
-        args.insert(args.len() - 2, "--".into());
-        args.splice(
-            0..0,
-            ["-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ClearAllForwardings=yes", "-o", "PermitLocalCommand=no"]
-                .iter()
-                .map(|s| s.to_string()),
-        );
-        ("ssh".into(), args, input)
-    }
+    if node.local { (cmd, args, input) } else { ("ssh".into(), collect::strict_node_ssh_args(node, &remote), input) }
 }
 
 pub fn sanitize(v: &Value, node: &Node) -> Option<Value> {

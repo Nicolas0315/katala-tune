@@ -343,6 +343,14 @@ const COMMANDS: &[Command] = &[
         notes: "既定はCLIの隣のtune-agent。OSの違う機体へは--fileでその OS 用を渡す。SHA-256確認後に入れ替え。除外・SSH禁止の機体へは送らない。",
     },
     Command {
+        name: "gpu-reading",
+        arguments: &["node"],
+        summary: "Windows 機で GPU 使用率・温度・電力を1回読み取る",
+        format: "json",
+        effects: CONFIG | CONNECT,
+        notes: "NVIDIA ドライバの dmon が必要。保存なし。",
+    },
+    Command {
         name: "live",
         arguments: &["[--seconds <n>]", "<node ...>"],
         summary: "ライブ sampler の届き方を計測",
