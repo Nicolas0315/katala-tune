@@ -254,7 +254,7 @@ pub async fn inventory_node(node: &Node) -> Value {
         }
     } else {
         let timeout = Duration::from_secs(90);
-        let command = format!("exec {} inventory", crate::live::NATIVE_REMOTE);
+        let command = windows_inventory_command(node);
         if node.local || collect::remote_command_refusal(node, &command).is_none() {
             let helper = node.local.then(crate::live::local_native_command);
             let native = if let Some(path) = &helper {
@@ -265,8 +265,15 @@ pub async fn inventory_node(node: &Node) -> Value {
             let unsupported =
                 matches!(native.code, Some(2 | 126 | 127)) || (native.code.is_none() && helper.as_deref().is_some_and(crate::live::unavailable_native));
             if !unsupported {
-                if native.code != Some(0) || !last_json_line(&native.out).is_some_and(|data| valid_native_report(&data, "windows")) {
-                    return json!({"node_id":node.id,"ok":false,"error":"native_inventory_failed","wall_s":started.elapsed().as_secs_f64(),"at":now_ms()});
+                let error = if native.code != Some(0) {
+                    Some(collect::classify_failure(&native))
+                } else if !last_json_line(&native.out).is_some_and(|data| valid_native_report(&data, "windows")) {
+                    Some("invalid_inventory_report")
+                } else {
+                    None
+                };
+                if let Some(error) = error {
+                    return json!({"node_id":node.id,"ok":false,"error":error,"wall_s":started.elapsed().as_secs_f64(),"at":now_ms()});
                 }
                 let mut row = parse_result(&node.id, &native, started.elapsed().as_secs_f64());
                 row["implementation"] = json!("rust");
@@ -288,6 +295,15 @@ pub async fn inventory_node(node: &Node) -> Value {
         row["implementation"] = json!("legacy_powershell");
     }
     row
+}
+
+fn windows_inventory_command(node: &Node) -> String {
+    if collect::remote_shell(node) == collect::RemoteShell::PowerShell {
+        let script = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; if (!(Test-Path -LiteralPath $p -PathType Leaf)) {exit 127}; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & $p inventory; exit $LASTEXITCODE"#;
+        let bytes: Vec<_> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        return format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", crate::logs::base64(&bytes));
+    }
+    format!("exec {} inventory", crate::live::NATIVE_REMOTE)
 }
 
 /// Windows 機へ送る（リモートコマンド, 標準入力）。コマンドは固定のローダーだけで、スクリプトは標準入力の1行（base64）。
@@ -337,6 +353,16 @@ pub fn items_of(result: &Value) -> Vec<Item> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn native_inventory_uses_a_neutral_powershell_command_only_for_powershell_nodes() {
+        for (shell, neutral) in [("powershell", true), ("cmd", false), ("bash", false)] {
+            let node = Node::from_value(&json!({"id":"test","alias":"fixture.invalid","os":"windows","ssh_shell":shell}), "elsewhere");
+            let cmd = windows_inventory_command(&node);
+            assert_eq!(cmd.starts_with("powershell.exe "), neutral);
+            assert_eq!(node_ssh_args(&node, &cmd).last().unwrap() == &cmd, shell != "cmd");
+            assert_eq!(collect::remote_command_refusal(&node, &cmd).is_some(), shell == "cmd");
+        }
+    }
     #[test]
     fn windows_remote_command_is_shell_agnostic() {
         let (remote, input) = windows_remote_command();

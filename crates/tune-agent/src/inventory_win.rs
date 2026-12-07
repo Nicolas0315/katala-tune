@@ -28,7 +28,7 @@ fn entries(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
 fn dirs(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut paths = vec![];
     for entry in entries(dir)? {
-        if !entry.file_name().to_string_lossy().starts_with('.') && entry.metadata()?.is_dir() {
+        if !entry.file_name().to_string_lossy().starts_with('.') && fs::metadata(entry.path())?.is_dir() {
             paths.push(entry.path());
         }
     }
@@ -235,6 +235,22 @@ pub fn report() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn linked_npm_directory_is_observed_through_its_junction() {
+        let base = std::env::temp_dir().join(format!("kt-npm-junction-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let modules = base.join("modules");
+        let target = base.join("package");
+        fs::create_dir(&modules).unwrap();
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("package.json"), r#"{"version":"2.0"}"#).unwrap();
+        let result =
+            std::process::Command::new("cmd.exe").current_dir(&base).args(["/d", "/c", "mklink", "/j", "modules\\linked", "package"]).output().unwrap();
+        assert!(result.status.success());
+        assert_eq!(packages("npm", &modules).unwrap(), vec![item("npm", "linked", Some("2.0".into()))]);
+        fs::remove_dir(modules.join("linked")).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
     #[test]
     fn broken_package_discards_only_its_source_and_missing_directory_is_empty() {
         let base = std::env::temp_dir().join(format!("kt-windows-inventory-test-{}", std::process::id()));
