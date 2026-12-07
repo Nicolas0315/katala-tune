@@ -28,7 +28,7 @@ fn package_uses_cargo_config_and_environment_then_signs_the_selected_executable(
         "-c",
         "user.name=Package Fixture",
         "-c",
-        "user.email=fixture@example.invalid",
+        "user.email=fixture",
         "-c",
         "core.hooksPath=/dev/null",
         "commit",
