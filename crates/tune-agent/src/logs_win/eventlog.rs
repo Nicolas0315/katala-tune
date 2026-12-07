@@ -212,46 +212,118 @@ impl EventLog for Windows {
     }
 }
 
-/// Health counters need event IDs only. Do not format messages or retain event bodies.
 #[allow(unsafe_code)]
-pub(super) fn health_count(channel: &str, xpath: &str, limit: usize, crashes_only: bool) -> Option<usize> {
+fn visit(channel: &str, xpath: &str, limit: usize, mut observe: impl FnMut(&Handle) -> Option<()>) -> Option<()> {
     let query = unsafe { EvtQuery(0, wide(channel).as_ptr(), wide(xpath).as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
     if query == 0 {
         return None;
     }
     let query = Handle(query);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    let (mut visited, mut total) = (0, 0);
+    let mut visited = 0;
     while visited < limit && std::time::Instant::now() < deadline {
         let mut handles = [0; 32];
         let wanted = (limit - visited).min(handles.len()) as u32;
         let mut n = 0;
         if unsafe { EvtNext(query.0, wanted, handles.as_mut_ptr(), 500, 0, &mut n) } == 0 {
-            return (unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS).then_some(total);
+            return (unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS).then_some(());
         }
         if n == 0 || n > wanted {
             return None;
         }
         let batch: Vec<_> = handles[..n as usize].iter().copied().map(Handle).collect();
         visited += batch.len();
-        if crashes_only {
-            for handle in batch {
-                let xml = Windows::xml(&handle).ok()?;
-                let doc = roxmltree::Document::parse(&xml).ok()?;
-                let sys = doc.root_element().children().find(|x| x.has_tag_name("System"))?;
-                let id = sys.children().find(|x| x.has_tag_name("EventID"))?.text()?;
-                total += usize::from(matches!(id, "1000" | "1002"));
-            }
-        } else {
-            total += batch.len();
+        for handle in batch {
+            observe(&handle)?;
         }
     }
-    (visited == limit).then_some(total)
+    (visited == limit).then_some(())
+}
+
+/// Health counters need event IDs only. Do not format messages or retain event bodies.
+pub(super) fn health_count(channel: &str, xpath: &str, limit: usize, crashes_only: bool) -> Option<usize> {
+    let mut total = 0;
+    visit(channel, xpath, limit, |handle| {
+        let matches = if crashes_only {
+            let xml = Windows::xml(handle).ok()?;
+            let doc = roxmltree::Document::parse(&xml).ok()?;
+            let sys = doc.root_element().children().find(|x| x.has_tag_name("System"))?;
+            let id = sys.children().find(|x| x.has_tag_name("EventID"))?.text()?;
+            matches!(id, "1000" | "1002")
+        } else {
+            true
+        };
+        total += usize::from(matches);
+        Some(())
+    })?;
+    Some(total)
+}
+
+fn boot_row(xml: &str) -> Option<String> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let sys = doc.root_element().children().find(|n| n.has_tag_name("System"))?;
+    let field = |key| sys.children().find(|n| n.has_tag_name(key));
+    let time = chrono::DateTime::parse_from_rfc3339(field("TimeCreated")?.attribute("SystemTime")?).ok()?;
+    let id = field("EventID")?.text()?;
+    let provider = field("Provider")?.attribute("Name")?;
+    if !matches!(id, "6005" | "6006" | "41" | "6008" | "1074") || provider.is_empty() || provider.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!("{} id={id} provider={provider}", time.with_timezone(&chrono::Local).format("%m-%d %H:%M")))
+}
+
+// Get-WinEvent receives (Get-Date).AddDays(-7), a local calendar date. Windows
+// chooses standard time in an autumn overlap and the pre-transition offset for
+// the skipped spring hour when converting that wall time to UTC.
+fn boot_start() -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::{Days, Local, TimeZone};
+    let target = Local::now().naive_local().checked_sub_days(Days::new(7))?;
+    if let Some(stamp) = Local.from_local_datetime(&target).latest() {
+        return Some(stamp.to_utc());
+    }
+    let previous = Local.from_local_datetime(&target.checked_sub_days(Days::new(1))?).latest()?;
+    Some(previous.offset().from_local_datetime(&target).single()?.to_utc())
+}
+
+pub(crate) fn boot_history() {
+    println!("fleet_light_windows_boot_v1");
+    let mut errors = 0;
+    if let Some(start) = boot_start() {
+        let utc = start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let filter = |ids: &str| format!("*[System[({ids}) and TimeCreated[@SystemTime >= '{utc}']]]");
+        let all = filter("EventID=6005 or EventID=6006 or EventID=41 or EventID=6008 or EventID=1074");
+        let read = visit("System", &all, 40, |handle| {
+            if let Some(row) = Windows::xml(handle).ok().and_then(|xml| boot_row(&xml)) {
+                println!("{row}");
+            } else {
+                errors += 1;
+            }
+            Some(())
+        });
+        errors += usize::from(read.is_none());
+        if let Some(count) = health_count("System", &filter("EventID=41 or EventID=6008"), usize::MAX, false) {
+            println!("KV dirty_boots_7d={count}");
+        } else {
+            errors += 1;
+        }
+    } else {
+        errors = 2;
+    }
+    println!("KT_BOOT_ERRORS {errors}");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::terminated;
+    use super::{boot_row, terminated};
+    #[test]
+    fn boot_projects_only_the_system_metadata() {
+        let xml = r#"<Event><System><Provider Name="fixture"/><EventID>41</EventID><TimeCreated SystemTime="2026-02-15T12:01:02Z"/></System><EventData>private fixture</EventData></Event>"#;
+        let row = boot_row(xml).unwrap();
+        assert!(row.ends_with(" id=41 provider=fixture"));
+        assert!(!row.contains("private"));
+        assert!(boot_row(&xml.replace(">41<", ">999<")).is_none());
+        assert!(boot_row(&xml.replace("fixture\"", "bad&#10;provider\"")).is_none());
+    }
     #[test]
     fn decodes_one_windows_string_within_reported_units() {
         assert_eq!(terminated(&[65, 0, 0, 88], 3), Some([65].as_slice()));

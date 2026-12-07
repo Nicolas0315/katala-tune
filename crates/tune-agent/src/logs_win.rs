@@ -246,6 +246,9 @@ pub fn run(args: &[String]) -> std::process::ExitCode {
 }
 
 #[cfg(windows)]
+pub(crate) use eventlog::boot_history;
+
+#[cfg(windows)]
 pub(crate) fn health_counts() -> impl Iterator<Item = (&'static str, Option<usize>)> {
     let errors = "*[System[(Level=1 or Level=2) and TimeCreated[timediff(@SystemTime)<=86400000]]]";
     let dirty = "*[System[(EventID=41 or EventID=6008) and TimeCreated[timediff(@SystemTime)<=604800000]]]";
