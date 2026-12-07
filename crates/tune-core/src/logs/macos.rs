@@ -113,10 +113,6 @@ fn project(bytes: &[u8], auth: bool, start: i64, now: i64) -> Value {
     for line in bytes.split(|&b| b == b'\n') {
         let Ok(v) = serde_json::from_slice::<Value>(line) else { continue };
         let Some(t) = v["timestamp"].as_str().and_then(stamp) else { continue };
-        // Finish only closed seconds. Events in the active second can still arrive after this query.
-        if t >= now as f64 {
-            continue;
-        }
         let ms = (t * 1000.0) as i64;
         let raw = v["eventMessage"].as_str().unwrap_or("");
         if auth {
@@ -148,7 +144,7 @@ fn project(bytes: &[u8], auth: bool, start: i64, now: i64) -> Value {
         }
         newest = newest.max(t as i64);
     }
-    let next = newest.saturating_add(1).min(now).max(start);
+    let next = newest.saturating_add(1);
     let mut out = finish(rows, if auth { next.max(now - 60) } else { next });
     if !auth {
         out["events"] = json!(events);
@@ -223,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn kernel_groups_before_limiting_and_waits_for_the_open_second() {
+    fn kernel_groups_before_limiting_and_preserves_events_during_collection() {
         let first = "2026-01-15 12:00:00.123456";
         let now = stamp("2026-01-15 12:00:02").unwrap() as i64;
         let raw = [
@@ -233,14 +229,13 @@ mod tests {
         ]
         .join("\n");
         let report = project(raw.as_bytes(), false, now - 3, now);
-        assert_eq!(report["cursor"], now.to_string());
-        assert_eq!(report["events"], 2);
+        assert_eq!(report["cursor"], (now + 1).to_string());
+        assert_eq!(report["events"], 3);
         assert_eq!(report["rows"][0]["count"], 2);
         assert_eq!(report["rows"][0]["uid"], "1-3");
         assert_eq!(report["rows"][0]["message"], "disk 5 token=<redacted>");
         assert_eq!(report["rows"][0]["ts"], ((stamp("2026-01-15 12:00:01.234567").unwrap() * 1000.0) as i64));
-        let next = project(raw.lines().last().unwrap().as_bytes(), false, now, now + 1);
-        assert_eq!(next["rows"][0]["uid"], "3-3");
+        assert_eq!(report["rows"][1]["uid"], "3-3");
         let rows = (0..302).map(|n| json!({"ts":n,"count":3})).collect();
         let cut = finish(rows, now);
         assert_eq!(cut["dropped"], 6);
