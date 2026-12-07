@@ -10,6 +10,13 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
+const PARTS: [&str; 5] = ["listen", "firewall", "gatekeeper", "xprotect", "launchd"];
+
+pub(super) fn failed(reason: String) -> Value {
+    let errors: serde_json::Map<_, _> = PARTS.iter().map(|key| ((*key).to_owned(), json!(reason))).collect();
+    json!({"v":1,"listen":[],"outbound":[],"defense":{},"persist":[],"errors":errors})
+}
+
 static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^v?\d+(\.\d+)+([-+_][0-9A-Za-z.]+)?$").unwrap());
 static XP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Version:\s*(\S+)(?:\s+Installed:\s*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}))?").unwrap());
 static FW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"State = (\d)").unwrap());
@@ -222,7 +229,7 @@ pub(super) async fn read(enabled: bool) -> Result<Option<Value>, String> {
             let cpu = thread_millis();
             let deadline = start + Duration::from_secs(15);
             let mut out = json!({"v":1,"listen":[],"outbound":[],"defense":{},"persist":[],"errors":{},"parts_ms":{}});
-            for key in ["listen", "firewall", "gatekeeper", "xprotect", "launchd"] {
+            for key in PARTS {
                 let at = Instant::now();
                 if at >= deadline {
                     out["errors"][key] = json!("skipped: time budget");
@@ -245,6 +252,13 @@ pub(super) async fn read(enabled: bool) -> Result<Option<Value>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn worker_failure_marks_each_mac_section_unobserved() {
+        let report = failed("worker timed out".into());
+        for part in ["listen", "firewall", "gatekeeper", "xprotect", "launchd"] {
+            assert_eq!(report["errors"][part], "worker timed out");
+        }
+    }
     #[test]
     fn listeners_and_outbound_metadata_match_the_legacy_parser() {
         let source = "shared.15,,\ntcp4 *:8000<->*:*,Listen,\ntcp4 192.0.2.1:8000<->203.0.113.5:50000,Established,\ntcp4 192.0.2.1:50000<->198.51.100.99:443,Established,\ntcp4 192.0.2.1:50001<->198.51.100.99:443,Established,\ntcp6 ::1.50000<->::1.443,Established,\nudp6 *.55000<->*.*,,\nunknown.20,,\ntcp6 fe80::1%en0.55555<->2001:db8::c0de.80,Established,";
