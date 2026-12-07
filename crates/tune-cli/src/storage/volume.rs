@@ -8,10 +8,7 @@ pub(super) fn identity(path: &Path) -> io::Result<u64> {
 }
 
 #[cfg(unix)]
-pub(super) fn available(path: &Path) -> io::Result<u64> {
-    let info = rustix::fs::statvfs(path)?;
-    info.f_bavail.checked_mul(info.f_frsize).ok_or_else(|| io::Error::other("capacity overflow"))
-}
+pub(super) use tune_volume::available;
 
 #[cfg(windows)]
 mod win {
@@ -55,11 +52,7 @@ pub(super) use win::{available, identity};
 // macOS admission uses the same important-usage capacity as the existing Mac probe.
 // Raw free space sampled during the run stays a single comparable series.
 #[cfg(target_os = "macos")]
-pub(super) fn admission(path: &Path) -> Option<u64> {
-    let script = r#"ObjC.import("Foundation"); function run(a) { let v=Ref(), e=Ref(); if (!$.NSURL.fileURLWithPath(a[0]).getResourceValueForKeyError(v,$.NSURLVolumeAvailableCapacityForImportantUsageKey,e)) throw Error("unavailable"); return String(v[0].longLongValue); }"#;
-    let result = std::process::Command::new("/usr/bin/osascript").args(["-l", "JavaScript", "-e", script, "--"]).arg(path).output().ok()?;
-    result.status.success().then(|| std::str::from_utf8(&result.stdout).ok()?.trim().parse().ok()).flatten()
-}
+pub(super) use tune_volume::important_available as admission;
 
 #[cfg(any(target_os = "linux", test))]
 fn classify_linux(release: Option<&str>, wsl_hint: bool) -> Option<&'static str> {
