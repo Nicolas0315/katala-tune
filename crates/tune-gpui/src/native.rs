@@ -34,7 +34,10 @@ use tune_core::engine::Engine;
 use tune_core::live::{Live, Owner, ProcessRoute, Stop};
 use tune_core::nodes;
 
-actions!(tune, [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord]);
+actions!(
+    tune,
+    [Quit, CloseWindow, GoOverview, ReadGpuOnce, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord]
+);
 
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
@@ -469,7 +472,6 @@ struct TuneApp {
     dashboard_minutes: i64,
     dashboard_details: bool,
     dashboard_clock: Instant,
-    diagnostic_gpu_click: std::rc::Rc<std::cell::Cell<bool>>,
     query: String,
     log_level: LogLevel,
     search: Entity<SearchInput>,
@@ -569,7 +571,6 @@ impl TuneApp {
             dashboard_minutes: 60,
             dashboard_details: false,
             dashboard_clock: Instant::now(),
-            diagnostic_gpu_click: Default::default(),
             query: String::new(),
             log_level: LogLevel::All,
             search,
@@ -1214,20 +1215,8 @@ impl TuneApp {
         };
         facts = facts.child(toggle);
         if n.os == "windows" && !matches!(n.health, Health::Excluded(_)) {
-            let node_id = id.to_owned();
             facts = facts.child(
                 div()
-                    .when(self.diagnostic_gpu_click.get(), |button| {
-                        let pending = self.diagnostic_gpu_click.clone();
-                        button.on_children_prepainted(move |children, _, _| {
-                            if let Some(label) = children.first()
-                                && pending.replace(false)
-                            {
-                                let point = label.center();
-                                println!("selftest gpu button ready pid={} x={} y={}", std::process::id(), f32::from(point.x), f32::from(point.y));
-                            }
-                        })
-                    })
                     .id("gpu-reading")
                     .px_3()
                     .py_1p5()
@@ -1238,7 +1227,7 @@ impl TuneApp {
                     .border_1()
                     .border_color(palette::line())
                     .child("GPU を1回計測")
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(Kind::GpuReading, Some(node_id.clone()), cx))),
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| window.dispatch_action(Box::new(ReadGpuOnce), cx)),
             );
         }
         let live_panel = if on { Some(self.live_panel(id)) } else { None };
@@ -2233,6 +2222,11 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &NextPage, window, cx| app.cycle_page(1, window, cx)))
             .on_action(cx.listener(|app, _: &PreviousPage, window, cx| app.cycle_page(-1, window, cx)))
+            .on_action(cx.listener(|app, _: &ReadGpuOnce, _, cx| {
+                if let Some(id) = app.selected.clone() {
+                    app.collect(Kind::GpuReading, Some(id), cx);
+                }
+            }))
             .on_action(cx.listener(|app, _: &Refresh, _, cx| app.reload(cx)))
             .on_action(cx.listener(|app, _: &FocusSearch, window, cx| {
                 if app.selected.is_none() && !matches!(app.page, Page::Overview | Page::Dashboard | Page::Network) {
@@ -2853,12 +2847,13 @@ pub fn run(options: startup::Options) {
                     }
                     if let Some(id) = gpu_reading {
                         window
-                            .update(cx, |app, _, cx| {
-                                app.diagnostic_gpu_click.set(true);
+                            .update(cx, |app, window, cx| {
                                 app.navigate(Page::Overview, Some(id.clone()), cx);
+                                window.focus(&app.focus, cx);
+                                window.on_next_frame(|window, cx| window.dispatch_action(Box::new(ReadGpuOnce), cx));
                             })
                             .map_err(|e| e.to_string())?;
-                        let deadline = Instant::now() + Duration::from_secs(60);
+                        let deadline = Instant::now() + Duration::from_secs(22);
                         loop {
                             cx.background_executor().timer(Duration::from_millis(150)).await;
                             let row = window
