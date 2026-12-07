@@ -88,7 +88,7 @@ async fn observe(node: &Node, opts: &Value, timeout: Duration) -> Result<Value, 
     let remote = if node.is_mac() {
         "exec ~/.katala-tune/bin/tune hygiene-local".to_owned()
     } else if collect::remote_shell(node) == collect::RemoteShell::PowerShell {
-        let script = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; if (!(Test-Path -LiteralPath $p -PathType Leaf)){exit 127}; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); $OutputEncoding=[Console]::InputEncoding; [Console]::In.ReadToEnd() | & $p repo-hygiene; exit $LASTEXITCODE"#;
+        let script = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; if (!(Test-Path -LiteralPath $p -PathType Leaf)){exit 127}; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[Console]::InputEncoding; $OutputEncoding=[Console]::InputEncoding; [Console]::In.ReadToEnd() | & $p repo-hygiene; exit $LASTEXITCODE"#;
         let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
         format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", crate::logs::base64(&bytes))
     } else {
