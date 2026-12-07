@@ -2917,13 +2917,18 @@ pub fn run(options: startup::Options) {
                             let state = window
                                 .update(cx, |app, _, _| {
                                     let job = app.collection.borrow();
-                                    job.maintenance.get(&id).map(|r| {
-                                        r.as_ref().map(|panel| (panel.rows.len(), job.maintenance.len(), app.detail_scroll.max_offset())).map_err(Clone::clone)
+                                    job.maintenance.get(&id).map(|result| {
+                                        let panel = result.as_ref().map_err(Clone::clone)?;
+                                        let receipt = job.result.as_ref().ok_or("missing maintenance receipt")?;
+                                        if receipt.failed != 0 || receipt.complete + receipt.partial != 1 {
+                                            return Err(format!("maintenance read failed: {}", receipt.summary()));
+                                        }
+                                        Ok::<_, String>((panel.rows.len(), job.maintenance.len(), app.detail_scroll.max_offset(), receipt.partial))
                                     })
                                 })
                                 .map_err(|e| e.to_string())?;
                             if let Some(result) = state {
-                                let (rows, targets, range) = result?;
+                                let (rows, targets, range, partial) = result?;
                                 if rows != 7 || targets != 1 || range.width > px(1.) {
                                     return Err(format!("unexpected maintenance layout rows={rows} targets={targets} range={range:?}"));
                                 }
@@ -2939,7 +2944,7 @@ pub fn run(options: startup::Options) {
                                     if offset >= px(0.) {
                                         return Err("maintenance detail failed to scroll".into());
                                     }
-                                    println!("selftest maintenance rows={rows} targets={targets} scroll={offset:?}");
+                                    println!("selftest maintenance rows={rows} targets={targets} read=1 partial={partial} scroll={offset:?}");
                                     complete = true;
                                     break;
                                 }
