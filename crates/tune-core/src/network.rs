@@ -7,8 +7,7 @@ use crate::collect::{self, Runner, System};
 use crate::db::now_ms;
 use crate::nodes::Node;
 
-const MAC: &str = include_str!("../../../probes/mac_network.py");
-// Capability detection has no side effects. Once selected, never repeat a failed active probe in Python.
+// Check support before any requested external traffic.
 const MAC_LAUNCH: &str = r#"helper=$1; shift; if [ -x "$helper" ] && "$helper" network-probe --supported </dev/null >/dev/null 2>&1; then exec "$helper" network-probe "$@"; fi; echo katala-mac-network:unsupported >&2; exit 78"#;
 const WIN: &[u8] = include_bytes!("../../../probes/win_network.ps1");
 const TIMEOUT: Duration = Duration::from_secs(35);
@@ -54,10 +53,9 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
     if node.get("connectivity") == Some(&Value::Bool(false)) || (!node.is_mac() && !node.is_windows()) {
         return json!({ "node_id": node.id, "at": at, "ok": false, "error": "disabled_or_unsupported" });
     }
-    let mut implementation = None;
     let result = if node.is_mac() {
         let suffix = if active { " --probe" } else { "" };
-        let native = if node.local {
+        if node.local {
             let helper = crate::live::local_native().unwrap_or_default();
             let mut args = vec!["-c".into(), MAC_LAUNCH.into(), "network".into(), helper.to_string_lossy().into_owned()];
             if active {
@@ -67,23 +65,6 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
         } else {
             let command = format!("exec /bin/sh -c '{MAC_LAUNCH}' network {}{suffix}", crate::live::NATIVE_REMOTE_MAC);
             runner.run("ssh", &collect::node_ssh_args(node, &command), None, TIMEOUT).await
-        };
-        if native.code == Some(78) && native.err.lines().any(|line| line.trim() == "katala-mac-network:unsupported") {
-            let remaining = TIMEOUT.saturating_sub(started.elapsed());
-            implementation = Some("legacy_python");
-            if node.local {
-                let mut args = vec!["-".into()];
-                if active {
-                    args.push("--probe".into());
-                }
-                runner.run("/usr/bin/python3", &args, Some(MAC.as_bytes()), remaining).await
-            } else {
-                let command = format!("exec /usr/bin/python3 -{suffix}");
-                runner.run("ssh", &collect::node_ssh_args(node, &command), Some(MAC.as_bytes()), remaining).await
-            }
-        } else {
-            implementation = Some("rust");
-            native
         }
     } else {
         let script = String::from_utf8_lossy(WIN).trim_start_matches('\u{feff}').to_string();
@@ -104,8 +85,10 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
             runner.run("ssh", &collect::node_ssh_args(node, &command), Some(payload.as_bytes()), TIMEOUT).await
         }
     };
-    let data = collect::last_json_line(&result.out).and_then(|v| sanitize(&v, node, active));
-    let error = if result.code != Some(0) {
+    let data = (result.code == Some(0)).then(|| collect::last_json_line(&result.out).and_then(|v| sanitize(&v, node, active))).flatten();
+    let error = if node.is_mac() && result.code == Some(78) && result.err.lines().any(|line| line.trim() == "katala-mac-network:unsupported") {
+        Some("native_helper_update_required")
+    } else if result.code != Some(0) {
         Some(collect::classify_failure(&result))
     } else if data.is_none() {
         Some("invalid_report")
@@ -114,8 +97,8 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
     };
     // 生の stdout/stderr は宛先や OS のパスを含む可能性があるため返さない。
     let mut row = json!({ "node_id": node.id, "at": at, "ok": error.is_none(), "wall_s": started.elapsed().as_secs_f64(), "data": data, "error": error });
-    if let Some(implementation) = implementation.filter(|_| error.is_none()) {
-        row["implementation"] = json!(implementation);
+    if node.is_mac() && error.is_none() {
+        row["implementation"] = json!("rust");
     }
     row
 }
@@ -211,7 +194,7 @@ mod tests {
         assert_eq!(*fake.0.lock().unwrap(), ["/bin/sh", "ssh", "powershell.exe", "ssh"]);
     }
     #[tokio::test]
-    async fn scripts_only_travel_after_an_unsupported_helper() {
+    async fn missing_helper_reports_upgrade_without_transferring_or_repeating_a_probe() {
         struct Transport {
             first_code: i32,
             first_stderr: &'static str,
@@ -223,10 +206,7 @@ mod tests {
                 assert!(timeout <= TIMEOUT);
                 assert!(args.last().unwrap().ends_with(" --probe"));
                 self.calls.lock().unwrap().push(input.is_some());
-                if let Some(script) = input {
-                    assert_eq!(script, MAC.as_bytes());
-                }
-                let (code, err) = if input.is_some() { (0, "") } else { (self.first_code, self.first_stderr) };
+                let (code, err) = (self.first_code, self.first_stderr);
                 Box::pin(async move {
                     let out = json!({"schema":"katala_network_check.v1","platform":"darwin","active_probes":true,"https":{"named":{"state":"timed_out"},"fixed_ip":{"state":"dns_failed"}}});
                     RunResult { code: Some(code), err: err.into(), out: out.to_string() }
@@ -235,20 +215,26 @@ mod tests {
         }
         for (code, stderr, expected, implementation) in [
             (0, "", vec![false], Some("rust")),
-            (78, "katala-mac-network:unsupported", vec![false, true], Some("legacy_python")),
+            (78, "katala-mac-network:unsupported", vec![false], None),
             (78, "unexpected error", vec![false], None),
             (255, "", vec![false], None),
         ] {
             let runner = Transport { first_code: code, first_stderr: stderr, calls: Mutex::default() };
             let result = check_one(&runner, &node("macos", false), true).await;
             assert_eq!(result["implementation"].as_str(), implementation);
+            if code != 0 {
+                assert!(result["data"].is_null());
+            }
+            if stderr == "katala-mac-network:unsupported" {
+                assert_eq!(result["error"], "native_helper_update_required");
+            }
             assert_eq!(*runner.calls.lock().unwrap(), expected);
         }
     }
 
     #[cfg(target_os = "macos")]
     #[tokio::test]
-    async fn launcher_falls_back_before_probe_only() {
+    async fn launcher_checks_support_before_probing() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("kt-network-test-{}-{}", std::process::id(), now_ms()));
         std::fs::create_dir(&dir).unwrap();

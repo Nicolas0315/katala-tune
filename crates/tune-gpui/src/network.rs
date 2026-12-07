@@ -54,6 +54,7 @@ fn error_label(value: &Value) -> &'static str {
         Some("timeout") => "機体からの取得がタイムアウト",
         Some("auth") => "機体への認証失敗",
         Some("unreachable") => "機体へ接続できません",
+        Some("native_helper_update_required") => "機体の tune-agent を接続診断対応版に更新してください",
         Some("invalid_report") => "診断reportを検証できません",
         Some("disabled_or_unsupported" | "policy_refused") => "現在の台帳・connectivity許可・対応OSによる対象外",
         _ => "診断要求を完了できません（台帳・許可・実行状態を確認してください）",
