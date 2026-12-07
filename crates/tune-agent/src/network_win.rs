@@ -1,4 +1,5 @@
 //! Passive, local IP Helper API observations. Addresses never enter the serialized report.
+#![allow(unsafe_code)] // Win32 calls and traversal of their owned address/route buffers; invariants are documented at each call.
 use serde_json::{Value, json};
 use std::{ffi::OsString, mem::size_of, net::IpAddr, os::windows::ffi::OsStringExt, path::PathBuf, ptr, time::Duration};
 use windows_sys::Win32::{
