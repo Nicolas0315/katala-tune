@@ -74,6 +74,10 @@ function fixture() {
     { timestamp: '2026-10-01T01:00:02Z', type: 'event_msg', payload: { type: 'token_count', info: 'not-an-object' } },
     { timestamp: '2026-10-01T01:00:03Z', type: 'event_msg', payload: { type: 'task_complete', error: 'boom' } },
   ]));
+  // Identical mtimes exercise the previous full-path tie break on every filesystem.
+  for (const file of [path.join(proj, 's1.jsonl'), path.join(proj, 's1', 'subagents', 'agent-x.jsonl')]) {
+    fs.utimesSync(file, 1790812800, 1790812800);
+  }
   return { home, proj, cdx };
 }
 
