@@ -18,12 +18,12 @@ test('版: 書き換えは版の行だけで、読み直すと新しい版にな
     const after = h.set(before, '9.8.7-rc.1');
     assert.equal(h.get(after), '9.8.7-rc.1', f);
     const changed = before.split('\n').filter((l, i) => l !== after.split('\n')[i]);
-    assert.ok(changed.length >= 1 && changed.length <= (f === 'Cargo.lock' ? 12 : 3), `${f}: ${changed.length} 行`);
+    assert.ok(changed.length >= 1 && changed.length <= (f === 'Cargo.lock' ? 13 : 3), `${f}: ${changed.length} 行`);
     assert.equal(before.split('\n').length, after.split('\n').length, f);
   }
 });
 
-test('版: Cargo.lock は純LF・CRLFそれぞれの改行を保って全12 crateを更新する', () => {
+test('版: Cargo.lock は純LF・CRLFそれぞれの改行を保って全13 crateを更新する', () => {
   const h = FILES['Cargo.lock'];
   const source = read('Cargo.lock');
   const expectedBefore = JSON.parse(read('package.json')).version;
@@ -34,7 +34,7 @@ test('版: Cargo.lock は純LF・CRLFそれぞれの改行を保って全12 crat
     const after = h.set(before, '9.8.7-rc.1');
 
     assert.equal(h.get(after), '9.8.7-rc.1', `${label}: 書換え後の版を読む`);
-    for (const crate of ['katala-tune', 'tune-core', 'tune-cli', 'tune-link', 'tune-agent', 'tune-gpui', 'gpui-cargo', 'tune-volume', 'tune-log-text', 'tune-codex-limits', 'tune-ai-sessions', 'tune-repo-hygiene']) {
+    for (const crate of ['katala-tune', 'tune-core', 'tune-cli', 'tune-link', 'tune-agent', 'tune-gpui', 'gpui-cargo', 'tune-volume', 'tune-log-text', 'tune-codex-limits', 'tune-ai-sessions', 'tune-repo-hygiene', 'tune-windows-metrics']) {
       const escapedEol = eol === '\n' ? '\\n' : '\\r\\n';
       assert.match(after, new RegExp(`${escapedEol}name = "${crate}"${escapedEol}version = "9\\.8\\.7-rc\\.1"`), `${label}: ${crate}`);
     }
