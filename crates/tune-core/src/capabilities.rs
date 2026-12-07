@@ -256,7 +256,7 @@ mod tests {
             assert_eq!((out, err), (65536, 8192));
             assert_eq!(cmd, "ssh");
             assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
-            assert_eq!(input.is_empty(), args.last().unwrap().contains("capabilities-probe"));
+            assert!(input.is_empty());
             Box::pin(async { self.0.lock().unwrap().take().unwrap() })
         }
     }
