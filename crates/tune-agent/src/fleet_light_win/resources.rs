@@ -11,6 +11,34 @@ fn text(row: &IWbemClassObject, name: &str) -> Option<String> {
     BSTR::try_from(&field(row, name)?).ok().map(|v| v.to_string())
 }
 
+fn memory(until: Instant) -> Value {
+    // Win32_OperatingSystem reports these four values in KiB.
+    let mut memory = Value::Null;
+    let result = tune_windows_metrics::wmi::with_local_cim(|svc| {
+        rows(svc, "SELECT TotalVisibleMemorySize,FreePhysicalMemory,TotalVirtualMemorySize,FreeVirtualMemory FROM Win32_OperatingSystem", until, |row| {
+            let mut values = serde_json::Map::new();
+            for key in ["TotalVisibleMemorySize", "FreePhysicalMemory", "TotalVirtualMemorySize", "FreeVirtualMemory"] {
+                let kib = text(&row, key).and_then(|value| value.parse::<u64>().ok()).ok_or("missing memory counter")?;
+                values.insert(key.into(), json!(kib));
+            }
+            memory = Value::Object(values);
+            Ok(())
+        })
+    });
+    if result.is_err() { Value::Null } else { memory }
+}
+
+fn gpu(_: Instant) -> Value {
+    let Some(executable) = tune_agent::nvidia_smi() else { return json!([]) };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return Value::Null };
+    let args = ["--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw", "--format=csv,noheader"];
+    let out = runtime.block_on(crate::network_probe::run(executable, &args));
+    if out.status != Some(0) || out.text.trim().is_empty() {
+        return Value::Null;
+    }
+    json!(out.text.lines().collect::<Vec<_>>())
+}
+
 fn volumes(until: Instant) -> Value {
     let mut data = Vec::new();
     let mut errors = 0;
@@ -55,14 +83,14 @@ fn defender(until: Instant) -> Value {
 pub(crate) fn report() {
     let until = Instant::now() + Duration::from_secs(8);
     let (tx, rx) = mpsc::channel();
-    for (key, read) in [("storage", volumes as fn(Instant) -> Value), ("defender", defender)] {
+    for (key, read) in [("storage", volumes as fn(Instant) -> Value), ("defender", defender), ("memory_kib", memory), ("gpu_lines", gpu)] {
         let tx = tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send((key, read(until)));
         });
     }
     drop(tx);
-    let mut report = json!({"schema":"fleet_light_windows_resources_v1","storage":null,"defender":null});
+    let mut report = json!({"schema":"fleet_light_windows_resources_v1","storage":null,"defender":null,"memory_kib":null,"gpu_lines":null});
     while let Ok((key, value)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
         report[key] = value;
     }
