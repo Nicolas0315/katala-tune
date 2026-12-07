@@ -23,9 +23,11 @@ pub const MAC_PROBE: &str = include_str!("../../../probes/mac_probe.py");
 pub const MAC_LOGS: &str = include_str!("../../../probes/mac_logs.py");
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
 pub const WIN_PROBE: &[u8] = include_bytes!("../../../probes/win_probe.ps1");
-pub const WIN_LOGS: &[u8] = include_bytes!("../../../probes/win_logs.ps1");
+#[cfg(test)]
+pub const WIN_LOGS: &[u8] = include_bytes!("../../../test/fixtures/reference/win_logs.ps1");
 /// ログオンの記録（win_security）。win_logs.ps1 と合わせると取り込みのコマンド行（8191 バイト）に収まらないので別にする
-pub const WIN_LOGONS: &[u8] = include_bytes!("../../../probes/win_logons.ps1");
+#[cfg(test)]
+pub const WIN_LOGONS: &[u8] = include_bytes!("../../../test/fixtures/reference/win_logons.ps1");
 
 pub const SSH_OPTS: [&str; 11] =
     ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ControlMaster=no", "-o", "ControlPath=none"];

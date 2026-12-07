@@ -7958,6 +7958,7 @@ dependencies = [
  "tune-ai-sessions",
  "tune-codex-limits",
  "tune-link",
+ "tune-log-text",
  "tune-repo-hygiene",
  "windows 0.61.3",
  "windows-sys 0.61.2",
@@ -8024,6 +8025,7 @@ dependencies = [
  "toml 1.1.6+spec-1.1.0",
  "tune-ai-sessions",
  "tune-codex-limits",
+ "tune-log-text",
  "tune-repo-hygiene",
  "windows-sys 0.61.2",
 ]
@@ -8068,6 +8070,13 @@ dependencies = [
  "tokio",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "tune-log-text"
+version = "0.7.0-rc.1"
+dependencies = [
+ "regex",
 ]
 
 [[package]]
