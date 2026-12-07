@@ -2,7 +2,7 @@
 use super::{Event, EventLog};
 use std::{collections::HashMap, ptr};
 use windows_sys::Win32::{
-    Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, GetLastError},
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, ERROR_TIMEOUT, GetLastError},
     Globalization::SetThreadUILanguage,
     System::{
         Console::{GetConsoleOutputCP, GetConsoleProcessList, SetConsoleOutputCP},
@@ -225,8 +225,16 @@ fn visit(channel: &str, xpath: &str, limit: usize, mut observe: impl FnMut(&Hand
         let mut handles = [0; 32];
         let wanted = (limit - visited).min(handles.len()) as u32;
         let mut n = 0;
-        if unsafe { EvtNext(query.0, wanted, handles.as_mut_ptr(), 500, 0, &mut n) } == 0 {
-            return (unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS).then_some(());
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let timeout = remaining.as_millis().min(500) as u32;
+        if unsafe { EvtNext(query.0, wanted, handles.as_mut_ptr(), timeout, 0, &mut n) } == 0 {
+            match unsafe { GetLastError() } {
+                // A wait slice expired. The same enumerator can still finish
+                // (including a valid empty channel) within its overall budget.
+                ERROR_TIMEOUT => continue,
+                ERROR_NO_MORE_ITEMS => return Some(()),
+                _ => return None,
+            }
         }
         if n == 0 || n > wanted {
             return None;
