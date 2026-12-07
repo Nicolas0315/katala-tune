@@ -101,6 +101,7 @@ pub fn panel(plan: &Value) -> Panel {
             badge: format!("{support} · {executable}"),
             detail: format!("{reason}。復旧条件は{}。", list(&action["recovery_conditions"])),
             tone: Tone::Muted,
+            agent: None,
             undo: None,
         });
     }
