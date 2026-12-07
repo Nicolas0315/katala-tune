@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn missing_partial_zero_and_timeout_are_distinct_cache_observations() {
-        let mut sample = Out { started: true, timed_out: false, ok: true, out: "0\tpath".into(), err: String::new() };
+        let mut sample = Out { started: true, code: None, timed_out: false, ok: true, out: "0\tpath".into(), err: String::new() };
         assert_eq!(cache_row("folder", &sample), json!({"path":"folder","gb":0.0}));
         sample.ok = false;
         assert_eq!(cache_row("folder", &sample), json!({"path":"folder","gb":null,"partial_gb":0.0}));

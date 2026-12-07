@@ -494,7 +494,7 @@ function machineHtml(d, r) {
     ['OS', d.host.os], ['CPU', `${d.host.cpu}（${d.host.cores} スレッド${d.host.p_cores ? ` · P ${d.host.p_cores} / E ${d.host.e_cores}` : ''}）`],
     ['稼働時間', d.host.uptime_h != null ? `${(d.host.uptime_h / 24).toFixed(1)} 日` : '-'],
     ['メモリ', `${d.memory.total_gb} GB · 空き ${d.memory.available_pct}%${d.memory.swap_used_gb != null ? ` · swap ${d.memory.swap_used_gb} GB` : ''}${d.memory.commit_pct != null ? ` · コミット ${d.memory.commit_pct}%` : ''}`],
-    ['計測（5回）', d.bench ? `${d.bench.runs_ms.join(' / ')} ms（中央値 ${d.bench.median_ms}）` : d.benchmark_skipped ? '台帳の設定で省略' : '計測結果なし'],
+    ['計測（5回）', d.bench ? `${d.bench.runs_ms.join(' / ')} ms（中央値 ${d.bench.median_ms}・${d.bench.method || '従来計測'}）` : d.benchmark_skipped ? '台帳の設定で省略' : '計測結果なし'],
   ];
   if (d.load) rows.push(['load', d.load.join(' / ')]);
   if (d.power?.plan_name) rows.push(['電源プラン', d.power.plan_name]);
@@ -528,12 +528,16 @@ async function historyHtml(id) {
   const last = h.slice(-40);
   const pts = (k) => last.map((x) => ({ t: x.at, v: x[k] }));
   const latest = last.at(-1);
+  const methods = [...new Set(last.filter(x => x.bench_ms != null).map(x => x.bench_method || '従来計測'))];
+  const benchCharts = methods.map(method => box('計測', method, Charts.line(
+    last.map(x => ({ t:x.at, v:(x.bench_method || '従来計測') === method ? x.bench_ms : null })),
+    { unit:'ms', tone:'accent', better:'low', label:'計測' }))).join('');
   const adapters = [...new Set(last.flatMap(x => (x.gpus || []).map((g,i) => g.uuid || `index:${g.adapter_index ?? i}`)))];
   const gpuOf = (x,id) => (x.gpus || []).find((g,i) => (g.uuid || `index:${g.adapter_index ?? i}`) === id);
   const gpuHistory = adapters.map(id => { const g = [...last].reverse().map(x => gpuOf(x,id)).find(Boolean); return box(`${g.name || 'GPU'} VRAM`, 'MiB・adapter別', Charts.line(last.map(x => ({t:x.at,v:gpuOf(x,id)?.mem_used_mb ?? null})), {unit:'MiB',tone:'info',min:0,label:'VRAM使用量'})); }).join('');
   return `<div class="charts">
       ${box('スコア', '100 点満点', Charts.line(pts('score'), { min: 0, max: 100, tone: Charts.scoreTone(latest.score), marks: [{ v: 80, tone: 'ok' }, { v: 55, tone: 'warn' }], better: 'high', label: 'スコア' }))}
-      ${box('計測', 'ms', Charts.line(pts('bench_ms'), { unit: 'ms', tone: 'accent', better: 'low', label: '計測' }))}
+      ${benchCharts}
       ${box('CPU 使用率', '%', Charts.line(pts('cpu'), { unit: '%', min: 0, max: 100, tone: 'info', marks: [{ v: TH.cpu.crit, tone: 'crit' }, { v: TH.cpu.warn, tone: 'warn' }], label: 'CPU 使用率' }))}
       ${box('空きメモリ', '%', Charts.line(pts('mem_avail'), { unit: '%', min: 0, max: 100, tone: 'info', marks: [{ v: 20, tone: 'warn' }, { v: 10, tone: 'crit' }], better: 'high', label: '空きメモリ' }))}
       ${gpuHistory}
@@ -542,7 +546,7 @@ async function historyHtml(id) {
     ${UI.table({
       cols: [{ label: '日時' }, { label: 'スコア', cls: 'n' }, { label: '計測', cls: 'n' }, { label: 'CPU', cls: 'n' }, { label: '空きメモリ', cls: 'n' }, { label: 'swap', cls: 'n' }, { label: 'VRAM used / total / free (MiB)' }, { label: 'Process / Thread / Handle' }, { label: '重大 / 注意', cls: 'n' }],
       cls: 'scroll-x', rows: last.slice().reverse(),
-      row: (x) => `<td class="muted">${esc(fmtTime(x.at))}</td><td class="n"><b class="${scoreClass(x.score)}">${esc(x.score ?? '-')}</b></td><td class="n">${withUnit(x.bench_ms, ' ms')}</td><td class="n">${withUnit(x.cpu, '%')}</td><td class="n">${withUnit(x.mem_avail, '%')}</td><td class="n">${withUnit(x.swap_gb, ' GB')}</td>`
+      row: (x) => `<td class="muted">${esc(fmtTime(x.at))}</td><td class="n"><b class="${scoreClass(x.score)}">${esc(x.score ?? '-')}</b></td><td class="n">${withUnit(x.bench_ms, ' ms')}${x.bench_ms == null ? '' : ' · ' + esc(x.bench_method || '従来計測')}</td><td class="n">${withUnit(x.cpu, '%')}</td><td class="n">${withUnit(x.mem_avail, '%')}</td><td class="n">${withUnit(x.swap_gb, ' GB')}</td>`
         + `<td>${(x.gpus || []).map(g => `${esc(g.name || 'GPU')}: ${g.memory_kind === 'unified' ? '統合メモリ共有・専用VRAM該当なし' : `${esc(g.mem_used_mb ?? '未取得')} / ${esc(g.mem_total_mb ?? '未取得')} / ${esc(g.mem_free_mb ?? '未取得')} · ${esc(g.mem_used_pct ?? '未取得')}%`}`).join('<br>')}</td><td>${esc(x.process_count ?? '未取得')} / ${esc(x.thread_count ?? '未取得')} / ${esc(x.handle_count ?? '未取得')}</td>`
         + `<td class="n">${x.critical ? `<span class="sc-crit">${x.critical}</span>` : '0'} / ${x.warn ? `<span class="sc-warn">${x.warn}</span>` : '0'}</td>`,
     })}`;

@@ -731,14 +731,14 @@ pub fn macmon_metrics(data: &Value) -> Option<Map<String, Value>> {
     Some(m)
 }
 
-fn macmon_path() -> PathBuf {
+pub(super) fn macmon_path() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let managed = home.join(".katala-tune/bin/macmon");
     let exec = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
     if exec(&managed) {
         return managed;
     }
-    let found = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|d| d.join("macmon")).find(exec));
+    let found = std::env::split_paths(&crate::probe::path_env()).map(|d| d.join("macmon")).find(exec);
     found.unwrap_or(managed)
 }
 
