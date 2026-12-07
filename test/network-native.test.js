@@ -18,7 +18,7 @@ test('native probes keep PS5.1 format and avoid broad inventories and mutable co
   assert.deepEqual([...b.subarray(0, 3)], [239,187,191]);
   assert.ok([...b.subarray(3)].every(n => n < 128));
   assert.ok(!b.subarray(3).toString().includes("'"));
-  for (const source of [fs.readFileSync(ps,'utf8'), fs.readFileSync('crates/tune-agent/src/network_mac.rs','utf8')]) {
+  for (const source of [fs.readFileSync(ps,'utf8'), fs.readFileSync('crates/tune-agent/src/network_probe.rs','utf8')]) {
     assert.doesNotMatch(source, /Get-CimInstance|Get-WmiObject|Get-NetTCPConnection|Get-WinEvent|Set-Net|netsh|Win32_Service|schtasks|security find|lsof/);
     assert.match(source, /--max-time/);
   }
