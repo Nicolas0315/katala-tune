@@ -207,6 +207,14 @@ const COMMANDS: &[Command] = &[
         notes: "台帳やDBを開かず、パッケージマネージャを起動しない。",
     },
     Command {
+        name: "ai-sessions-local",
+        arguments: &[],
+        summary: "この機体のAIセッションの利用量を集計",
+        format: "json",
+        effects: 0,
+        notes: "標準入力のカーソルから読み、利用量と出典の指紋を返す。",
+    },
+    Command {
         name: "hygiene-local",
         arguments: &[],
         summary: "標準入力の探索範囲と予算でこの端末の Git 衛生状態を調査",

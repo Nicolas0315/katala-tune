@@ -7956,6 +7956,7 @@ dependencies = [
  "roxmltree",
  "serde_json",
  "tokio",
+ "tune-ai-sessions",
  "tune-codex-limits",
  "tune-link",
  "tune-repo-hygiene",
@@ -7964,6 +7965,19 @@ dependencies = [
  "windows-sys 0.61.2",
  "winreg",
  "zeroize",
+]
+
+[[package]]
+name = "tune-ai-sessions"
+version = "0.7.0-rc.1"
+dependencies = [
+ "chrono",
+ "dirs 7.0.0",
+ "indexmap 2.14.2",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "walkdir",
 ]
 
 [[package]]
@@ -8014,6 +8028,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.6+spec-1.1.0",
+ "tune-ai-sessions",
  "tune-codex-limits",
  "tune-repo-hygiene",
  "windows-sys 0.61.2",

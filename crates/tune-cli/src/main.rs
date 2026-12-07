@@ -495,6 +495,12 @@ async fn async_main(args: Vec<String>) -> ExitCode {
             }
             tune_core::inventory::local_report().await.map(|v| print(&v))
         }
+        "ai-sessions-local" => {
+            if !rest.is_empty() {
+                return usage();
+            }
+            tune_core::ai_sessions::local_from_stdin().map(|v| print(&v)).map_err(String::from)
+        }
         "hygiene-local" => {
             if !rest.is_empty() {
                 return usage();

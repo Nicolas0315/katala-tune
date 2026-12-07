@@ -333,10 +333,6 @@ impl Engine {
                     json!({ "node_id": n.id, "ok": false, "error": msg, "wall_s": wall_s })
                 }
             },
-            Fetched::NoPython(m) => {
-                let _ = self.with_db(|d| d.ai_error(&n.id, &m, true, now));
-                json!({ "node_id": n.id, "ok": false, "no_python": true, "error": m, "wall_s": wall_s })
-            }
             Fetched::Error(e) => {
                 let _ = self.with_db(|d| d.ai_error(&n.id, &e, false, now));
                 json!({ "node_id": n.id, "ok": false, "error": e, "wall_s": wall_s })
