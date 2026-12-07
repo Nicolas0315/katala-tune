@@ -13,6 +13,7 @@ use std::{
     os::fd::{AsRawFd, FromRawFd},
     path::{Component, Path},
     process::Stdio,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -63,7 +64,16 @@ fn open_path(path: &Path, directory: bool) -> Result<File, Error> {
     Ok(parent)
 }
 
+/// Serializes standalone reader termination with Git spawn, kill and wait.
+#[derive(Clone, Default)]
+pub struct GitLifecycle(Arc<Mutex<bool>>);
+impl GitLifecycle {
+    pub fn close(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    }
+}
 struct Posix {
+    git: GitLifecycle,
     runtime: tokio::runtime::Runtime,
 }
 impl SourceIo for Posix {
@@ -108,6 +118,12 @@ impl GitRunner for Posix {
         unsafe {
             cmd.pre_exec(move || if libc::fchdir(directory.as_raw_fd()) == 0 { Ok(()) } else { Err(io::Error::last_os_error()) });
         }
+        // Hold the gate until the bounded runner has killed and reaped Git.
+        // The watchdog can still interrupt unrelated filesystem or pipe I/O.
+        let closed = self.git.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *closed {
+            return Err(Error::Timeout);
+        }
         let budget = q.deadline().checked_duration_since(Instant::now()).ok_or(Error::Timeout)?.min(Duration::from_secs(3));
         let result = self.runtime.block_on(crate::collect::run_bounded_portable(cmd, &[], budget, q.stdout_limit(), q.stderr_limit()));
         if result.timed_out {
@@ -150,12 +166,13 @@ fn runtime() -> Result<(RemoteRuntimeKind, Option<String>), Error> {
 }
 
 /// Read a private request and emit only the completed, validated capture.
-pub fn read(input: &[u8], started: Instant) -> Result<Vec<u8>, Error> {
+pub fn read(input: &[u8], started: Instant, outer: Duration, git: GitLifecycle) -> Result<Vec<u8>, Error> {
     let r: Request = super::super::windows_reader::strict_json(input).map_err(|_| Error::Policy)?;
     if r.work_timeout_ms == 0 || r.work_timeout_ms > r.limits.remote_timeout_seconds.saturating_mul(1000) || input.len() > r.limits.file_bytes {
         return Err(Error::Limit);
     }
-    let end = started.checked_add(Duration::from_millis(r.work_timeout_ms)).ok_or(Error::Limit)?;
+    let end =
+        started.checked_add(Duration::from_millis(r.work_timeout_ms).min(outer.saturating_sub((outer / 5).min(Duration::from_secs(3))))).ok_or(Error::Limit)?;
     let (kind, distro) = runtime()?;
     if r.expected_runtime != kind || r.expected_distro != distro {
         return Err(Error::Identity);
@@ -211,7 +228,7 @@ pub fn read(input: &[u8], started: Instant) -> Result<Vec<u8>, Error> {
     }
     request.source_allowlist = Some(page);
     request.cursor = None;
-    let posix = Posix { runtime: tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Error::Source)? };
+    let posix = Posix { git, runtime: tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Error::Source)? };
     let cursor = |index, width| json!({"version":2,"fingerprint":fingerprint,"index":index,"width":width});
     let encode = |capture| {
         let mut out = serde_json::to_value(capture).map_err(|_| Error::Source)?;
@@ -253,5 +270,50 @@ pub fn read(input: &[u8], started: Instant) -> Result<Vec<u8>, Error> {
             encode(capture)
         }
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn watchdog_waits_for_active_child_and_prevents_another_spawn() {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!("git-watchdog-{}-{}", std::process::id(), crate::db::now_ms()));
+        fs::create_dir(&dir).unwrap();
+        let script = dir.join("fixture");
+        fs::write(&script, "#!/bin/sh\necho $$ > pid\nexec /bin/sleep 10\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let q = GitCommand {
+            program: script.to_str().unwrap().into(),
+            directory: dir.to_str().unwrap().into(),
+            operation: GitOperation::Head,
+            environment: vec![],
+            platform: RemotePlatform::Posix,
+            deadline: Instant::now() + Duration::from_secs(2),
+            stdout_limit: 32,
+            stderr_limit: 32,
+        };
+        let gate = GitLifecycle::default();
+        let posix = Posix { git: gate.clone(), runtime: tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() };
+        std::thread::scope(|scope| {
+            let active = scope.spawn(|| posix.run(&q));
+            while !dir.join("pid").exists() && Instant::now() < q.deadline() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            gate.close();
+            assert!(matches!(active.join().unwrap(), Err(Error::Timeout)));
+        });
+        let pid = fs::read_to_string(dir.join("pid")).unwrap().trim().parse::<i32>().unwrap();
+        // SAFETY: signal zero only checks whether the fixture PID still exists.
+        #[allow(unsafe_code)]
+        let status = unsafe { libc::kill(pid, 0) };
+        assert_eq!(status, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        fs::remove_file(dir.join("pid")).unwrap();
+        assert!(matches!(posix.run(&q), Err(Error::Timeout)));
+        assert!(!dir.join("pid").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
