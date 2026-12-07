@@ -395,6 +395,16 @@ test('Mac 固定CLIは nonet と数値だけを渡し、再読・旧版・欠け
     return answer;
   };
   try {
+    const legacyName = 'Fixture-token=synthetic.crash';
+    db.insertLogs(node.id,'mac_diag',normalize('mac_diag',[{...row,uid:legacyName}]));
+    db.cursorOk(node.id,'mac_diag','999',1);
+    row.uid = 'diag:sha256:' + require('node:crypto').createHash('sha256').update(legacyName).digest('hex');
+    answer.out = JSON.stringify(data);
+    assert.equal((await syncNode(db,node,{run})).sources.mac_diag.inserted,0);
+    assert.equal(db.db.prepare("select count(*) as n from logs where uid=?").get(legacyName).n,0);
+    assert.equal(db.db.prepare("select count(*) as n from logs where uid=?").get(row.uid).n,1);
+    row.uid = 'fixture';
+    answer.out = JSON.stringify(data);
     assert.equal((await syncNode(db,node,{run})).sources.mac_diag.inserted,1);
     assert.equal((await syncNode(db,node,{run})).sources.mac_diag.inserted,0);
     data.sources.mac_kernel.rows = [{}];

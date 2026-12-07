@@ -104,6 +104,19 @@ impl Store {
     /// 正規化済みのログを入れる。新しく入った件数を返す（再送分は数えない）
     pub fn insert_logs(&self, node_id: &str, source: &str, rows: &[LogRow], now: i64) -> Result<usize> {
         self.tx(|c| {
+            if source == "mac_diag" {
+                let protected: std::collections::HashSet<&str> = rows.iter().filter_map(|r| r.uid.strip_prefix("diag:sha256:")).collect();
+                if !protected.is_empty() {
+                    let mut select = c.prepare("SELECT uid FROM logs WHERE node_id=? AND source='mac_diag' AND uid NOT LIKE 'diag:sha256:%'")?;
+                    let names = select.query_map([node_id], |r| r.get::<_,String>(0))?.collect::<Result<Vec<_>>>()?;
+                    for name in names {
+                        let digest = super::sha256_hex(name.as_bytes());
+                        if protected.contains(digest.as_str()) {
+                            c.execute("UPDATE logs SET uid=? WHERE node_id=? AND source='mac_diag' AND uid=?", params![format!("diag:sha256:{digest}"),node_id,name])?;
+                        }
+                    }
+                }
+            }
             let mut ins = c.prepare_cached(
                 "INSERT OR IGNORE INTO logs (node_id, source, uid, ts, level, provider, event_id, message, fingerprint, ingested_at, occurrences) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )?;
@@ -254,6 +267,22 @@ mod tests {
             fingerprint: "fp-example".into(),
             occurrences: count,
         }
+    }
+
+    #[test]
+    fn protected_diagnostic_name_replays_the_existing_row_and_cursor() {
+        let db = Store::open_in_memory().unwrap();
+        let original = "fixture-token=synthetic.crash";
+        let hashed = format!("diag:sha256:{}", crate::db::sha256_hex(original.as_bytes()));
+        assert_eq!(db.insert_logs("node", "mac_diag", &[row(original, 1), row("ordinary.crash", 1)], 1).unwrap(), 2);
+        db.cursor_ok("node", "mac_diag", Some(&json!("1234")), 2, &json!(0), None).unwrap();
+        assert_eq!(db.insert_logs("node", "mac_diag", &[row(&hashed, 1), row("ordinary.crash", 1)], 2).unwrap(), 0);
+        assert_eq!(db.cursor("node", "mac_diag").unwrap().unwrap()["cursor"], "1234");
+        let stored = db.query_logs(&json!({})).unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(!stored.iter().any(|r| r["uid"] == original));
+        assert!(stored.iter().any(|r| r["uid"] == hashed));
+        assert_eq!(db.signatures(&json!({"since":0})).unwrap()[0]["total"], 2);
     }
 
     #[test]
