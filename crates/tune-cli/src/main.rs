@@ -425,6 +425,12 @@ async fn async_main(args: Vec<String>) -> ExitCode {
         return if ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let res: Result<(), String> = match cmd.as_str() {
+        "ai-sessions-local" => {
+            if !rest.is_empty() {
+                return usage();
+            }
+            tune_core::ai_sessions::local_from_stdin().map(|v| print(&v)).map_err(String::from)
+        }
         "hygiene-local" => {
             if !rest.is_empty() {
                 return usage();

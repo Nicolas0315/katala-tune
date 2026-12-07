@@ -392,6 +392,18 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["ai-sessions"] {
+        return match tune_ai_sessions::from_stdin() {
+            Ok(v) => {
+                println!("{v}");
+                ExitCode::SUCCESS
+            }
+            Err(reason) => {
+                eprintln!("{reason}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args == ["repo-hygiene"] {
         let Ok(options) = tune_repo_hygiene::Options::stdin() else {
             eprintln!("invalid_hygiene_options");

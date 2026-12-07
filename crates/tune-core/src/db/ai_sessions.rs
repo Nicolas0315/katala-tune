@@ -7,7 +7,7 @@
 //!   どの区間（source_span）で初めて見えたかを持つ。機体ごとの重複除去（ファイルをまたぐ）と費用の推定はここから行う（db/ai_usage.rs）。
 //!   元のファイルが消えても残す（履歴の量と、ほかのファイルとの重複除去が変わらないように）
 //!
-//! 調査（probes/ai_sessions.py）の出力をそのまま受け取り、mode が replace なら置き換え、add なら足す。
+//! Rust 収集器（tune-ai-sessions）の出力をそのまま受け取り、mode が replace なら置き換え、add なら足す。
 //! tokens_mode が max のトークン（Codex の累計）は最大値を使い、時間ごとの量は前回までの累計との差にする。
 //! 読んだ区間は出どころの台帳（db/provenance.rs）に残す。続き（add）は「前回の終了 = 今回の開始」でなければ拒否し、
 //! そのファイルは次の回に最初から読み直す（続きの位置を 0 に戻す）。調査には続きの位置と一緒に、位置の手前の指紋を渡す（[`Store::ai_state`]）。
@@ -1161,13 +1161,8 @@ mod tests {
     }
 
     #[test]
-    fn legacy_cursor_db_script_python_replay_then_incremental() {
+    fn legacy_cursor_db_native_replay_then_incremental() {
         use std::io::Write;
-        use std::process::{Command, Stdio};
-        let python = ["python3", "python"]
-            .into_iter()
-            .find(|p| Command::new(p).arg("--version").status().is_ok_and(|s| s.success()))
-            .expect("AI probe tests require Python");
         let home = std::env::temp_dir().join(format!("kt-ai-chain-{}-{}", std::process::id(), super::super::now_ms()));
         let project = home.join(".claude/projects/project");
         std::fs::create_dir_all(&project).unwrap();
@@ -1183,22 +1178,10 @@ mod tests {
         db.ai_ingest("node", &out(vec![legacy], json!({file:std::fs::metadata(&path).unwrap().len()})), 1).unwrap();
         db.conn.execute("DELETE FROM ai_claude_replay", []).unwrap(); // 旧schema由来の数値cursorだけの状態
         let probe = || {
-            let src = crate::ai_sessions::script(&db.ai_state("node").unwrap());
-            let mut child = Command::new(python)
-                .args(["-X", "utf8", "-"])
-                .env("HOME", &home)
-                .env("USERPROFILE", &home)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child.stdin.take().unwrap().write_all(src.as_bytes()).unwrap();
-            let result = child.wait_with_output().unwrap();
-            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-            let raw = String::from_utf8(result.stdout).unwrap();
+            let report = tune_ai_sessions::report(&home, &json!({"op":"collect","state":db.ai_state("node").unwrap()})).unwrap();
+            let raw = report.to_string();
             assert!(!raw.contains("private-message-body") && !raw.contains("private-command-body"));
-            serde_json::from_str::<Value>(&raw).unwrap()
+            report
         };
         assert_eq!(db.ai_claude_replay("node").unwrap(), json!([file]));
         let first = probe();
@@ -1228,12 +1211,6 @@ mod tests {
 
     #[test]
     fn probe_output_deduplicates_the_same_response_across_files() {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-        let python = ["python3", "python"]
-            .into_iter()
-            .find(|p| Command::new(p).arg("--version").status().is_ok_and(|s| s.success()))
-            .expect("AI probe tests require Python");
         let home = std::env::temp_dir().join(format!("kt-ai-dedup-{}-{}", std::process::id(), super::super::now_ms()));
         let sub = home.join(".claude/projects/project/session/subagents");
         std::fs::create_dir_all(&sub).unwrap();
@@ -1244,20 +1221,7 @@ mod tests {
         // 同じ応答（shared）がサブエージェントのファイルにも書かれる
         std::fs::write(sub.join("agent.jsonl"), row("shared", 10)).unwrap();
         let db = Store::open_in_memory().unwrap();
-        let src = crate::ai_sessions::script(&db.ai_state("node").unwrap());
-        let mut child = Command::new(python)
-            .args(["-X", "utf8", "-"])
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(src.as_bytes()).unwrap();
-        let result = child.wait_with_output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-        let probe = serde_json::from_slice::<Value>(&result.stdout).unwrap();
+        let probe = tune_ai_sessions::report(&home, &json!({"op":"collect","state":db.ai_state("node").unwrap()})).unwrap();
         let r = db.ai_ingest("node", &probe, 1).unwrap();
         assert_eq!((r.spans, r.rejected, r.responses), (2, 0, 3));
         let s = db.ai_summary(&json!({ "days": 400, "tz": 0 }), super::super::now_ms()).unwrap();

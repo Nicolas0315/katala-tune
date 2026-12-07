@@ -244,7 +244,7 @@ async fn logs_inventory_actions_network_and_live_refuse_nodes_that_are_not_onlin
         let e = actions::plan(n, &a, Some(&[])).unwrap_err();
         assert!(e.contains("接続も変更もしない"), "{e}");
         assert!(actions::execute_with(mock.as_ref(), n, &a, Some(&[])).await.is_err());
-        assert!(tune_core::ai_sessions::run_python(n, "print(1)", Duration::from_secs(1)).await.err.contains("接続も変更もしない"));
+        assert!(matches!(tune_core::ai_sessions::fetch(n, &json!({})).await.0, tune_core::ai_sessions::Fetched::Error(e) if e.contains("接続も変更もしない")));
         assert!(!tune_core::ai_sessions::enabled(n) && !tune_core::codex_limits::enabled(n));
         assert!(tune_core::live::launch(n, &Opts::default()).is_err());
     }
