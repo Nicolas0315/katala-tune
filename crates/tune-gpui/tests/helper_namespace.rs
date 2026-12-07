@@ -118,7 +118,7 @@ fn namespace_child() {
     if case.starts_with("legacy-") {
         let expected = if case == "legacy-env" { stale.join("bin") } else { root.join("home/.katala-tune/bin") };
         assert_eq!(tune_core::helpers::bin_dir(), expected);
-        let launch = local_windows_launch();
+        let launch = local_windows_launch("native").unwrap();
         // Windows current_exe may use a disk path while the fixture is verbatim.
         // Compare the selected existing file, preserving legacy sibling priority.
         assert_eq!(
@@ -161,11 +161,19 @@ fn namespace_child() {
     assert_eq!(tune_core::helpers::bin_dir(), expected.join("bin"), "startup must override inherited/canonical helper selection");
     assert_eq!(std::env::var_os("KATALA_TUNE_DATA_DIR"), inherited, "binding must not mutate ambient environment");
     assert!(!options.config.exists(), "startup must not create or load a ledger");
-    let launch = local_windows_launch();
+    let embedded = local_windows_launch("auto").unwrap();
+    assert_eq!(PathBuf::from(embedded.program), std::env::current_exe().unwrap());
+    assert_eq!(embedded.args[0], "--local-windows-live-sample");
+    assert!(embedded.keep_stdin);
+    let launch = local_windows_launch("native");
     if matches!(case.as_str(), "ordinary" | "resident" | "hidden" | "diagnostic" | "relative" | "immutable" | "symlink") {
-        assert_eq!(PathBuf::from(launch.program), expected.join("bin").join(tune_core::helpers::exe("tune-agent")), "bound Live ignores the bundled sibling");
+        assert_eq!(
+            PathBuf::from(launch.unwrap().program),
+            expected.join("bin").join(tune_core::helpers::exe("tune-agent")),
+            "bound Live ignores the bundled sibling"
+        );
     } else {
-        assert_eq!(launch.program, "powershell.exe", "missing bound sampler must not use sibling or canonical sampler");
+        assert!(launch.err().unwrap().contains("native-sampler-unavailable"), "missing bound sampler must not use sibling or canonical sampler");
     }
     if case == "immutable" {
         let prepare = |data: PathBuf| startup::prepare(startup::parse(["--data".into(), data.into_os_string()]).unwrap().unwrap());
@@ -179,7 +187,8 @@ fn namespace_child() {
     }
 }
 
-fn local_windows_launch() -> tune_core::live::Launch {
-    let node = tune_core::nodes::Node::from_value(&serde_json::json!({"id":"fixture", "os":"windows", "local_hostname":"fixture"}), "fixture");
-    tune_core::live::launch(&node, &tune_core::live::Opts::default()).unwrap()
+fn local_windows_launch(mode: &str) -> Result<tune_core::live::Launch, String> {
+    let node =
+        tune_core::nodes::Node::from_value(&serde_json::json!({"id":"fixture", "os":"windows", "local_hostname":"fixture","live_sampler":mode}), "fixture");
+    tune_core::live::launch(&node, &tune_core::live::Opts::default())
 }
