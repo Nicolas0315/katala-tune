@@ -17,3 +17,5 @@ curlの `dns_ms`, `connect_ms`, `tls_ms`, `first_byte_ms`, `total_ms` はリク�
 結果はアプリのメモリ／CLI標準出力だけにあり、DB・台帳を変更しない。必要な記録は操作者がCLI JSONを保存する。`network:false` は従来の詳細netsec収集を止める設定で、この手動の接続診断とは別。接続診断も止める場合は私有台帳の該当機体に `connectivity:false` を指定する。共用機でも宛先・認証ログ・プロセスを集めないこの診断だけを利用できる。Windowsの電源プラン、Macの低電力モード、対応GPUの電力上限は既存の確認付き操作経路を使用する。Clockは読み取り専用。
 
 Windowsのネイティブアプリ／CLIは、既存の `%ProgramFiles%/Git/usr/bin/ssh.exe` を優先し、存在しなければ `%SystemRoot%/System32/OpenSSH/ssh.exe`、両方なければPATH上の `ssh` を使う。GUIの起動経路によるSSH実体の違いを避けるためで、SSHのインストール、認証、設定、システムPATHは変更しない。Windows probeは短い起動コマンドと標準入力のBase64単一行（LF終端）で渡し、コマンド行の長さ制限とEOF待ちを避ける。
+
+Windows の対応helperでは `tune network` が `tune-agent network-probe` を使う。Rust は動作中の非ループバックNICを IP Helper API の GetAdaptersAddresses で調べ、GetIpForwardTable2 で実稼働の経路のみを調べる。アドレスやDNSサーバーの値は出力しない。旧版・未配備の端末は移行中の互換経路を使い、成功行の `implementation` が `legacy_powershell` になる。対応するtune-agent.exeを `tune agent-push` で導入後に同じ診断で `rust` を確認する。HTTPS診断の開始後に再試行しない。
