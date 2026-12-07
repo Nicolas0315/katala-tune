@@ -253,7 +253,7 @@ pub fn build(ledger_nodes: &[Value], last: &[Value]) -> Vec<NodeView> {
                     let row = d["caches"].as_array().and_then(|rows| rows.iter().find(|row| row["path"] == "~/Library/Caches"));
                     let size = match (row.and_then(|r| r["gb"].as_f64()), row.and_then(|r| r["partial_gb"].as_f64())) {
                         (Some(gb), _) => format!("{gb:.2} GiB"),
-                        (None, Some(gb)) => format!("部分取得 {gb:.2} GiB 以上"),
+                        (None, Some(gb)) => format!("部分取得 {:.2} GiB 以上", (gb * 100.0).floor() / 100.0),
                         _ => "未取得".into(),
                     };
                     let meta = &d["cache_measurement"];
@@ -363,6 +363,16 @@ mod tests {
         assert!(rows[0].shared);
         assert!(!rows[1].shared);
     }
+
+    #[test]
+    fn partial_cache_display_never_rounds_above_the_observed_subtotal() {
+        let nodes = [json!({"id":"mac","os":"macos"})];
+        for (subtotal, expected) in [(json!(1.006), "部分取得 1.00 GiB 以上"), (json!(0), "部分取得 0.00 GiB 以上")] {
+            let rows = [json!({"node_id":"mac","ok":true,"data":{"probe":"mac","caches":[{"path":"~/Library/Caches","gb":null,"partial_gb":subtotal}]}})];
+            assert!(build(&nodes, &rows)[0].cache_size.as_deref().unwrap().contains(expected));
+        }
+    }
+
     #[test]
     fn excluded_nodes_do_not_look_unobserved_or_contribute_old_findings() {
         let nodes = vec![json!({"id":"paused","os":"macos","status":"paused","status_reason":"maintenance"})];
