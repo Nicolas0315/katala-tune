@@ -9,8 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_MORE_DATA, GetLastError},
-    System::Services::*,
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_MUI_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError},
+    System::{
+        Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW},
+        Services::*,
+    },
 };
 
 const EXEMPT: [&str; 14] = [
@@ -74,6 +77,21 @@ impl Observations {
         }
         self.tx.send((now, value)).map_err(|_| ())
     }
+}
+
+// QueryServiceConfigW may fail to localize a display name even when the
+// service configuration is readable. The SCM Start DWORD does not require MUI.
+#[allow(unsafe_code)]
+fn start_without_display_name(name: &str, error: u32) -> Option<u32> {
+    if !matches!(error, ERROR_FILE_NOT_FOUND | ERROR_MUI_FILE_NOT_FOUND) || name.contains(['\\', '/']) {
+        return None;
+    }
+    let key: Vec<_> = format!(r"SYSTEM\CurrentControlSet\Services\{name}").encode_utf16().chain([0]).collect();
+    let (mut start, mut bytes) = (0u32, 4);
+    let result = unsafe {
+        RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), windows_sys::core::w!("Start"), RRF_RT_REG_DWORD, ptr::null_mut(), (&raw mut start).cast(), &mut bytes)
+    };
+    (result == ERROR_SUCCESS && bytes == 4 && start <= SERVICE_DISABLED).then_some(start)
 }
 
 #[allow(unsafe_code)]
@@ -142,12 +160,15 @@ fn stopped(tx: &Observations) -> Option<()> {
                 continue;
             }
             let service = ScHandle(raw);
-            if unsafe { QueryServiceConfigW(service.0, config.as_mut_ptr(), 8192, &mut needed) } == 0 {
-                tx.send(Observation::Error).ok()?;
-                continue;
-            }
-            if config[0].dwStartType == SERVICE_AUTO_START {
-                tx.send(Observation::Service(name, state)).ok()?
+            let start = if unsafe { QueryServiceConfigW(service.0, config.as_mut_ptr(), 8192, &mut needed) } != 0 {
+                Some(config[0].dwStartType)
+            } else {
+                start_without_display_name(&name, unsafe { GetLastError() })
+            };
+            match start {
+                Some(SERVICE_AUTO_START) => tx.send(Observation::Service(name, state)).ok()?,
+                None => tx.send(Observation::Error).ok()?,
+                Some(_) => {}
             }
         }
         if ok {
@@ -205,6 +226,13 @@ fn receive(rx: mpsc::Receiver<(Instant, Observation)>, deadline: Instant) -> ser
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_display_resources_do_not_turn_access_denial_or_unknown_services_into_start_modes() {
+        use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+        assert_eq!(start_without_display_name("EventLog", ERROR_ACCESS_DENIED), None);
+        assert_eq!(start_without_display_name(r"EventLog\Parameters", ERROR_FILE_NOT_FOUND), None);
+        assert_eq!(start_without_display_name("KatalaFixtureMissingService", ERROR_MUI_FILE_NOT_FOUND), None);
+    }
     #[test]
     fn delayed_receiver_drains_timely_results_from_both_workers() {
         let deadline = Instant::now();
