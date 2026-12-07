@@ -101,6 +101,7 @@ fn main() {
             options.open,
             options.live_id,
             options.gpu_reading,
+            options.hello_peer,
             options.logs,
             options.confirm_demo,
             options.review,
