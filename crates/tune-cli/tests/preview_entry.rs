@@ -32,6 +32,11 @@ fn preview_name_uses_the_gui_data_namespace_and_preserves_explicit_overrides() {
         assert_eq!(result["config"], normal["config"]);
         assert_eq!(paths(tune, empty, empty), normal);
     }
+    #[cfg(windows)]
+    for spelling in ["TUNE-PREVIEW.EXE", "TuNe-PrEvIeW"] {
+        let result = paths(&dir.path().join(spelling), None, None);
+        assert_eq!(Path::new(result["data_dir"].as_str().unwrap()), expected, "{spelling}");
+    }
     let isolated = dir.path().join("explicit data");
     let config = dir.path().join("explicit nodes.json");
     let overridden = paths(&preview, Some(isolated.as_os_str()), Some(config.as_os_str()));
