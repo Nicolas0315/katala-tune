@@ -1,5 +1,7 @@
 //! Native host, load, memory and CPU utilization sections of the macOS snapshot.
 use super::{MAC_PROBE, run};
+#[path = "snapshot_mac/tools.rs"]
+mod tools;
 use crate::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl};
 use serde_json::{Value, json};
 use std::{
@@ -99,8 +101,16 @@ pub(super) async fn snapshot(benchmark: bool, network: bool, skip_cache_sizes: b
     if !network {
         args.push("nonet");
     }
-    let (cpu, legacy, (host, load, memory), disk) =
-        tokio::join!(snapshot_cpu_busy(), run("/usr/bin/env", &args, Some(MAC_PROBE.as_bytes()), limit), system(), disk());
+    let (cpu, legacy, (host, load, memory), disk, containers, caches, tm, spotlight) = tokio::join!(
+        snapshot_cpu_busy(),
+        run("/usr/bin/env", &args, Some(MAC_PROBE.as_bytes()), limit),
+        system(),
+        disk(),
+        tools::containers(),
+        tools::caches(skip_cache_sizes),
+        text("/usr/bin/tmutil", &["status"]),
+        text("/usr/bin/mdutil", &["-s", "/"])
+    );
     if !legacy.ok {
         return Err(if legacy.err.contains("秒で打ち切った") { "Mac snapshot timed out" } else { "Mac snapshot collection failed" }.into());
     }
@@ -111,7 +121,7 @@ pub(super) async fn snapshot(benchmark: bool, network: bool, skip_cache_sizes: b
         || !report["load"].is_null()
         || !report["memory"].is_null()
         || report.get("cpu_busy").is_some()
-        || report.get("disk").is_some()
+        || ["disk", "caches", "cache_sizes_skipped", "containers", "time_machine_running", "spotlight"].iter().any(|key| report.get(*key).is_some())
     {
         return Err("unexpected Mac snapshot sections".into());
     }
@@ -126,13 +136,22 @@ pub(super) async fn snapshot(benchmark: bool, network: bool, skip_cache_sizes: b
             object.remove("benchmark_skipped");
         }
     }
+    report["containers"] = containers;
+    report["time_machine_running"] = json!(tm.contains("Running = 1"));
+    report["spotlight"] = json!(spotlight.lines().last().unwrap_or_default().trim());
+    report["cache_sizes_can_skip"] = json!(true);
+    if let Some(rows) = caches {
+        report["caches"] = json!(rows);
+    } else {
+        report["cache_sizes_skipped"] = json!(true);
+    }
     report["disk"] = disk?;
     report["cpu_busy"] = cpu;
     report["host"] = host;
     report["load"] = load;
     report["memory"] = memory;
     report["elapsed_s"] = py_round(started.elapsed().as_secs_f64(), 1);
-    report["section_implementations"] = json!({"host":"rust","load":"rust","memory":"rust","cpu_busy":"rust","disk":"rust"});
+    report["section_implementations"] = json!({"host":"rust","load":"rust","memory":"rust","cpu_busy":"rust","disk":"rust","containers":"rust","caches":"rust","time_machine_running":"rust","spotlight":"rust"});
     Ok(report)
 }
 
