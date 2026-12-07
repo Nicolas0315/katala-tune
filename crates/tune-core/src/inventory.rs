@@ -158,6 +158,7 @@ pub struct Group {
     /// 機体（入れた順）→ (版, 種類)
     pub nodes: Vec<(String, Vec<Value>, Vec<String>)>,
     pub drift: bool,
+    pub(crate) oldest_seen: HashMap<String, i64>,
 }
 
 impl Group {
@@ -224,6 +225,7 @@ pub fn matrix(rows: &[Value], match_slug: Option<&SlugFn<'_>>, explicit_only: bo
                 sources: Vec::new(),
                 nodes: Vec::new(),
                 drift: false,
+                oldest_seen: HashMap::new(),
             }
         });
         let source = js::string(r.get("source"));
@@ -231,6 +233,9 @@ pub fn matrix(rows: &[Value], match_slug: Option<&SlugFn<'_>>, explicit_only: bo
             g.sources.push(source.clone());
         }
         let node_id = js::string(r.get("node_id"));
+        if let Some(seen) = r["last_seen"].as_i64() {
+            g.oldest_seen.entry(node_id.clone()).and_modify(|prior| *prior = (*prior).min(seen)).or_insert(seen);
+        }
         let pos = match g.nodes.iter().position(|(n, _, _)| *n == node_id) {
             Some(p) => p,
             None => {
