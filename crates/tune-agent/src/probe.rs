@@ -86,7 +86,7 @@ async fn run(cmd: &str, args: &[&str], input: Option<&[u8]>, limit: Duration) ->
 
 /// 出力の最後の JSON 行（collect.rs の last_json_line と同じ）
 pub fn last_json_line(text: &str) -> Option<Value> {
-    text.lines().map(str::trim).filter(|l| l.starts_with('{')).collect::<Vec<_>>().into_iter().rev().find_map(|l| serde_json::from_str(l).ok())
+    text.lines().rev().map(str::trim).filter(|l| l.starts_with('{')).find_map(|l| serde_json::from_str(l).ok())
 }
 
 /// 調べて、(probe の JSON, かかった秒)
