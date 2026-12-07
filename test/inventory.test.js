@@ -163,3 +163,29 @@ test('Do-gu の登録の実行記録の ID は、同じミリ秒に重なって�
   assert.match(handler.slice(0, handler.indexOf('\n});')), /id: dogu\.publishActionId\(at\)/);
   assert.doesNotMatch(main, /`\$\{Date\.now\(\)\}-dogu`/);
 });
+
+test('Mac inventory uses one native command and refuses to save invalid or obsolete reports', async () => {
+  const { inventoryNode } = require('../lib/inventory');
+  const report = { os:'macos', implementation:'rust', items:[], failed_sources:['bin'], errors:['unavailable'] };
+  for (const local of [true,false]) {
+    for (const [code, raw, expected] of [[0,report,null],[2,report,'native_cli_update_required'],[0,{},'inventory_collection_failed']]) {
+      const calls=[];
+      const row=await inventoryNode({id:'fixture',alias:'test',os:'macos',local}, {
+        run: async (cmd,args,options) => { calls.push([cmd,args,options]); return {code,out:JSON.stringify(raw),err:''}; },
+      });
+      assert.equal(calls.length,1);
+      const [program,args,options]=calls[0];
+      if (local) {
+        assert.equal(program,require('node:path').join(require('node:os').homedir(),'.katala-tune','bin','tune'));
+        assert.deepEqual(args,['inventory-local']);
+      } else {
+        assert.equal(program,'ssh');
+        assert.equal(args.at(-1),'exec ~/.katala-tune/bin/tune inventory-local');
+      }
+      assert.equal(options.input,undefined);
+      assert.equal(row.ok,expected===null);
+      if (expected) { assert.equal(row.error,expected); assert.equal(row.items,undefined); }
+      else { assert.deepEqual(row.failedSources,['bin']); assert.equal(row.implementation,'rust'); }
+    }
+  }
+});

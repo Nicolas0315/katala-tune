@@ -475,6 +475,12 @@ async fn async_main(args: Vec<String>) -> ExitCode {
         return if ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let res: Result<(), String> = match cmd.as_str() {
+        "inventory-local" => {
+            if !rest.is_empty() {
+                return usage();
+            }
+            tune_core::inventory::local_report().await.map(|v| print(&v))
+        }
         "specs" => specs::run(rest).await.map(|v| print(&v)),
         "versions" => match specs::audit_targets(rest) {
             Ok(selected) => {
