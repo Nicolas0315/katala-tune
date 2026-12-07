@@ -66,9 +66,11 @@ impl<'a> Roots<'a> {
     }
     fn file(&self, key: &str) -> Option<PathBuf> {
         let (tool, rel) = key.split_once(':')?;
-        let (_, root) = ROOTS.iter().find(|(t, _)| *t == tool)?;
         let rel = if tool == "claude" { rel.strip_prefix('~').map(|r| format!("{}{r}", self.encoded)).unwrap_or_else(|| rel.into()) } else { rel.into() };
-        let rel = Path::new(&rel);
+        self.checked_file(tool, Path::new(&rel))
+    }
+    fn checked_file(&self, tool: &str, rel: &Path) -> Option<PathBuf> {
+        let (_, root) = ROOTS.iter().find(|(t, _)| *t == tool)?;
         if rel.components().any(|c| !matches!(c, Component::Normal(_)))
             || rel.extension()? != "jsonl"
             || tool == "codex" && !rel.file_name()?.to_str()?.starts_with("rollout-")
@@ -229,6 +231,10 @@ fn read_file(tool: &str, path: &Path, key: &str, state: &Value, initial: u64, ro
         lines += 1;
         digest = next;
     }
+    if pos == off && replay && initial > 0 && rewind.is_none() {
+        // A replay deferred by the shared budget must leave the old span and cursor intact.
+        return Ok(());
+    }
     let bookmark = anchor(f.get_mut(), pos, ANCHOR)?;
     rec["span"] = json!({"start":off,"end":pos,"sha256":hex::encode(digest.finalize()),"lines":lines,"used":used,"skipped":skipped,"anchor":bookmark});
     if invalid > 0 {
@@ -245,7 +251,7 @@ fn read_file(tool: &str, path: &Path, key: &str, state: &Value, initial: u64, ro
     let read = page.out["bytes_read"].as_u64().unwrap_or(0);
     page.out["bytes_read"] = (read + pos - off).into();
     page.out["cursors"][key] = pos.into();
-    if pos > off || rewind.is_some() || replay && initial > 0 {
+    if pos > off || rewind.is_some() {
         page.push("sessions", rec);
     }
     Ok(())
@@ -303,7 +309,7 @@ fn collect(roots: &Roots<'_>, state: &Value) -> Value {
                 let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 let seconds =
                     modified.duration_since(SystemTime::UNIX_EPOCH).map_or_else(|error| -error.duration().as_secs_f64(), |elapsed| elapsed.as_secs_f64());
-                todo.push((seconds, tool, path.to_owned(), key, off));
+                todo.push((seconds, tool, path.strip_prefix(&root).unwrap().to_owned(), key, off));
             }
         }
     }
@@ -321,12 +327,12 @@ fn collect(roots: &Roots<'_>, state: &Value) -> Value {
     page.out["bytes_pending"] = pending.into();
     // The previous collector sorted the full path string, including its separators, on mtime ties.
     todo.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(a.1)).then_with(|| b.2.as_os_str().cmp(a.2.as_os_str())));
-    for (_, tool, path, key, off) in todo {
+    for (_, tool, observed, key, off) in todo {
         if Instant::now() >= page.deadline || page.full {
             page.out["truncated"] = true.into();
             break;
         }
-        if roots.file(&key).as_deref() != Some(path.as_path()) || read_file(tool, &path, &key, state, off, roots, &mut page).is_err() {
+        if roots.checked_file(tool, &observed).is_none_or(|path| read_file(tool, &path, &key, state, off, roots, &mut page).is_err()) {
             page.error(format!("{key}: file unavailable"));
         }
     }
@@ -434,5 +440,52 @@ mod tests {
         assert!(!result.to_string().contains("private fixture"));
         let result = report(home.path(), &json!({"op":"verify","items":[[key,0,7]]})).unwrap();
         assert!(result["verify"][0]["sha256"].is_null());
+    }
+}
+
+#[cfg(test)]
+mod accounting_regressions {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn budget_deferred_replay_preserves_cursor_and_accounting() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".claude/projects");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("example.jsonl");
+        let line = br#"{"type":"assistant","sessionId":"s","message":{"id":"r","usage":{"input_tokens":5}}}"#;
+        fs::write(&path, [line.as_slice(), b"\n"].concat()).unwrap();
+        let end = line.len() as u64 + 1;
+        let key = "claude:example.jsonl";
+        let roots = Roots::new(home.path());
+        let state = json!({"files":{key:end},"claude_replay":[key]});
+        let mut full = Page::new();
+        full.events = EVENT_LIMIT;
+        read_file("claude", &path, key, &state, end, &roots, &mut full).unwrap();
+        assert_eq!(full.out["truncated"], true);
+        assert_eq!(full.out["sessions"], json!([]));
+        assert_eq!(full.out["cursors"], json!({}));
+        let retry = collect(&roots, &state);
+        assert_eq!(retry["sessions"][0]["mode"], "replace");
+        assert_eq!(retry["cursors"][key], end);
+        assert_eq!(retry["claude_usage"][0]["usage"][0], 5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn mixed_case_home_and_encoded_project_retain_only_the_suffix() {
+        let home = tempfile::tempdir().unwrap();
+        let roots = Roots::new(home.path());
+        let mixed_home = home.path().to_string_lossy().to_uppercase();
+        let project = home.path().join(".claude/projects").join(format!("{}-work", roots.encoded.to_lowercase()));
+        fs::create_dir_all(&project).unwrap();
+        let cwd = Path::new(&mixed_home).join("MixedName");
+        let row = json!({"type":"user","cwd":cwd,"sessionId":"s","message":{"role":"user","content":"synthetic fixture"}});
+        fs::write(project.join("s.jsonl"), format!("{row}\n")).unwrap();
+        let result = collect(&roots, &json!({}));
+        assert_eq!(result["sessions"][0]["file"], "claude:~-work/s.jsonl");
+        assert_eq!(result["sessions"][0]["cwd"], r"~\MixedName");
+        assert_eq!(result["errors"], json!([]));
     }
 }

@@ -27,7 +27,13 @@ fn field(r: &mut Value, name: &str, input: &Value, first: bool) {
 fn location(r: &mut Value, v: &Value, home: &Path) {
     if let Some(s) = text(v, 4096) {
         let p = Path::new(s);
-        let result = p.strip_prefix(home).map(|rel| Path::new("~").join(rel).to_string_lossy().into_owned()).unwrap_or_else(|_| s.to_owned());
+        let mut suffix = p.components();
+        let in_home = home.components().all(|part| {
+            suffix.next().is_some_and(|found| {
+                found == part || cfg!(windows) && found.as_os_str().to_string_lossy().to_lowercase() == part.as_os_str().to_string_lossy().to_lowercase()
+            })
+        });
+        let result = if in_home { Path::new("~").join(suffix.as_path()).to_string_lossy().into_owned() } else { s.to_owned() };
         r["cwd"] = result.into();
     }
 }
