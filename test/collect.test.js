@@ -188,15 +188,15 @@ test('Mac snapshot flags reach the native agent once; only an older helper tries
   for (const local of [true,false]) for (const status of [0,2,1]) {
     const calls=[];
     await probeNode({ id:'dev', alias:'sample', os:'macos', local, network:false, benchmark:false }, {
-      run: async (cmd,args,opts) => { calls.push({cmd,args,opts}); return { code:calls.length===1 ? status : 0,out:'{"probe":"mac"}',err:'' }; }
+      run: async (cmd,args,opts) => { calls.push({cmd,args,opts}); const rc = calls.length===1 ? status : 0; return { code:local ? rc : 0,out:'{"probe":"mac"}',err:local ? '' : 'KT_MAC_SNAPSHOT_EXIT='+rc }; }
     });
     assert.equal(calls.length,status===2 ? 2 : 1);
     if (local) assert.deepEqual(calls[0].args,['snapshot-native','--skip-benchmark','nonet']);
-    else assert.equal(calls[0].args.at(-1),'exec ~/.katala-tune/bin/tune-agent snapshot-native --skip-benchmark nonet');
+    else assert.match(calls[0].args.at(-1),/^~\/\.katala-tune\/bin\/tune-agent snapshot-native --skip-benchmark nonet; /);
     assert.equal(calls[0].opts.input,undefined);
     if (status===2) {
       assert.equal(calls[1].opts.input,undefined);
-      assert.match(calls[1].args.join(' '),/--local-mac-snapshot --skip-benchmark nonet$/);
+      assert.match(calls[1].args.join(' '),/--local-mac-snapshot --skip-benchmark nonet(?:; |$)/);
     }
   }
 });
