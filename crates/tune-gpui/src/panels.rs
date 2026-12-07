@@ -960,6 +960,9 @@ fn power(engine: &Engine, p: &mut Panel) -> Result<(), String> {
             field(active, "missing")
         ),
     );
+    if active["future"].as_u64().is_some_and(|count| count > 0) {
+        fact(p, "未来の保存値（集計対象外）", format!("{} 台", field(active, "future")));
+    }
     if active["expected"] == 0 {
         fact(p, "運用対象の電力", "対象 0 台");
     } else if active["total_w"].is_number() {
@@ -1470,13 +1473,18 @@ mod tests {
         assert_eq!(report["fleet"], json!({"available":3,"expected":5,"available_w":1141.0,"total_w":null}));
         assert_eq!(
             report["active_fleet"],
-            json!({"available":2,"expected":4,"available_w":30.0,"total_w":null,"stale":1,"missing":1,"measured":{"count":1,"watts":0.0},"estimated":{"count":1,"watts":30.0}})
+            json!({"available":2,"expected":4,"available_w":30.0,"total_w":null,"stale":1,"future":0,"missing":1,"measured":{"count":1,"watts":0.0},"estimated":{"count":1,"watts":30.0}})
         );
         let panel = load(&f.engine, Page::Power, "", LogLevel::All).unwrap();
         assert!(panel.facts.contains(&("取得できた機体の部分合計".into(), "30.0 W".into())));
         assert!(panel.facts.contains(&("運用対象の取得台数".into(), "2 / 4 台（古い値 1 台・欠測 1 台）".into())));
         assert!(panel.facts.contains(&("実測".into(), "1 台 · 0.0 W".into())));
         assert!(panel.facts.contains(&("推定".into(), "1 台 · 30.0 W".into())));
+        f.engine.with_db(|d| d.add_snapshot("stale", now + 60_000, None, None, &json!([]), &json!({"power":{"wall_w":900}}), &json!({}))).unwrap();
+        let future = f.engine.power_report().unwrap();
+        assert_eq!(future["active_fleet"]["future"], 1);
+        assert_eq!(future["active_fleet"]["stale"], 0);
+        assert_eq!(future["active_fleet"]["available_w"], 30.0);
         let cfg = f.dir.join("nodes.json");
         std::fs::write(&cfg, json!({"nodes":[zero,paused]}).to_string()).unwrap();
         let report = f.engine.power_report().unwrap();
