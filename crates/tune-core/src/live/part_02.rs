@@ -381,7 +381,10 @@ impl Live {
         let mut st = self.lock();
         Self::stop_locked(&mut st, Some(&excluded), Stop::Excluded);
         let now = Instant::now();
-        let owners = owner.map_or(0, Owner::bit);
+        // Legacy Live callers renew through start()/heartbeat() and use explicit stop().
+        // Releasing a separate Monitor/Ui owner must preserve that request.
+        const LEGACY_LIVE: u8 = 4;
+        let owners = owner.map_or(LEGACY_LIVE, Owner::bit);
         let (mut started, mut running, mut refused) = (Vec::new(), Vec::new(), Vec::new());
         for id in unknown {
             refused.push(json!({ "id": id, "reason": "unknown", "detail": "台帳に無い機体" }));

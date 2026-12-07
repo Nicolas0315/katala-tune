@@ -807,7 +807,6 @@ async fn run_loop(
     let mut rolled: HashMap<String, i64> = HashMap::new();
     let mut pending_from: HashMap<String, i64> = HashMap::new();
     let mut retry_at: HashMap<String, i64> = HashMap::new();
-    let mut legacy_targets: BTreeSet<String> = BTreeSet::new();
     let mut pushed_at: HashMap<String, i64> = HashMap::new();
     let mut last_pull = 0i64;
     let mut controlled_hub = None;
@@ -968,13 +967,8 @@ async fn run_loop(
         }
         live.retain_active(&cfg.nodes);
         let deselected: Vec<_> = live.active().into_iter().filter(|id| !cfg.node(id).is_some_and(|n| s.includes(n))).collect();
-        if control.is_some() {
+        if !deselected.is_empty() {
             live.release_owned(crate::live::Owner::Monitor, &deselected, crate::live::Stop::User);
-        } else {
-            let former: Vec<_> = deselected.into_iter().filter(|id| legacy_targets.remove(id)).collect();
-            if !former.is_empty() {
-                live.stop(Some(&former), crate::live::Stop::User);
-            }
         }
         if control.is_some() && !collect {
             release();
@@ -991,12 +985,7 @@ async fn run_loop(
                 })
                 .cloned()
                 .collect();
-            let r = if control.is_some() {
-                live.start_owned(crate::live::Owner::Monitor, &targets, &[])
-            } else {
-                legacy_targets.extend(targets.iter().map(|n| n.id.clone()));
-                live.start(&targets, &[])
-            };
+            let r = live.start_owned(crate::live::Owner::Monitor, &targets, &[]);
             // 上限で断られた機体（アプリを開いたあとで台帳に足したなど）は黙って欠かさず知らせる。画面にも注意として出る
             let refused: Vec<&Value> = r["refused"].as_array().into_iter().flatten().filter(|x| x["reason"] == "limit").map(|x| &x["id"]).collect();
             if !refused.is_empty() {
