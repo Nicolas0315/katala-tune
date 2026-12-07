@@ -2,7 +2,7 @@
 use super::{GitCommand, GitOperation, GitRunner, NativeReaderError as Error, SourceIo, collect_with};
 use crate::topology::{
     TopologyLimits,
-    adapters::remote::{RemotePlatform, RemoteRequest, RemoteRuntimeKind, RemoteSourceCheckout},
+    adapters::remote::{self, RemotePlatform, RemoteRequest, RemoteRuntimeKind, RemoteSourceCheckout},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -160,7 +160,7 @@ pub fn read(input: &[u8], started: Instant) -> Result<Vec<u8>, Error> {
     if r.expected_runtime != kind || r.expected_distro != distro {
         return Err(Error::Identity);
     }
-    let request = RemoteRequest {
+    let mut request = RemoteRequest {
         scope_id: r.scope_id,
         alias: String::new(),
         expected_identity_hash: r.expected_identity_hash,
@@ -171,20 +171,87 @@ pub fn read(input: &[u8], started: Instant) -> Result<Vec<u8>, Error> {
         roots: r.roots,
         configs: r.configs,
         source_allowlist: Some(r.source_allowlist),
-        posix_reader: String::new(),
+        python_program: String::new(),
         windows_reader_program: None,
         git_program: Some(r.git_program.unwrap_or_else(|| "/usr/bin/git".into())),
         observed_at_ms: r.observed_at_ms,
         limits: r.limits,
     };
-    let posix = Posix { runtime: tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Error::Source)? };
-    let capture = collect_with(&request, end, &posix, &posix)?;
-    let mut out = serde_json::to_value(capture).map_err(|_| Error::Source)?;
-    out["runtime"] = json!({"kind":kind,"platform":"posix","kernel_wsl":kind==RemoteRuntimeKind::Wsl,"distro":distro});
-    out["schema"] = json!("katala_topology_capture.v1");
-    let bytes = serde_json::to_vec(&out).map_err(|_| Error::Source)?;
-    if bytes.len() > request.limits.stdout_bytes || Instant::now() >= end {
-        return Err(Error::Limit);
+    remote::validate_collection(&request).map_err(|_| Error::Policy)?;
+    let fingerprint = remote::selection_fingerprint(&request);
+    let approved = request.source_allowlist.as_ref().ok_or(Error::Policy)?;
+    let total = approved.iter().map(|repo| repo.manifests.len().max(1)).sum::<usize>();
+    let (start, width) = match &request.cursor {
+        None => (0, total),
+        Some(cursor) => remote::native_cursor(&request, cursor).ok_or(Error::Policy)?,
+    };
+    let mut position = 0;
+    let mut page = Vec::new();
+    let mut fragment = Vec::new();
+    let mut end_index = start;
+    for repo in approved {
+        let count = repo.manifests.len().max(1);
+        if start < position + count && end_index < start + width && page.len() < request.limits.repositories_per_environment {
+            let first = start.saturating_sub(position);
+            let length = (count - first).min(start + width - end_index);
+            let manifests = if repo.manifests.is_empty() { vec![] } else { repo.manifests[first..first + length].to_vec() };
+            fragment.push(first > 0 || length < count);
+            page.push(RemoteSourceCheckout {
+                root_index: repo.root_index,
+                relative_path: repo.relative_path.clone(),
+                expected_head: repo.expected_head.clone(),
+                manifests,
+            });
+            end_index += length;
+        }
+        position += count;
+        if end_index >= start + width || page.len() >= request.limits.repositories_per_environment {
+            break;
+        }
     }
-    Ok(bytes)
+    request.source_allowlist = Some(page);
+    request.cursor = None;
+    let posix = Posix { runtime: tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Error::Source)? };
+    let cursor = |index, width| json!({"version":2,"fingerprint":fingerprint,"index":index,"width":width});
+    let encode = |capture| {
+        let mut out = serde_json::to_value(capture).map_err(|_| Error::Source)?;
+        out["runtime"] = json!({"kind":kind,"platform":"posix","kernel_wsl":kind==RemoteRuntimeKind::Wsl,"distro":distro});
+        out["schema"] = json!("katala_topology_capture.v1");
+        let bytes = serde_json::to_vec(&out).map_err(|_| Error::Source)?;
+        if bytes.len() > request.limits.stdout_bytes {
+            return Err(Error::Limit);
+        }
+        Ok(bytes)
+    };
+    let result = collect_with(&request, end, &posix, &posix).and_then(|mut capture| {
+        if Instant::now() >= end {
+            return Err(Error::Timeout);
+        }
+        for (repo, is_fragment) in capture.repositories.iter_mut().zip(fragment) {
+            if is_fragment {
+                repo.failures.push(crate::topology::Failure::new(crate::topology::FailureCode::LimitReached, "continued-fragment"));
+            }
+        }
+        if end_index < total {
+            capture.progress = Some(cursor(end_index, width));
+            capture.failures.push(crate::topology::Failure::new(crate::topology::FailureCode::LimitReached, "continued-fragment"));
+        }
+        encode(capture)
+    });
+    match result {
+        Err(Error::Timeout | Error::Limit) if end_index - start > 1 => {
+            // No bytes from the failed attempt leave this process. The next run
+            // retries the same first item with a strictly smaller finite page.
+            let mut capture = remote::empty_capture(&request);
+            let identity = posix.identity_hash()?;
+            if request.expected_identity_hash.as_ref().is_some_and(|h| *h != identity) {
+                return Err(Error::Identity);
+            }
+            capture.target_identity = Some(identity);
+            capture.progress = Some(cursor(start, (end_index - start).div_ceil(2)));
+            capture.failures.push(crate::topology::Failure::new(crate::topology::FailureCode::LimitReached, "continued-fragment"));
+            encode(capture)
+        }
+        other => other,
+    }
 }

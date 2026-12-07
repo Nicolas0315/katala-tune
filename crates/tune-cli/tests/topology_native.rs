@@ -207,7 +207,7 @@ mod native_windows {
                         sha256: tune_core::db::sha256_hex(&self.approved),
                     }],
                 }]),
-                posix_reader: String::new(),
+                python_program: String::new(),
                 windows_reader_program: Some(normal(Path::new(env!("CARGO_BIN_EXE_tune")))),
                 git_program: Some(normal(&self.git)),
                 observed_at_ms: tune_core::db::now_ms(),
