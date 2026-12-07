@@ -12,14 +12,14 @@ use windows_sys::Win32::System::EventLog::*;
 
 const STORAGE: [&str; 7] = ["Microsoft-Windows-WHEA-Logger", "Microsoft-Windows-Kernel-Power", "disk", "Ntfs", "storahci", "stornvme", "volmgr"];
 
-struct Fields {
+pub(super) struct Fields {
     context: Handle,
     buffer: Vec<EVT_VARIANT>,
 }
 
 #[allow(unsafe_code)]
 impl Fields {
-    fn new() -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         let provider = wide("Event/System/Provider/@Name");
         let id = wide("Event/System/EventID");
         let paths = [provider.as_ptr(), id.as_ptr()];
@@ -27,7 +27,7 @@ impl Fields {
         (context != 0).then(|| Self { context: Handle(context), buffer: vec![EVT_VARIANT::default(); 32] })
     }
 
-    fn read(&mut self, event: &Handle) -> Option<(String, u16)> {
+    pub(super) fn read(&mut self, event: &Handle) -> Option<(String, u16)> {
         let (mut used, mut count) = (0, 0);
         loop {
             let bytes = self.buffer.len() * size_of::<EVT_VARIANT>();
@@ -66,13 +66,13 @@ impl Fields {
 }
 
 #[derive(Default)]
-struct Groups {
+pub(super) struct Groups {
     index: HashMap<(String, u16), usize>,
-    rows: Vec<(String, u16, usize)>,
+    pub(super) rows: Vec<(String, u16, usize)>,
 }
 
 impl Groups {
-    fn push(&mut self, provider: String, id: u16) {
+    pub(super) fn push(&mut self, provider: String, id: u16) {
         let idx = *self.index.entry((provider.clone(), id)).or_insert_with(|| {
             self.rows.push((provider, id, 0));
             self.rows.len() - 1

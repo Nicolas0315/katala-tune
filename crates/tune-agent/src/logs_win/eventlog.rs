@@ -313,6 +313,7 @@ pub(crate) fn boot_history() {
     println!("KT_BOOT_ERRORS {errors}");
 }
 
+pub(crate) mod application;
 pub(crate) mod system_log;
 
 #[cfg(test)]

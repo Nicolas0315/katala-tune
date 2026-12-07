@@ -27,6 +27,7 @@ zeroize = "1"
 
 # sample（ライブ表示のサンプラー）の性能カウンタ・プロセス一覧。Tauri・tokio がすでに使っている版（Cargo.lock に既にある）
 [target.'cfg(windows)'.dependencies]
+regex = "1"
 tune-log-text.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 windows = { version = "0.61.3", features = ["Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_Rpc", "Win32_System_Variant", "Win32_System_TaskScheduler", "Win32_System_Wmi"] }
