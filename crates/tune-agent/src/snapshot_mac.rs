@@ -10,13 +10,13 @@ mod power;
 mod processes;
 #[path = "snapshot_mac/tools.rs"]
 mod tools;
+use crate::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sysctl_u64};
 use serde_json::{Value, json};
 use std::{
     path::Path,
     process::ExitCode,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use crate::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sysctl_u64};
 
 async fn text(cmd: &str, args: &[&str]) -> String {
     run(cmd, args, None, Duration::from_secs(8)).await.out.trim().to_owned()
