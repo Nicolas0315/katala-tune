@@ -7956,6 +7956,7 @@ dependencies = [
  "tokio",
  "tune-codex-limits",
  "tune-link",
+ "tune-repo-hygiene",
  "windows-sys 0.61.2",
  "winreg",
  "zeroize",
@@ -8005,6 +8006,7 @@ dependencies = [
  "tokio",
  "toml 1.1.6+spec-1.1.0",
  "tune-codex-limits",
+ "tune-repo-hygiene",
  "windows-sys 0.61.2",
 ]
 
@@ -8048,6 +8050,16 @@ dependencies = [
  "tokio",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "tune-repo-hygiene"
+version = "0.7.0-rc.1"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
