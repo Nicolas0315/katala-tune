@@ -1,3 +1,4 @@
+const reference = require('../../../../test/fixtures/reference/windows-log-transport.cjs');
 // Dedicated transport parity. Synthetic input only; no process/SSH may run.
 'use strict';
 const fs = require('node:fs');
@@ -12,7 +13,7 @@ const valid = JSON.stringify({ sources: Object.fromEntries(sourceNames.map(s => 
 const resultOf = c => ({ code: c.code, out: c.output === 'valid' ? valid : c.output === 'partial' ? '{"sources":' : '', err: c.err });
 (async () => {
   const transport = cases.transport.map(c => {
-    try { return (c.kind === 'events' ? logs.windowsRemoteTransport : logs.windowsLogonsTransport)(c.cursors, Buffer.from(c.script.repeat(c.repeat ?? 1))); }
+    try { return (c.kind === 'events' ? reference.windowsRemoteTransport : reference.windowsLogonsTransport)(c.cursors, Buffer.from(c.script.repeat(c.repeat ?? 1))); }
     catch (e) { return { error: e.message }; }
   });
   const results = [];

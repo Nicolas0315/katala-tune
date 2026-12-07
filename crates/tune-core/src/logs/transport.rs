@@ -7,12 +7,15 @@ use tokio::process::Command;
 
 use crate::collect::RunResult;
 
+#[cfg(test)]
 const MAX_SCRIPT: usize = 1024 * 1024;
 const MAX_STDOUT: usize = 4 * 1024 * 1024;
 const MAX_STDERR: usize = 64 * 1024;
 const FAILURE: &str = "Windows log transport failed";
+#[cfg(test)]
 const INVALID: &str = "Invalid Windows log transport request";
 
+#[cfg(test)]
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
 pub(super) struct Transport {
     pub command: String,
@@ -20,6 +23,7 @@ pub(super) struct Transport {
     pub input: String,
 }
 
+#[cfg(test)]
 pub(super) fn windows_script_transport(script: &[u8], kind: &str, cursors: [&str; 3]) -> Result<Transport, String> {
     let script = script.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(script);
     let body: Vec<u8> = script.iter().enumerate().filter(|&(i, &b)| !(b == b'\r' && script.get(i + 1) == Some(&b'\n'))).map(|(_, &b)| b).collect();
@@ -35,7 +39,8 @@ pub(super) fn windows_script_transport(script: &[u8], kind: &str, cursors: [&str
     if kind == "logons" && cursors[2] != "0" {
         return Err(INVALID.into());
     }
-    let bootstrap = include_str!("../../../../probes/win_logs_bootstrap.ps1").trim_start_matches('\u{feff}').replace("\r\n", "\n").trim().to_owned();
+    let bootstrap =
+        include_str!("../../../../test/fixtures/reference/win_logs_bootstrap.ps1").trim_start_matches('\u{feff}').replace("\r\n", "\n").trim().to_owned();
     let utf16: Vec<u8> = bootstrap.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let command = format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", super::base64(&utf16));
     if command.len() >= 8191 {

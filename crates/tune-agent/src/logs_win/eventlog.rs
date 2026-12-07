@@ -1,0 +1,155 @@
+//! Event handles, localized messages and XML stay on the owning Windows thread.
+use super::{Event, EventLog};
+use std::{collections::HashMap, ptr};
+use windows_sys::Win32::{
+    Foundation::{ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS, GetLastError},
+    System::EventLog::*,
+};
+
+struct Handle(EVT_HANDLE);
+impl Drop for Handle {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        unsafe {
+            EvtClose(self.0);
+        }
+    }
+}
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+const MAX_UNITS: usize = 524288;
+fn error(code: u32) -> &'static str {
+    if code == ERROR_ACCESS_DENIED { "no-permission" } else { "event-log-read-failed" }
+}
+#[derive(Default)]
+pub(super) struct Windows {
+    publishers: HashMap<String, Option<Handle>>,
+}
+#[allow(unsafe_code)]
+impl Windows {
+    fn xml(e: &Handle) -> Result<String, &'static str> {
+        let (mut bytes, mut count) = (0, 0);
+        // SAFETY: the first call sizes the UTF-16 buffer owned for the second call.
+        unsafe {
+            if EvtRender(0, e.0, EvtRenderEventXml, 0, ptr::null_mut(), &mut bytes, &mut count) != 0
+                || GetLastError() != ERROR_INSUFFICIENT_BUFFER
+                || bytes == 0
+                || bytes as usize > MAX_UNITS * 2
+            {
+                return Err("event-log-render-failed");
+            }
+            let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+            if EvtRender(0, e.0, EvtRenderEventXml, bytes, buf.as_mut_ptr().cast(), &mut bytes, &mut count) == 0 {
+                return Err("event-log-render-failed");
+            }
+            String::from_utf16(buf.strip_suffix(&[0]).unwrap_or(&buf)).map_err(|_| "event-log-render-failed")
+        }
+    }
+    fn message(&mut self, provider: &str, e: &Handle) -> Option<String> {
+        let entry = self.publishers.entry(provider.to_owned()).or_insert_with(|| {
+            let id = wide(provider);
+            // SAFETY: id is NUL-terminated and EvtClose owns the returned handle.
+            let h = unsafe { EvtOpenPublisherMetadata(0, id.as_ptr(), ptr::null(), 0, 0) };
+            (h != 0).then(|| Handle(h))
+        });
+        let metadata = entry.as_ref()?;
+        let mut chars = 0;
+        // SAFETY: the documented two-call pattern uses units of UTF-16 characters here.
+        unsafe {
+            if EvtFormatMessage(metadata.0, e.0, 0, 0, ptr::null(), EvtFormatMessageEvent, 0, ptr::null_mut(), &mut chars) != 0
+                || GetLastError() != ERROR_INSUFFICIENT_BUFFER
+                || chars == 0
+                || chars as usize > MAX_UNITS
+            {
+                return None;
+            }
+            let mut buf = vec![0u16; chars as usize];
+            if EvtFormatMessage(metadata.0, e.0, 0, 0, ptr::null(), EvtFormatMessageEvent, chars, buf.as_mut_ptr(), &mut chars) == 0 {
+                return None;
+            }
+            Some(String::from_utf16_lossy(buf.strip_suffix(&[0]).unwrap_or(&buf)))
+        }
+    }
+}
+#[allow(unsafe_code)]
+impl EventLog for Windows {
+    fn query(&mut self, channel: &str, filter: &str, newest: bool, limit: usize) -> Result<Vec<Event>, &'static str> {
+        let name = wide(channel);
+        let xpath = wide(filter);
+        // SAFETY: both strings live through the fixed local channel query.
+        let result = unsafe {
+            EvtQuery(0, name.as_ptr(), xpath.as_ptr(), EvtQueryChannelPath | if newest { EvtQueryReverseDirection } else { EvtQueryForwardDirection })
+        };
+        if result == 0 {
+            return Err(error(unsafe { GetLastError() }));
+        }
+        let result = Handle(result);
+        let mut out = Vec::new();
+        while out.len() < limit {
+            let mut handles = [0; 16];
+            let mut count = 0;
+            let wanted = (limit - out.len()).min(handles.len()) as u32;
+            // SAFETY: wanted bounds the number of owned handles written to this buffer.
+            if unsafe { EvtNext(result.0, wanted, handles.as_mut_ptr(), 5000, 0, &mut count) } == 0 {
+                let code = unsafe { GetLastError() };
+                if code == ERROR_NO_MORE_ITEMS {
+                    break;
+                }
+                return Err(error(code));
+            }
+            if count == 0 || count > wanted {
+                return Err("event-log-read-failed");
+            }
+            let batch = handles[..count as usize].iter().copied().map(Handle).collect::<Vec<_>>();
+            for handle in batch {
+                let xml = Self::xml(&handle)?;
+                let doc = roxmltree::Document::parse(&xml).map_err(|_| "event-log-render-failed")?;
+                let root = doc.root_element();
+                let section = |field| root.children().find(|n| n.has_tag_name(field));
+                let sys = section("System").ok_or("event-log-render-failed")?;
+                let system = |field| sys.children().find(|n| n.has_tag_name(field));
+                let numeric = |k| system(k).and_then(|n| n.text()).ok_or("event-log-render-failed");
+                let stamp = system("TimeCreated")
+                    .and_then(|n| n.attribute("SystemTime"))
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .ok_or("event-log-render-failed")?
+                    .timestamp_millis();
+                let provider = system("Provider").and_then(|n| n.attribute("Name")).ok_or("event-log-render-failed")?;
+                let mut e = Event {
+                    provider: provider.into(),
+                    record: numeric("EventRecordID")?.parse().map_err(|_| "event-log-render-failed")?,
+                    id: numeric("EventID")?.parse().map_err(|_| "event-log-render-failed")?,
+                    level: numeric("Level")?.parse().map_err(|_| "event-log-render-failed")?,
+                    stamp,
+                    ..Default::default()
+                };
+                if channel == "Security" {
+                    if let Some(data) = section("EventData") {
+                        for n in data.children().filter(|n| n.has_tag_name("Data")) {
+                            if let Some(key @ ("TargetUserName" | "IpAddress" | "LogonType" | "AuthenticationPackageName" | "Status" | "SubStatus")) =
+                                n.attribute("Name")
+                            {
+                                e.fields.insert(key.into(), n.text().unwrap_or("").into());
+                            }
+                        }
+                    }
+                } else {
+                    let msg = self.message(provider, &handle).filter(|m| !m.is_empty()).unwrap_or_else(|| {
+                        let values: Vec<_> = section("EventData")
+                            .or_else(|| section("UserData"))
+                            .into_iter()
+                            .flat_map(|n| n.descendants())
+                            .filter(|n| n.is_element() && !n.children().any(|c| c.is_element()))
+                            .map(|n| n.text().unwrap_or(""))
+                            .collect();
+                        format!("(no message) {}", values.join(" "))
+                    });
+                    e.message = tune_log_text::redact(&msg);
+                }
+                out.push(e);
+            }
+        }
+        Ok(out)
+    }
+}

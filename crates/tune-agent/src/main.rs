@@ -21,6 +21,8 @@ mod capabilities_win;
 #[cfg(windows)]
 mod inventory_win;
 mod listen;
+#[cfg(any(windows, test))]
+mod logs_win;
 #[cfg(target_os = "macos")]
 mod network_mac;
 #[cfg(any(target_os = "macos", windows))]
@@ -405,6 +407,10 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    #[cfg(windows)]
+    if matches!(args.first().map(String::as_str), Some("logs-events" | "logs-logons")) {
+        return logs_win::run(&args);
     }
     #[cfg(windows)]
     if args == ["firmware-worker"] {

@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { windowsRemoteTransport, windowsLogonsTransport, syncNode, mergeLogons } = require('../lib/logs');
+const { syncNode, mergeLogons } = require('../lib/logs');
+const { windowsRemoteTransport, windowsLogonsTransport } = require('./fixtures/reference/windows-log-transport.cjs');
 
 const sourceNames = ['win_system', 'win_application', 'neonmonitor'];
 const node = { id: 'example-node', alias: 'example-node', os: 'windows', network: false };
@@ -207,7 +208,7 @@ test('completion observed after deadline is refused even before timer dispatch',
   assert.equal(result.out, '');
 });
 
-test('fetch passes each independent stdin frame and honors disabled Security collection', async () => {
+test('fetch launches independent native modes and honors disabled Security collection', async () => {
   for (const network of [false, true]) {
     const calls = [];
     const db = { cursor: () => ({ cursor: '5' }), cursorError() {}, cursorOk() {}, insertLogs: () => 0 };
@@ -215,13 +216,14 @@ test('fetch passes each independent stdin frame and honors disabled Security col
       calls.push({ cmd, args, options });
       assert.equal(cmd, 'ssh');
       assert.equal(args.at(-2), node.alias);
-      assert.match(options.input, /^KTLOG1\n(events|logons)\n/);
+      assert.equal(options.input, '');
+      assert.match(args.at(-1), /^exec ~\/\.katala-tune\/bin\/tune-agent\.exe logs-(events|logons) [0-9 -]+$/);
       assert.equal(options.timeoutMs, 90000);
-      return options.input.startsWith('KTLOG1\nlogons\n')
+      return args.at(-1).includes('logs-logons')
         ? { code: 0, out: JSON.stringify({ sources: { win_security: { cursor: '10', rows: [] } } }), err: '' } : ok;
     } });
     assert.equal(calls.length, network ? 2 : 1);
-    if (network) assert.notEqual(calls[0].options.input, calls[1].options.input);
+    if (network) assert.notEqual(calls[0].args.at(-1), calls[1].args.at(-1));
   }
 });
 
@@ -231,7 +233,7 @@ test('Security failure keeps its prior DB cursor while verified event cursors ad
   const db = require('../lib/db').openDb(dir);
   t.after(() => { db.db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   db.cursorOk(node.id, 'win_security', '5', 0, 0);
-  const summary = await syncNode(db, { ...node, network: true }, { runWindows: async (_cmd, _args, t) => t.input.startsWith('KTLOG1\nlogons\n')
+  const summary = await syncNode(db, { ...node, network: true }, { runWindows: async (_cmd, args) => args.at(-1).includes('logs-logons')
     ? { code: 255, out: JSON.stringify({ sources: { win_security: { cursor: '99', rows: [] } } }), err: 'synthetic disconnect' } : ok });
   assert.equal(summary.sources.win_system.inserted, 0);
   assert.equal(db.cursor(node.id, 'win_system').cursor, '10');
