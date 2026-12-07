@@ -476,8 +476,11 @@ impl MonitorHost {
             return Err(error);
         }
         let result = self.engine.with_db(|d| {
+            if patch.get("targets").is_some() {
+                return Ok(monitor::set_settings(d, &cfg, &patch));
+            }
             let mut next = monitor::read_settings(d)?.json();
-            for key in ["enabled", "hub", "targets"] {
+            for key in ["enabled", "hub"] {
                 if let Some(value) = patch.get(key) {
                     next[key] = value.clone();
                 }
