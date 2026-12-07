@@ -327,6 +327,7 @@ pub(crate) fn boot_history() {
 }
 
 pub(crate) mod application;
+pub(crate) mod scm;
 pub(crate) mod system_log;
 
 #[cfg(test)]

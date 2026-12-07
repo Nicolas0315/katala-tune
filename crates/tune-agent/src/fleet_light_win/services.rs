@@ -1,0 +1,193 @@
+//! Read the local Service Control Manager without opening running services or
+//! requesting the right to change service configuration.
+use crate::logs_win::scm_events;
+use serde_json::json;
+use std::{
+    mem::size_of,
+    ptr,
+    sync::mpsc::Sender,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{ERROR_MORE_DATA, GetLastError},
+    System::Services::*,
+};
+
+const EXEMPT: [&str; 14] = [
+    "sppsvc",
+    "gupdate",
+    "edgeupdate",
+    "mapsbroker",
+    "wbiosrvc",
+    "bits",
+    "wuauserv",
+    "trustedinstaller",
+    "remoteregistry",
+    "tiledatamodelsvc",
+    "googleupdater",
+    "microsoftedgeelevation",
+    "dcsvc",
+    "cdpsvc",
+];
+
+fn status(raw: u32) -> Option<&'static str> {
+    match raw {
+        SERVICE_STOPPED => Some("Stopped"),
+        SERVICE_START_PENDING => Some("StartPending"),
+        SERVICE_STOP_PENDING => Some("StopPending"),
+        SERVICE_CONTINUE_PENDING => Some("ContinuePending"),
+        SERVICE_PAUSE_PENDING => Some("PausePending"),
+        SERVICE_PAUSED => Some("Paused"),
+        _ => None,
+    }
+}
+
+struct ScHandle(SC_HANDLE);
+impl Drop for ScHandle {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        unsafe {
+            CloseServiceHandle(self.0);
+        }
+    }
+}
+
+pub(crate) enum Observation {
+    Service(String, &'static str),
+    Event(u16),
+    Example(u16, String),
+    Error,
+    Finished,
+}
+
+#[allow(unsafe_code)]
+fn stopped(tx: &Sender<Observation>) -> Option<()> {
+    let raw = unsafe { OpenSCManagerW(ptr::null(), ptr::null(), SC_MANAGER_ENUMERATE_SERVICE | SC_MANAGER_CONNECT) };
+    if raw.is_null() {
+        return None;
+    }
+    let manager = ScHandle(raw);
+    // The SCM accepts at most 256 KiB per enumeration and at most 8 KiB of
+    // configuration per service. Both buffers are aligned and reused.
+    let mut page = vec![ENUM_SERVICE_STATUS_PROCESSW::default(); 256 * 1024 / size_of::<ENUM_SERVICE_STATUS_PROCESSW>()];
+    let mut config = vec![QUERY_SERVICE_CONFIGW::default(); 8192usize.div_ceil(size_of::<QUERY_SERVICE_CONFIGW>())];
+    let bytes = size_of_val(page.as_slice());
+    let mut resume = 0;
+    loop {
+        let (mut needed, mut n) = (0, 0);
+        let ok = unsafe {
+            EnumServicesStatusExW(
+                manager.0,
+                SC_ENUM_PROCESS_INFO,
+                SERVICE_WIN32,
+                SERVICE_STATE_ALL,
+                page.as_mut_ptr().cast(),
+                bytes as u32,
+                &mut needed,
+                &mut n,
+                &mut resume,
+                ptr::null(),
+            )
+        } != 0;
+        if (!ok && (unsafe { GetLastError() } != ERROR_MORE_DATA || n == 0)) || n as usize > page.len() {
+            return None;
+        }
+        for item in &page[..n as usize] {
+            if item.ServiceStatusProcess.dwCurrentState == SERVICE_RUNNING {
+                continue;
+            }
+            let Some(state) = status(item.ServiceStatusProcess.dwCurrentState) else {
+                tx.send(Observation::Error).ok()?;
+                continue;
+            };
+            let start = page.as_ptr() as usize;
+            let point = item.lpServiceName as usize;
+            let length = point.checked_sub(start).filter(|offset| *offset < bytes && offset.is_multiple_of(2)).map(|offset| (bytes - offset) / 2);
+            let Some(length) = length else {
+                tx.send(Observation::Error).ok()?;
+                continue;
+            };
+            let units = unsafe { std::slice::from_raw_parts(item.lpServiceName, length) };
+            let Some(name) = units.iter().position(|x| *x == 0).and_then(|end| String::from_utf16(&units[..end]).ok()) else {
+                tx.send(Observation::Error).ok()?;
+                continue;
+            };
+            if name.is_empty() || name.chars().any(char::is_control) {
+                tx.send(Observation::Error).ok()?;
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if EXEMPT.iter().any(|s| lower.starts_with(s)) {
+                continue;
+            }
+            let raw = unsafe { OpenServiceW(manager.0, item.lpServiceName, SERVICE_QUERY_CONFIG) };
+            if raw.is_null() {
+                tx.send(Observation::Error).ok()?;
+                continue;
+            }
+            let service = ScHandle(raw);
+            if unsafe { QueryServiceConfigW(service.0, config.as_mut_ptr(), 8192, &mut needed) } == 0 {
+                tx.send(Observation::Error).ok()?;
+                continue;
+            }
+            if config[0].dwStartType == SERVICE_AUTO_START {
+                tx.send(Observation::Service(name, state)).ok()?
+            }
+        }
+        if ok {
+            return Some(());
+        }
+    }
+}
+
+pub(crate) fn report() {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let (tx, rx) = std::sync::mpsc::channel();
+    for read in [stopped as fn(&Sender<Observation>) -> Option<()>, scm_events] {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            if read(&tx).is_some() {
+                let _ = tx.send(Observation::Finished);
+            }
+        });
+    }
+    drop(tx);
+    let mut services = Vec::new();
+    let mut groups: Vec<(u16, usize, Vec<String>)> = Vec::new();
+    let mut errors = 2;
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let Ok(point) = rx.recv_timeout(remaining) else { break };
+        match point {
+            Observation::Service(name, state) => services.push((name, state)),
+            Observation::Error => errors += 1,
+            Observation::Finished => errors -= 1,
+            Observation::Event(id) => {
+                if let Some(row) = groups.iter_mut().find(|row| row.0 == id) {
+                    row.1 += 1;
+                } else {
+                    groups.push((id, 1, Vec::new()));
+                }
+            }
+            Observation::Example(id, label) => {
+                if let Some(row) = groups.iter_mut().find(|row| row.0 == id) {
+                    if row.2.len() < 4 && !row.2.contains(&label) {
+                        row.2.push(label);
+                    }
+                }
+            }
+        }
+    }
+    println!("{}", json!({"schema":"fleet_light_windows_services_v1","services":services,"events":groups,"errors":errors}));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn states_match_service_controller_strings_and_exclusions_are_prefixes() {
+        assert_eq!(status(SERVICE_PAUSE_PENDING), Some("PausePending"));
+        assert!(status(SERVICE_RUNNING).is_none());
+        assert!(EXEMPT.iter().any(|p| "cdpsvc_suffix".starts_with(p)));
+        assert!(!EXEMPT.iter().any(|p| "mybitsservice".starts_with(p)));
+    }
+}
