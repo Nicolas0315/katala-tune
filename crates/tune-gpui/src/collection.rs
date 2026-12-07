@@ -21,6 +21,7 @@ pub enum Kind {
     Ai,
     Specs,
     Network(bool),
+    LinkHello,
 }
 impl Kind {
     pub fn label(self) -> &'static str {
@@ -31,6 +32,7 @@ impl Kind {
             Self::Inventory => "道具の棚卸し",
             Self::Ai => "AI取り込み",
             Self::Specs => "詳細仕様の収集",
+            Self::LinkHello => "tune-agent の応答確認",
             Self::Network(false) => "接続設定の確認",
             Self::Network(true) => "外部到達の診断",
         }
@@ -46,6 +48,7 @@ impl Kind {
     }
 }
 pub struct Receipt {
+    pub hello_at: Option<i64>,
     pub kind: Kind,
     pub network: Option<Panel>,
     pub diagnosis_warnings: usize,
@@ -61,6 +64,7 @@ impl Receipt {
     fn from_result(kind: Kind, value: &Value, excluded: Vec<Value>) -> Self {
         let mut out = Self {
             kind,
+            hello_at: None,
             network: None,
             diagnosis_warnings: 0,
             complete: 0,
@@ -129,12 +133,50 @@ impl Receipt {
             tone,
             detail: bounded(&format!("{reason}\n{}", serde_json::to_string_pretty(value).unwrap_or_default()), MAX_DETAIL),
             // 収集の結果の行は元に戻せない（元に戻せるのは実行記録の行だけ）
+            agent: None,
             undo: None,
         });
     }
+    pub async fn link_hello(dir: &std::path::Path, peer: &tune_link::peers::Peer) -> Self {
+        let kind = Kind::LinkHello;
+        let mut out = Self::from_result(kind, &json!({"results":[]}), vec![]);
+        let name = tune_link::client::console_name(&tune_core::nodes::local_host());
+        match tune_link::client::hello(peer, dir, &name).await {
+            Ok(reading) => {
+                out.hello_at = Some(reading.at);
+                let reason = format!(
+                    "{} · hello RTT {:.2} ms · {} · tune-agent {}",
+                    crate::panels::time(&json!(reading.at)),
+                    reading.rtt.as_secs_f64() * 1000.,
+                    reading.os,
+                    reading.version
+                );
+                out.add(&json!({"node_id":peer.name(),"fingerprint":peer.fingerprint(),"at":reading.at}), Outcome::Complete, &reason);
+            }
+            Err(error) => {
+                let at = tune_link::now_ms();
+                out.hello_at = Some(at);
+                let reason = match error {
+                    tune_link::Error::Timeout => "接続または応答がタイムアウトしました",
+                    tune_link::Error::Unpaired => "ペア登録が変わりました。再読込してください",
+                    tune_link::Error::Store(_) => "登録済みの鍵・台帳を読み込めません",
+                    tune_link::Error::Io(_) => "接続または応答の読み取りに失敗しました",
+                    _ => "相手の認証または hello 応答の検証に失敗しました",
+                };
+                out.add(
+                    &json!({"node_id":peer.name(),"fingerprint":peer.fingerprint(),"at":at}),
+                    Outcome::Failed,
+                    &format!("{} · {reason}", crate::panels::time(&json!(at))),
+                );
+            }
+        }
+        out
+    }
+
     fn network_result(rows: &[Value], active: bool, total: usize) -> Self {
         let mut result = Self {
             kind: Kind::Network(active),
+            hello_at: None,
             network: Some(network::panel(rows, active, total, false)),
             diagnosis_warnings: 0,
             complete: 0,
@@ -161,6 +203,9 @@ impl Receipt {
         result
     }
     pub fn summary(&self) -> String {
+        if let Some(at) = self.hello_at {
+            return format!("{} · 最終試行 {}", self.kind.label(), crate::model::ago(tune_link::now_ms(), at));
+        }
         if matches!(self.kind, Kind::Network(_)) {
             return format!(
                 "{}: report取得成功 {} · 取得失敗 {} · 対象外 {} · 診断の注意・欠測 {}（成功の内数） · 表示省略 {}",
@@ -419,6 +464,9 @@ fn select(kind: Kind, nodes: &[Node], ids: Option<&[String]>) -> Result<(Vec<Nod
 
 /// Called on the job's background thread, never from navigation or rendering.
 pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, progress: Progress) -> Receipt {
+    if kind == Kind::LinkHello {
+        return Receipt::error(kind, "ペア済みの機体を1台選択してください");
+    }
     let cfg = engine.reload_config();
     if let Some(error) = engine.config_error() {
         return Receipt::error(kind, &error);
@@ -450,6 +498,7 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
         return Receipt::from_result(kind, &json!({if kind == Kind::Specs { "nodes" } else { "results" }: []}), excluded);
     }
     let mut value = match kind {
+        Kind::LinkHello => unreachable!("hello requires a selected peer"),
         Kind::Network(_) => unreachable!("network jobs return through the sequential worker"),
         Kind::GpuReading => {
             let node = &targets[0];

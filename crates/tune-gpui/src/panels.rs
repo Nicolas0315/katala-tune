@@ -108,6 +108,7 @@ pub struct Row {
     pub tone: Tone,
     /// 実行記録の行で、元に戻せるときの記録の id（元に戻す操作を持ち、まだ戻されていない成功の記録）
     pub undo: Option<String>,
+    pub agent: Option<tune_link::peers::Peer>,
 }
 #[derive(Debug, Clone)]
 pub struct Panel {
@@ -278,7 +279,7 @@ fn timestamp_or_text(v: &Value) -> String {
     if v.is_number() { time(v) } else { scalar(v) }
 }
 fn row(p: &mut Panel, title: impl Into<String>, detail: impl Into<String>, badge: impl Into<String>, tone: Tone) {
-    p.rows.push(Row { title: title.into(), detail: detail.into(), badge: badge.into(), tone, undo: None });
+    p.rows.push(Row { title: title.into(), detail: detail.into(), badge: badge.into(), tone, agent: None, undo: None });
 }
 fn fact(p: &mut Panel, label: &str, value: impl ToString) {
     p.facts.push((label.into(), value.to_string()));
@@ -506,9 +507,10 @@ pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Re
 fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
     let dir = tune_link::console_dir(engine.data_dir());
     let peers = tune_link::peers::PeerStore::new(&dir).list().map_err(|e| e.to_string())?;
-    let agents: Vec<_> = peers.iter().filter(|x| x.role == tune_link::peers::Role::Agent).map(tune_link::peers::Peer::summary).collect();
+    let agents: Vec<_> = peers.into_iter().filter(|p| p.role == tune_link::peers::Role::Agent).collect();
     fact(p, "ペア済みの tune-agent", agents.len());
-    for a in &agents {
+    for peer in agents {
+        let a = &peer.summary();
         row(
             p,
             format!("ペア済み · {}", field(a, "name")),
@@ -516,9 +518,10 @@ fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
             "ペア済み",
             Tone::Normal,
         );
+        p.rows.last_mut().unwrap().agent = Some(peer);
     }
     p.note.push_str(
-        "ペア済みの機体の一覧だけです（公開鍵の指紋・名前・つなぎ先・時刻。秘密鍵とコードは読みません）。ペアリングと解除は鍵とコードを扱うため、この画面ではできません。既存版か CLI（tune agent-pair / agent-unpair）で行います。調べる経路は今は SSH のままです。",
+        "機体を選び「応答を確認」を押すと、登録済みの鍵で暗号化接続し、hello の往復時間と確認時刻を表示します。ペアリングと解除は tune agent-pair / agent-unpair で行えます。",
     );
     Ok(())
 }

@@ -10,6 +10,7 @@ pub struct Options {
     pub open: Option<String>,
     pub live_id: Option<String>,
     pub gpu_reading: Option<String>,
+    pub hello_peer: Option<String>,
     pub logs: bool,
     /// --selftest 用: 確認欄を出して「やめる」で終える（何も実行しない）
     pub confirm_demo: bool,
@@ -56,6 +57,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     let (mut open, mut live_id, mut logs, mut confirm_demo) = (None, None, false, false);
     let mut gpu_reading = None;
     let (mut resident, mut hidden) = (false, false);
+    let mut hello_peer = None;
     let mut review: Option<PathBuf> = None;
     let mut shutdown_check = None;
     let mut args = values.into_iter();
@@ -76,7 +78,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
             }
             Some("--logs") if !logs => logs = true,
             Some("--confirm-demo") if !confirm_demo => confirm_demo = true,
-            Some("--open" | "--live" | "--gpu-reading") => {
+            Some("--open" | "--live" | "--gpu-reading" | "--link-hello") => {
                 let name = arg.to_str().unwrap();
                 let value = args
                     .next()
@@ -86,6 +88,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
                 let target = match name {
                     "--open" => &mut open,
                     "--gpu-reading" => &mut gpu_reading,
+                    "--link-hello" => &mut hello_peer,
                     _ => &mut live_id,
                 };
                 if target.replace(value).is_some() {
@@ -121,6 +124,9 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     if selftest && (config.is_none() || data.is_none()) {
         return Err("--selftest requires --config and --data".into());
     }
+    if hello_peer.is_some() && !selftest {
+        return Err("--link-hello requires --selftest".into());
+    }
     if shutdown_check.is_some() && !selftest {
         return Err("--shutdown-check requires --selftest with explicit --config and --data".into());
     }
@@ -137,6 +143,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
         open,
         live_id,
         gpu_reading,
+        hello_peer,
         logs,
         confirm_demo,
         review,
