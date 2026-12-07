@@ -405,6 +405,15 @@ fn main() -> ExitCode {
         println!("{}", rt.block_on(capabilities_win::supervise()));
         return ExitCode::SUCCESS;
     }
+    if args == ["repo-hygiene"] {
+        let Ok(options) = tune_repo_hygiene::Options::stdin() else {
+            eprintln!("invalid_hygiene_options");
+            return ExitCode::from(2);
+        };
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
+        println!("{}", runtime.block_on(tune_repo_hygiene::collect(options, &probe::path_env().to_string_lossy())));
+        return ExitCode::SUCCESS;
+    }
     if args == ["codex-limits"] {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
         println!("{}", runtime.block_on(tune_codex_limits::collect(&probe::path_env())));

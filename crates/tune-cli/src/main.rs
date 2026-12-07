@@ -425,6 +425,12 @@ async fn async_main(args: Vec<String>) -> ExitCode {
         return if ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let res: Result<(), String> = match cmd.as_str() {
+        "hygiene-local" => {
+            if !rest.is_empty() {
+                return usage();
+            }
+            tune_core::hygiene::local_from_stdin().await.map(|v| print(&v))
+        }
         "codex-limits-local" => {
             if !rest.is_empty() {
                 return usage();
