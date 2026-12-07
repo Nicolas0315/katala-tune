@@ -397,7 +397,11 @@ fn preview_entry() -> std::io::Result<()> {
     let mut args = std::env::args_os();
     let program = args.next().unwrap_or_default();
     let name = std::path::Path::new(&program).file_name();
-    if name != Some(std::ffi::OsStr::new(if cfg!(windows) { "tune-preview.exe" } else { "tune-preview" })) {
+    #[cfg(unix)]
+    let preview = name == Some(std::ffi::OsStr::new("tune-preview"));
+    #[cfg(windows)]
+    let preview = name.and_then(std::ffi::OsStr::to_str).is_some_and(|s| s.eq_ignore_ascii_case("tune-preview.exe") || s.eq_ignore_ascii_case("tune-preview"));
+    if !preview {
         return Ok(());
     }
     let image = std::env::current_exe()?.canonicalize()?;
