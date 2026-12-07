@@ -249,7 +249,7 @@ mod tests {
     fn listeners_and_outbound_metadata_match_the_legacy_parser() {
         let source = "shared.15,,\ntcp4 *:8000<->*:*,Listen,\ntcp4 192.0.2.1:8000<->203.0.113.5:50000,Established,\ntcp4 192.0.2.1:50000<->198.51.100.99:443,Established,\ntcp4 192.0.2.1:50001<->198.51.100.99:443,Established,\ntcp6 ::1.50000<->::1.443,Established,\nudp6 *.55000<->*.*,,\nunknown.20,,\ntcp6 fe80::1%en0.55555<->2001:db8::c0de.80,Established,";
         let result=std::process::Command::new("/usr/bin/python3").args(["-c","import json,sys,runpy; m=runpy.run_path(sys.argv[1]); print(json.dumps(m['parse_nettop'](sys.argv[2],lambda pid: 'known' if pid==15 else None)))",
-            concat!(env!("CARGO_MANIFEST_DIR"),"/../../probes/mac_probe.py"),source]).output().unwrap();
+            concat!(env!("CARGO_MANIFEST_DIR"),"/../../test/fixtures/mac_probe.py"),source]).output().unwrap();
         assert!(result.status.success());
         assert_eq!(json!(connections(source, |pid| (pid == 15).then(|| "known".into()))), serde_json::from_slice::<Value>(&result.stdout).unwrap());
     }

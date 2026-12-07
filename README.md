@@ -56,7 +56,7 @@ macOS ではサイドバーが半透明（vibrancy）、Windows 11 では Mica�
 
 | | 内容 |
 |---|---|
-| 分析 | 各機体で読み取り専用の調査を並列に実行。時間は台数・接続状態・計測の設定による。macOS は `probes/mac_probe.py` を python3 の標準入力へ、Windows は `probes/win_probe.ps1` を `~/.katala-tune/` に置いて PowerShell 5.1 で実行。アプリを動かしている機体はローカルで実行 |
+| 分析 | 各機体で読み取り専用の調査を並列に実行。時間は台数・接続状態・計測の設定による。macOS は固定の Rust サンプラー `tune-agent snapshot-native` へ、Windows は `probes/win_probe.ps1` を `~/.katala-tune/` に置いて PowerShell 5.1 で実行。アプリを動かしている機体はローカルで実行 |
 | 判定 | `lib/rules.js`（CPU の飽和と暴走、メモリ圧迫・swap・コミット、メモリの大口、実効の空きによるディスク判定、熱、電源プラン、BSOD、WSL の上限、Defender、colima/Docker の割り当て、キャッシュ）と、ログ由来の所見（`lib/logs.js`: WHEA、GPU ドライバのリセット、メモリ枯渇、ディスクエラー、クラッシュ、カーネルパニック、jetsam、NeonMonitor の自動保護） |
 | ログ | Windows のイベントログ（System / Application）と NeonMonitor の `guard.log`、macOS の DiagnosticReports とカーネルのエラーを、前回の続きから取り込む。冪等・秘密の伏せ字・件数上限つき。開いている間は15分ごとに自動で取り込む |
 | 接続診断 | 「ネットワーク」画面またはnative CLIの `tune network [--probe] [機体ID ...]` で経路・IP/DNS設定の有無とHTTPS疎通を読み取り専用で確認。自動スキャンには追加しない。開発用の `npm run network` も利用できる。接続先の標本分析は「セキュリティ」画面で確認 |

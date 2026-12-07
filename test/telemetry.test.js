@@ -9,7 +9,7 @@ const { spawnSync } = require('node:child_process');
 const { openDb } = require('../lib/db');
 const root = path.join(__dirname, '..');
 function py(code) {
-  const r = spawnSync('python3', ['-c', `import importlib.util,json\ns=importlib.util.spec_from_file_location('m',${JSON.stringify(path.join(root,'probes/mac_probe.py'))})\nm=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n${code}`], { encoding:'utf8' });
+  const r = spawnSync('python3', ['-c', `import importlib.util,json\ns=importlib.util.spec_from_file_location('m',${JSON.stringify(path.join(root,'test/fixtures/mac_probe.py'))})\nm=importlib.util.module_from_spec(s);s.loader.exec_module(m)\n${code}`], { encoding:'utf8' });
   assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout);
 }
 test('partial cache subtotals are rounded down and observed zero survives', () => {

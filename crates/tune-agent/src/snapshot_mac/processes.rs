@@ -339,7 +339,7 @@ m=runpy.run_path(sys.argv[1])
 cases,rows,times=json.loads(sys.argv[2])
 print(json.dumps([[m['proc_key'](e,args,flat=True) for e,args in cases],m['multiplication'](rows),[m['cpu_time_seconds'](s) for s in times]]))
 "#,
-                concat!(env!("CARGO_MANIFEST_DIR"), "/../../probes/mac_probe.py"),
+                concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/mac_probe.py"),
                 &json!([cases, oracle_rows, durations]).to_string(),
             ])
             .output()

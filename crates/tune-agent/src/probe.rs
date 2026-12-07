@@ -1,6 +1,4 @@
-//! 読み取り専用の調査（今の probe と同じ JSON）。probes/ のスクリプトをバイナリに埋め込み、この機体で動かす。
-//! tune-core の collect.rs のローカル実行と同じやり方（macOS は python3 の標準入力へ、Windows は一時ファイルの PowerShell）。
-//! 引数は受け取らない（要求の args を何も使わないので、外から何かを差し込む余地が無い）。
+//! 読み取り専用のOS別スナップショットと、時間制限付きの子プロセス実行。
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -12,10 +10,10 @@ use tokio::process::Command;
 
 #[cfg(target_os = "macos")]
 #[path = "snapshot_mac.rs"]
-pub(super) mod snapshot_mac;
+pub mod snapshot_mac;
 
 #[cfg(test)]
-pub const MAC_PROBE: &str = include_str!("../../../probes/mac_probe.py");
+pub const MAC_PROBE: &str = include_str!("../../../test/fixtures/mac_probe.py");
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
 #[cfg(any(not(target_os = "macos"), test))]
 pub const WIN_PROBE: &[u8] = include_bytes!("../../../probes/win_probe.ps1");
@@ -24,7 +22,7 @@ pub const WIN_PROBE: &[u8] = include_bytes!("../../../probes/win_probe.ps1");
 const BENCH_PY: &str = "import time,json,statistics as s\nr=[]\nfor _ in range(5):\n t=time.perf_counter();sum(i*i for i in range(3000000));r.append(round((time.perf_counter()-t)*1000,1))\nprint(json.dumps({'runs_ms':r,'median_ms':s.median(r)}))";
 
 /// Finder・launchd から起動すると PATH が最小なので、python3 が見えるよう足す（collect.rs と同じ）
-pub(crate) fn path_env() -> std::ffi::OsString {
+pub fn path_env() -> std::ffi::OsString {
     let mut paths: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     if !cfg!(windows) {
         for p in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {

@@ -16,7 +16,7 @@ use std::{
     process::ExitCode,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tune_agent::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sysctl_u64};
+use crate::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sysctl_u64};
 
 async fn text(cmd: &str, args: &[&str]) -> String {
     run(cmd, args, None, Duration::from_secs(8)).await.out.trim().to_owned()
@@ -54,7 +54,7 @@ async fn disk() -> Result<Value, String> {
     let (total, raw) = tune_volume::capacity(Path::new(mount)).map_err(|_| "Mac snapshot volume unavailable")?;
     // Isolate Foundation so a slow filesystem query can be terminated at the legacy deadline.
     let important = if let Ok(binary) = std::env::current_exe() {
-        let r = run(binary, &["snapshot-important-capacity", mount], None, Duration::from_secs(10)).await;
+        let r = run(binary, &["--mac-snapshot-worker", "capacity", mount], None, Duration::from_secs(10)).await;
         r.ok.then(|| r.out.trim().parse::<u64>().ok()).flatten()
     } else {
         None
@@ -62,7 +62,7 @@ async fn disk() -> Result<Value, String> {
     disk_report(total, raw, important)
 }
 
-pub(crate) fn important_capacity(args: &[String]) -> ExitCode {
+fn important_capacity(args: &[String]) -> ExitCode {
     let [path] = args else { return ExitCode::from(2) };
     if !matches!(path.as_str(), "/" | "/System/Volumes/Data") {
         return ExitCode::from(2);
@@ -126,14 +126,19 @@ fn benchmark() -> Value {
 // Directory enumeration and plist reads can block inside the OS on network volumes.
 async fn worker(kind: &str, seconds: u64) -> Result<Value, String> {
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
-    let r = run(binary, &[kind], None, Duration::from_secs(seconds)).await;
+    let r = run(binary, &["--mac-snapshot-worker", kind], None, Duration::from_secs(seconds)).await;
     if !r.ok {
         return Err(format!("{kind} {}", if r.timed_out { "timed out" } else { "failed" }));
     }
     serde_json::from_str(&r.out).map_err(|e| e.to_string())
 }
 
-pub(crate) fn filesystem_worker(mode: &str) -> ExitCode {
+pub fn worker_mode(args: &[String]) -> ExitCode {
+    if args.first().is_some_and(|s| s == "capacity") {
+        return important_capacity(&args[1..]);
+    }
+    let [mode] = args else { return ExitCode::from(2) };
+    let mode = mode.as_str();
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
     let value = rt.block_on(async {
         match mode {
@@ -206,7 +211,18 @@ async fn collect(with_benchmark: bool, network: bool, skip_cache_sizes: bool) ->
     Ok(report)
 }
 
-pub(crate) fn main(args: &[String]) -> ExitCode {
+pub fn main(args: &[String]) -> ExitCode {
+    let args = if let [flag, dir, tail @ ..] = args
+        && flag == "--sensor-dir"
+    {
+        if !std::path::Path::new(dir).is_absolute() {
+            return ExitCode::from(2);
+        }
+        let _ = crate::sample_mac::EMBEDDED_SENSOR_DIR.set(dir.into());
+        tail
+    } else {
+        args
+    };
     if args.iter().any(|s| !matches!(s.as_str(), "--skip-benchmark" | "nonet" | "--skip-cache-sizes")) {
         return ExitCode::from(2);
     }
