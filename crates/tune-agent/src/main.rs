@@ -456,6 +456,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     #[cfg(windows)]
+    if args == ["fleet-light-boot"] {
+        logs_win::boot_history();
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
     if args == ["fleet-light-tasks"] {
         fleet_light_win::tasks::report();
         return ExitCode::SUCCESS;
