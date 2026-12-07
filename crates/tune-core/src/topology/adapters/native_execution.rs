@@ -236,6 +236,11 @@ pub fn verify(request: &ReaderRequest, exact_body: &[u8], deadline: Instant, pro
     Ok(capture)
 }
 
+pub fn verify_remote(request: &ReaderRequest, body: &[u8], deadline: Instant, program: &Path, artifact: &str) -> Result<Vec<u8>, ReaderError> {
+    let capture = verify(request, body, deadline, program, artifact)?;
+    protocol::encode_verified_capture(body, artifact, &capture)
+}
+
 #[cfg(test)]
 mod diagnostics {
     use super::*;
@@ -420,6 +425,7 @@ mod diagnostics {
             }]),
             python_program: String::new(),
             windows_reader_program: None,
+            windows_native_artifacts: None,
             git_program: Some(normal(&git)),
             observed_at_ms: crate::db::now_ms(),
             limits,

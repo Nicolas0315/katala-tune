@@ -1,5 +1,7 @@
 # 署名の検証用 fixture は 1 バイトも変えない（Windows の autocrlf で LF が CRLF になると署名が合わない）
 test/fixtures/release/** -text
+# Legacy reader verifies the exact embedded PowerShell bytes across OS builds.
+probes/topology_win.ps1 text eol=lf
 # Native reader source digests are shared by Windows helpers and controllers.
 crates/tune-core/src/topology/adapters/native_reader.rs text eol=lf
 crates/tune-core/src/topology/adapters/native_reader/windows.rs text eol=lf
