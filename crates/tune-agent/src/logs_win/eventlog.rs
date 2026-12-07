@@ -276,8 +276,9 @@ fn boot_row(xml: &str) -> Option<String> {
 // chooses standard time in an autumn overlap and the pre-transition offset for
 // the skipped spring hour when converting that wall time to UTC.
 fn calendar_start(days: u64) -> Option<chrono::DateTime<chrono::Utc>> {
-    use chrono::{Days, Local, TimeZone};
-    let target = Local::now().naive_local().checked_sub_days(Days::new(days))?;
+    use chrono::{Days, Local, TimeZone, Timelike};
+    // FilterHashtable serializes StartTime to yyyy-MM-ddTHH:mm:ss.000Z.
+    let target = Local::now().naive_local().checked_sub_days(Days::new(days))?.with_nanosecond(0)?;
     if let Some(stamp) = Local.from_local_datetime(&target).latest() {
         return Some(stamp.to_utc());
     }

@@ -86,7 +86,9 @@ fn collect(days: u64, levels: &str, extra: &str, limit: usize, fields: &mut Fiel
     let (mut total, mut errors) = (0usize, 0usize);
     let completed = calendar_start(days).and_then(|start| {
         let utc = start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let filter = format!("*[System[({levels}) and TimeCreated[@SystemTime >= '{utc}']{extra}]]");
+        // The seven-provider selector exceeds the simple XPath query limit.
+        // Match the structured query accepted by Windows PowerShell.
+        let filter = format!("<QueryList><Query Id='0' Path='System'><Select Path='System'>*[({levels}) and System/TimeCreated[@SystemTime &gt;= '{utc}']{extra}]</Select></Query></QueryList>");
         visit("System", &filter, limit, |event| {
             total += 1;
             if let Some((provider, id)) = fields.read(event) {
@@ -118,8 +120,8 @@ fn storage(fields: &mut Fields) -> (Value, usize) {
     if providers.is_empty() {
         return (missing(), errors);
     }
-    let predicate = format!(" and Provider[{}]", providers.join(" or "));
-    let (storage, failed) = collect(7, "Level=1 or Level=2 or Level=3", &predicate, 500, fields);
+    let predicate = format!(" and System/Provider[{}]", providers.join(" or "));
+    let (storage, failed) = collect(7, "System/Level=1 or System/Level=2 or System/Level=3", &predicate, 500, fields);
     (storage, errors + failed)
 }
 
@@ -140,7 +142,7 @@ pub(crate) fn report() {
             let result = Fields::new().map_or_else(
                 || (missing(), 1),
                 |mut fields| {
-                    if section == "recent" { collect(1, "Level=1 or Level=2", "", 2000, &mut fields) } else { storage(&mut fields) }
+                    if section == "recent" { collect(1, "System/Level=1 or System/Level=2", "", 2000, &mut fields) } else { storage(&mut fields) }
                 },
             );
             let _ = send.send((section, result));
