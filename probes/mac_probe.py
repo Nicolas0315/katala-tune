@@ -764,15 +764,15 @@ def main():
         f_cpu = None if native_system else ex.submit(cpu_busy)
         f_mem = None if native_system else ex.submit(memory)
         f_ps = ex.submit(processes)
-        f_ct = ex.submit(containers)
+        f_ct = None if native_system else ex.submit(containers)
         f_pw = ex.submit(power)
         f_macmon = ex.submit(macmon_static)
         f_ld = ex.submit(launchd_failing)
         f_jobs = ex.submit(launchd_jobs)
-        f_tm = ex.submit(lambda: "Running = 1" in run(["tmutil", "status"]))
-        f_sp = ex.submit(lambda: run(["mdutil", "-s", "/"]).strip().splitlines()[-1:] or [""])
+        f_tm = None if native_system else ex.submit(lambda: "Running = 1" in run(["tmutil", "status"]))
+        f_sp = None if native_system else ex.submit(lambda: run(["mdutil", "-s", "/"]).strip().splitlines()[-1:] or [""])
         skip_cache_sizes = "--skip-cache-sizes" in sys.argv[1:]
-        f_dirs = [] if skip_cache_sizes else [ex.submit(dir_size_gb, d) for d in CACHE_DIRS]
+        f_dirs = [] if native_system or skip_cache_sizes else [ex.submit(dir_size_gb, d) for d in CACHE_DIRS]
         f_ns = ex.submit(netsec) if network else None
         # 他の調査と並べると計測が乱れるので、ベンチは最後に単独で回す
         if not native_system:
@@ -803,7 +803,8 @@ def main():
         if f_mem is not None:
             result["memory"] = f_mem.result()
         result["processes"] = f_ps.result()
-        result["containers"] = f_ct.result()
+        if f_ct is not None:
+            result["containers"] = f_ct.result()
         result["power"] = f_pw.result()
         macmon = f_macmon.result()
         result["power"].update({k: v for k, v in macmon.items() if k not in ("gpu", "cpu_clusters_mhz")})
@@ -812,13 +813,14 @@ def main():
                                      sysctl("hw.optional.arm64") == "1", int(time.time() * 1000))]
         result["launchd_failing"] = f_ld.result()
         result["jobs"] = f_jobs.result()
-        result["time_machine_running"] = f_tm.result()
-        result["spotlight"] = f_sp.result()[0].strip()
-        result["cache_sizes_can_skip"] = True
-        if skip_cache_sizes:
-            result["cache_sizes_skipped"] = True
-        else:
-            result["caches"] = [r for r in (f.result() for f in f_dirs) if r]
+        if not native_system:
+            result["time_machine_running"] = f_tm.result()
+            result["spotlight"] = f_sp.result()[0].strip()
+            result["cache_sizes_can_skip"] = True
+            if skip_cache_sizes:
+                result["cache_sizes_skipped"] = True
+            else:
+                result["caches"] = [r for r in (f.result() for f in f_dirs) if r]
         if f_ns:
             result["netsec"] = f_ns.result()
     skip_benchmark = "--skip-benchmark" in sys.argv[1:]

@@ -38,12 +38,24 @@ pub(crate) fn path_env() -> std::ffi::OsString {
 }
 
 struct Out {
+    #[cfg(target_os = "macos")]
+    started: bool,
+    #[cfg(target_os = "macos")]
+    timed_out: bool,
     ok: bool,
     out: String,
     err: String,
 }
 
 async fn run(cmd: impl AsRef<std::ffi::OsStr>, args: &[&str], input: Option<&[u8]>, limit: Duration) -> Out {
+    run_os(cmd, args, input, limit).await
+}
+
+async fn run_os<I, S>(cmd: impl AsRef<std::ffi::OsStr>, args: I, input: Option<&[u8]>, limit: Duration) -> Out
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
     let cmd = cmd.as_ref();
     let mut c = Command::new(cmd);
     c.args(args).env("PATH", path_env()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
@@ -51,7 +63,17 @@ async fn run(cmd: impl AsRef<std::ffi::OsStr>, args: &[&str], input: Option<&[u8
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = match c.spawn() {
         Ok(ch) => ch,
-        Err(e) => return Out { ok: false, out: String::new(), err: format!("{} を起動できない: {e}", cmd.to_string_lossy()) },
+        Err(e) => {
+            return Out {
+                #[cfg(target_os = "macos")]
+                started: false,
+                #[cfg(target_os = "macos")]
+                timed_out: false,
+                ok: false,
+                out: String::new(),
+                err: format!("{} を起動できない: {e}", cmd.to_string_lossy()),
+            };
+        }
     };
     let mut stdin = child.stdin.take();
     let input = input.map(<[u8]>::to_vec).unwrap_or_default();
@@ -84,11 +106,23 @@ async fn run(cmd: impl AsRef<std::ffi::OsStr>, args: &[&str], input: Option<&[u8
     };
     match tokio::time::timeout(limit, async { tokio::join!(io, child.wait()) }).await {
         Ok(((o, e), st)) => Out {
+            #[cfg(target_os = "macos")]
+            started: true,
+            #[cfg(target_os = "macos")]
+            timed_out: false,
             ok: st.map(|s| s.success()).unwrap_or(false),
             out: String::from_utf8_lossy(&o).into_owned(),
             err: String::from_utf8_lossy(&e).chars().rev().take(800).collect::<Vec<_>>().into_iter().rev().collect(),
         },
-        Err(_) => Out { ok: false, out: String::new(), err: format!("{}秒で打ち切った", limit.as_secs()) },
+        Err(_) => Out {
+            #[cfg(target_os = "macos")]
+            started: true,
+            #[cfg(target_os = "macos")]
+            timed_out: true,
+            ok: false,
+            out: String::new(),
+            err: format!("{}秒で打ち切った", limit.as_secs()),
+        },
     }
 }
 
