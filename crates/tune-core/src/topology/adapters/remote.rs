@@ -66,6 +66,8 @@ pub struct RemoteRequest {
     /// Legacy absolute interpreter choice or the fixed `managed` marker. Never executed.
     pub python_program: String,
     pub windows_reader_program: Option<String>,
+    /// Explicit private operator artifact record. An invalid record never selects legacy execution.
+    pub windows_native_artifacts: Option<Value>,
     pub git_program: Option<String>,
     pub observed_at_ms: i64,
     pub limits: TopologyLimits,
@@ -252,6 +254,28 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
         failed.failures.push(Failure::new(FailureCode::LimitReached, "remote request byte budget exceeded"));
         return failed;
     }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NativeArtifacts {
+        helper_sha256: String,
+        git_sha256: String,
+    }
+    let artifacts = match request.windows_native_artifacts.as_ref() {
+        None => None,
+        Some(value) => match serde_json::from_value::<NativeArtifacts>(value.clone()) {
+            Ok(a)
+                if request.platform == RemotePlatform::Windows
+                    && crate::db::is_lower_hex(&a.helper_sha256, 64)
+                    && crate::db::is_lower_hex(&a.git_sha256, 64) =>
+            {
+                Some(a)
+            }
+            _ => {
+                failed.failures.push(Failure::new(FailureCode::PermissionDenied, "invalid Windows native reader artifact policy"));
+                return failed;
+            }
+        },
+    };
     let mut reader_binding = None;
     let (command, stdin) = if request.platform == RemotePlatform::Posix {
         (format!("{POSIX_READER} {}", request.limits.remote_timeout_seconds.saturating_mul(1000)), serialized)
@@ -262,13 +286,25 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
             return failed;
         };
         let prepared = fresh_nonce()
-            .and_then(|nonce| ReaderRequest::from_remote(request, nonce, remote_work_timeout_ms(request.limits.remote_timeout_seconds)))
+            .and_then(|nonce| {
+                let budget = remote_work_timeout_ms(request.limits.remote_timeout_seconds);
+                match &artifacts {
+                    Some(a) => ReaderRequest::from_remote_native(request, nonce, budget, a.git_sha256.clone()),
+                    None => ReaderRequest::from_remote(request, nonce, budget),
+                }
+            })
             .and_then(|reader| encode_request(&reader).map(|frame| (reader, frame)));
         let Ok((reader, frame)) = prepared else {
             failed.failures.push(Failure::new(FailureCode::PermissionDenied, "remote reader request invalid"));
             return failed;
         };
-        let command = format!("exec '{program}' topology-reader --budget-ms {}", reader.budget_ms);
+        let command = match &artifacts {
+            Some(a) => format!(
+                "exec '{program}' topology-verify-remote --budget-ms {} --reader-program '{program}' --helper-sha256 {}",
+                reader.budget_ms, a.helper_sha256
+            ),
+            None => format!("exec '{program}' topology-reader --budget-ms {}", reader.budget_ms),
+        };
         // The frame prefix is fixed at sixteen bytes; preserve the exact body
         // sent to the remote helper, never a reserialized approximation.
         reader_binding = Some((reader, frame[16..].to_vec()));
@@ -321,7 +357,11 @@ pub async fn collect_remote_with(runner: &dyn CommandRunner, request: &RemoteReq
         return failed;
     }
     let bytes = if let Some((reader, body)) = &reader_binding {
-        match super::windows_reader::decode_response(&output.stdout, reader, body) {
+        let decoded = match &artifacts {
+            Some(a) => super::native_protocol::decode_verified_capture(&output.stdout, reader, body, &a.helper_sha256),
+            None => super::windows_reader::decode_response(&output.stdout, reader, body),
+        };
+        match decoded {
             Ok(bytes) => bytes,
             Err(_) => {
                 failed.failures.push(Failure::new(FailureCode::PermissionDenied, "remote reader acknowledgement invalid"));

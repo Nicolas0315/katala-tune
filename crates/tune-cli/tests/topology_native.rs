@@ -209,6 +209,7 @@ mod native_windows {
                 }]),
                 python_program: String::new(),
                 windows_reader_program: Some(normal(Path::new(env!("CARGO_BIN_EXE_tune")))),
+                windows_native_artifacts: None,
                 git_program: Some(normal(&self.git)),
                 observed_at_ms: tune_core::db::now_ms(),
                 limits: TopologyLimits { file_bytes: 4 * 1024 * 1024, stdout_bytes: 16 * 1024 * 1024, ..Default::default() },
@@ -247,7 +248,7 @@ mod native_windows {
     fn spawn_entry(fixture: &Fixture, entry: &str, budget: &str, digest: &str) -> Child {
         let (program, _) = artifact();
         let mut args = vec![entry, "--budget-ms", budget];
-        if matches!(entry, "topology-supervise" | "topology-verify") {
+        if matches!(entry, "topology-supervise" | "topology-verify" | "topology-verify-remote") {
             args.extend(["--reader-program", &program, "--helper-sha256", digest]);
         }
         launch(&args, &fixture.base)
@@ -391,6 +392,37 @@ mod native_windows {
             fixture.assert_private_state_absent();
         }
         assert!(failed_roles.is_empty(), "all native roles must exit zero: failed={failed_roles:?}");
+    }
+
+    #[test]
+    fn remote_verifier_and_legacy_reader_observe_the_same_approved_checkout() {
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fixture = Fixture::new(MANIFEST.to_vec());
+        let before = fixture.snapshot();
+        let (_, artifact) = artifact();
+        let request = fixture.request(30_000);
+        let (result, _, body) = run(&fixture, "topology-verify-remote", &request, false, &artifact);
+        assert!(result.status.success(), "native verifier exit {:?}", result.status.code());
+        let capture = native_protocol::decode_verified_capture(&result.stdout, &request, &body, &artifact).unwrap();
+        assert_capture(capture, &request, &fixture);
+        assert!(native_protocol::decode_verified_capture(&result.stdout, &request, &body, &"0".repeat(64)).is_err());
+        let next = fixture.request(30_000);
+        let frame = reader::encode_request(&next).unwrap();
+        assert!(native_protocol::decode_verified_capture(&result.stdout, &next, &frame[16..], &artifact).is_err());
+        let mut legacy = request.clone();
+        legacy.schema = reader::REQUEST_SCHEMA.into();
+        legacy.git_artifact_sha256 = None;
+        legacy.probe_sha256 = reader::probe_sha256();
+        let (old, _, old_body) = run(&fixture, "topology-reader", &legacy, false, &artifact);
+        assert!(old.status.success(), "legacy reader exit {:?}", old.status.code());
+        let old = reader::decode_response(&old.stdout, &legacy, &old_body).unwrap();
+        let new: serde_json::Value = serde_json::from_slice(capture).unwrap();
+        let old: serde_json::Value = serde_json::from_slice(old).unwrap();
+        for field in ["scope_id", "target_identity", "observed_at_ms", "limits", "failures", "repositories"] {
+            assert!(new[field] == old[field], "approved capture differs at {field}");
+        }
+        assert!(before == fixture.snapshot(), "fixture changed");
+        fixture.assert_private_state_absent();
     }
 
     #[test]
