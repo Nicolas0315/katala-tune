@@ -503,7 +503,7 @@ pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Re
 }
 
 /// ペア済みの tune-agent（公開鍵の指紋・名前・つなぎ先・ペアリングした時刻だけ）。秘密鍵とコードは読まない。
-/// ペアリングと解除は鍵とコードを扱うので、この画面ではしない。
+/// 一覧の読込ではペアリングや通信を開始しない。
 fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
     let dir = tune_link::console_dir(engine.data_dir());
     let peers = tune_link::peers::PeerStore::new(&dir).list().map_err(|e| e.to_string())?;
@@ -521,7 +521,7 @@ fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
         p.rows.last_mut().unwrap().agent = Some(peer);
     }
     p.note.push_str(
-        "機体を選び「応答を確認」を押すと、登録済みの鍵で暗号化接続し、hello の往復時間と確認時刻を表示します。ペアリングと解除は tune agent-pair / agent-unpair で行えます。",
+        "機体を選び「応答を確認」を押すと、登録済みの鍵で暗号化接続し、hello の往復時間と確認時刻を表示します。初回は「機体をペア登録…」から登録できます。登録解除は tune agent-unpair で行えます。",
     );
     Ok(())
 }
