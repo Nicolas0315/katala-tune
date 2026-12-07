@@ -30,9 +30,12 @@ fn saved_store(f: &Value, s: &Value) -> Store {
     let row = |v: f64| json!({ metric: [v * 60.0, 60, v] }).to_string();
     let days = s["days"].as_i64().unwrap_or(28);
     let base = s["base"].as_f64().unwrap();
+    // profile: 直近24時間の各時刻と同じ時刻（日をまたいで同じ位置）の平常の値。無ければ base で一定
+    let profile: Option<Vec<f64>> = s.get("profile").map(|p| p.as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect());
     let mut at = end - days * D;
     while at < end - D {
-        db.execute("INSERT INTO metrics_history VALUES ('fixture','hour',?,?)", params![at, row(base)]).unwrap();
+        let v = profile.as_ref().map_or(base, |p| p[((at - (end - D)) / H).rem_euclid(24) as usize]);
+        db.execute("INSERT INTO metrics_history VALUES ('fixture','hour',?,?)", params![at, row(v)]).unwrap();
         at += H;
     }
     for (i, v) in s["recent"].as_array().unwrap().iter().enumerate() {
@@ -55,6 +58,9 @@ fn saved_time_series_give_deterministic_findings_without_writes() {
         assert_eq!(Value::Array(ids), s["expect_ids"], "{}", s["name"]);
         if let Some(state) = s.get("expect_state") {
             assert_eq!(&found[0]["baseline"]["state"], state, "{}", s["name"]);
+        }
+        if let Some(title) = s.get("expect_title") {
+            assert_eq!(&found[0]["title"], title, "{}", s["name"]);
         }
         let after: i64 = store.conn().query_row("SELECT total_changes()", [], |r| r.get(0)).unwrap();
         assert_eq!(before, after, "reading the baseline must not write: {}", s["name"]);
