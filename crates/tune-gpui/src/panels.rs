@@ -523,6 +523,29 @@ fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
     Ok(())
 }
 
+fn windows_disks(p: &mut Panel, id: &str, data: &Value) {
+    let disks = data["disk"].as_array();
+    let drives = disks.map_or(&[][..], Vec::as_slice);
+    let complete = |drive: &Value| ["free_pct", "free_gb", "total_gb"].iter().all(|key| drive[*key].is_number());
+    let (badge, tone, detail) = match data["disk_availability"].as_str() {
+        Some("available") if disks.is_some() && drives.iter().all(complete) => ("取得済み", Tone::Normal, format!("固定ディスク {} 台", drives.len())),
+        Some("partial" | "available") => {
+            ("部分取得", Tone::Warning, format!("保存された明細 {} 件。取得できなかった容量またはドライブがあります", drives.len()))
+        }
+        Some("unavailable") => ("未取得", Tone::Warning, "固定ディスクの台数と容量を確認できませんでした".into()),
+        None if data.get("disk_availability").is_none() => {
+            ("旧形式・品質未報告", Tone::Muted, format!("保存された明細 {} 件。取得範囲は未報告です", drives.len()))
+        }
+        _ => ("品質不明", Tone::Warning, format!("保存された明細 {} 件。観測品質を確認できません", drives.len())),
+    };
+    row(p, format!("固定ディスク · {id}"), detail, badge, tone);
+    for disk in drives {
+        let (badge, tone) = if complete(disk) { ("容量取得済み", Tone::Normal) } else { ("容量に欠測あり", Tone::Warning) };
+        let columns: &[&str] = if disk.get("name").is_some() { &["name", "free_pct", "free_gb", "total_gb"] } else { &["free_pct", "free_gb", "total_gb"] };
+        row(p, format!("ディスク · {id} · {}", field(disk, "mount")), fields(disk, columns), badge, tone);
+    }
+}
+
 fn snapshots(engine: &Engine, page: Page, p: &mut Panel) -> Result<(), String> {
     let cfg = engine.config();
     let saved = engine.last()?;
@@ -575,14 +598,18 @@ fn snapshots(engine: &Engine, page: Page, p: &mut Panel) -> Result<(), String> {
                     if cpu_partial { "保存済み・CPU部分観測" } else { "保存済み" },
                     if cpu_partial { Tone::Warning } else { Tone::Normal },
                 );
-                for disk in array(d, "disk") {
-                    row(
-                        p,
-                        format!("ディスク · {} · {}", node.id, field(disk, "mount")),
-                        fields(disk, &["name", "free_pct", "free_gb", "total_gb"]),
-                        "保存済み",
-                        Tone::Normal,
-                    );
+                if node.is_windows() {
+                    windows_disks(p, &node.id, d);
+                } else {
+                    for disk in array(d, "disk") {
+                        row(
+                            p,
+                            format!("ディスク · {} · {}", node.id, field(disk, "mount")),
+                            fields(disk, &["name", "free_pct", "free_gb", "total_gb"]),
+                            "保存済み",
+                            Tone::Normal,
+                        );
+                    }
                 }
                 for g in array(d, "gpus") {
                     row(
@@ -1234,6 +1261,46 @@ mod tests {
             assert!(!text(&load(&f.engine, page, "", LogLevel::All).unwrap()).contains("PRIVATE_SENTINEL"));
         }
     }
+    #[test]
+    fn windows_volume_observations_distinguish_missing_zero_and_older_snapshots() {
+        let observed = json!({"mount":"C:","free_pct":0,"free_gb":0,"total_gb":64});
+        let missing = json!({"mount":"D:","free_pct":null,"free_gb":null,"total_gb":128});
+        let cases = [
+            ("zero", json!({"disk_availability":"available","disk":[observed]}), "取得済み", Tone::Normal),
+            ("mixed", json!({"disk_availability":"partial","disk":[observed,missing]}), "部分取得", Tone::Warning),
+            ("failed", json!({"disk_availability":"unavailable","disk":[]}), "未取得", Tone::Warning),
+            ("none", json!({"disk_availability":"available","disk":[]}), "取得済み", Tone::Normal),
+            ("old", json!({"disk":[missing]}), "旧形式・品質未報告", Tone::Muted),
+            ("old-empty", json!({"disk":[]}), "旧形式・品質未報告", Tone::Muted),
+        ];
+        let f = Fixture::new(json!(cases.iter().map(|(id, ..)| json!({"id":id,"alias":"fixture","os":"windows"})).collect::<Vec<_>>()));
+        f.engine
+            .with_db(|db| {
+                for (id, data, ..) in &cases {
+                    db.add_snapshot(id, 1, None, None, &json!([]), data, &json!({}))?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let panel = load(&f.engine, Page::Resources, "", LogLevel::All).unwrap();
+        let find = |title: &str| panel.rows.iter().find(|r| r.title == title).unwrap();
+        for (id, _, badge, tone) in cases {
+            let summary = find(&format!("固定ディスク · {id}"));
+            assert_eq!((summary.badge.as_str(), summary.tone), (badge, tone));
+        }
+        assert_eq!(find("固定ディスク · none").detail, "固定ディスク 0 台");
+        assert!(!find("固定ディスク · old-empty").detail.contains("0 台"));
+        assert!(!find("固定ディスク · failed").detail.contains("0 台"));
+        let used = find("ディスク · mixed · C:");
+        assert_eq!(used.tone, Tone::Normal);
+        assert!(used.detail.contains("ディスク空き（GB）: 0"));
+        for id in ["mixed", "old"] {
+            let disk = find(&format!("ディスク · {id} · D:"));
+            assert_eq!(disk.tone, Tone::Warning);
+            assert!(disk.detail.contains("ディスク空き（GB）: 未取得") && disk.detail.contains("容量（GB）: 128"));
+        }
+    }
+
     #[test]
     fn invalid_queries_are_rejected_before_reading_any_page() {
         let f = Fixture::new(json!([]));
