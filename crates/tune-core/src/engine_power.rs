@@ -97,6 +97,7 @@ impl Engine {
         let mut estimated = Subtotal::default();
         let mut expected = 0;
         let mut stale = 0;
+        let mut future = 0;
         for n in &cfg.nodes {
             let r = snapshots.iter().find(|r| r["node_id"] == n.id && r["ok"] == true);
             let at = r.and_then(|v| v["at"].as_i64());
@@ -118,7 +119,11 @@ impl Engine {
                         }
                     }
                 } else if included {
-                    stale += 1;
+                    if at.is_some_and(|t| t > now) {
+                        future += 1;
+                    } else {
+                        stale += 1;
+                    }
                 }
             }
             rows.push(json!({ "node_id": n.id, "at": at, "fresh": fresh, "settings": s, "data": data, "summary": summary,"observation":saved.get(&n.id) }));
@@ -127,7 +132,7 @@ impl Engine {
             "nodes":rows,
             "fleet":{"expected":cfg.nodes.len(),"available":fleet.count,"available_w":fleet.value(),"total_w":fleet.value().filter(|_| fleet.count==cfg.nodes.len())},
             "active_fleet":{"expected":expected,"available":active.count,"available_w":active.value(),"total_w":active.value().filter(|_| active.count==expected),
-                "measured":measured.json(),"estimated":estimated.json(),"stale":stale,"missing":expected-active.count-stale}
+                "measured":measured.json(),"estimated":estimated.json(),"stale":stale,"future":future,"missing":expected-active.count-stale-future}
         }))
     }
 }
