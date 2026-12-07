@@ -1,10 +1,27 @@
 [package]
 name = "gpui-cargo"
+default-run = "gpui-cargo"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
+
+[features]
+macos-package = ["dep:serde_json", "dep:tempfile"]
+
+[dependencies]
+serde_json = { workspace = true, optional = true }
+tempfile = { version = "3", optional = true }
+
+[[bin]]
+name = "gpui-package-macos"
+path = "src/package.rs"
+required-features = ["macos-package"]
+
+[[test]]
+name = "package_macos"
+required-features = ["macos-package"]
 
 [lints]
 workspace = true
