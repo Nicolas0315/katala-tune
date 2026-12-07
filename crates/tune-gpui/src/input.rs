@@ -388,7 +388,8 @@ mod tests {
     fn consuming_a_valid_or_invalid_pair_field_clears_its_contents_and_selection() {
         let generated = tune_link::pair::Code::generate().unwrap();
         let mut buffer = Buffer::default();
-        for (text, valid) in [(generated.grouped().as_str(), true), ("", false)] {
+        let entered = generated.grouped();
+        for (text, valid) in [(entered.as_str(), true), (&entered[..2], false)] {
             buffer.replace(None, text, None);
             assert_eq!(take_pair_code(&mut buffer).is_some(), valid);
             assert!(buffer.content.is_empty());
