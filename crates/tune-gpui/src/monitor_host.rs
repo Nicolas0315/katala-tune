@@ -356,8 +356,12 @@ impl MonitorHost {
             )));
         }
     }
+    #[cfg(test)]
     pub fn start_monitor_from_ui(&self, gate: &crate::gate::Gate) -> Result<(), String> {
-        self.start_monitor_admitted(Some(gate))
+        self.start_monitor_admitted(Some(gate), None)
+    }
+    pub fn start_monitor_for_targets_from_ui(&self, gate: &crate::gate::Gate, expected: Option<&Value>) -> Result<(), String> {
+        self.start_monitor_admitted(Some(gate), expected)
     }
     pub fn request_pull_from_ui(&self, gate: &crate::gate::Gate) -> Result<(), String> {
         self.request_pull_admitted(Some(gate))
@@ -368,12 +372,18 @@ impl MonitorHost {
     // Preserve app-owned callers; per-window UI uses the gated entry point.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_monitor(&self) -> Result<(), String> {
-        self.start_monitor_admitted(None)
+        self.start_monitor_admitted(None, None)
     }
-    fn start_monitor_admitted(&self, gate: Option<&crate::gate::Gate>) -> Result<(), String> {
+    fn start_monitor_admitted(&self, gate: Option<&crate::gate::Gate>, expected: Option<&Value>) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::collection_allowed(&state)?;
-        let (_, settings) = self.inputs(&state)?;
+        let (cfg, settings) = self.inputs(&state)?;
+        if expected.is_some_and(|ids| ids != &settings.json()["targets"]) {
+            return Err("表示中の監視対象と保存値が一致しません。設定を確認してください".into());
+        }
+        if settings.targets.is_some() && !cfg.nodes.iter().any(|n| settings.includes(n)) {
+            return Err("利用できる監視対象は0台です。対象を選んで保存してください".into());
+        }
         if !settings.enabled && settings.hub.is_none() {
             self.request.send_modify(|r| {
                 self.revoke_pending_update();
@@ -436,6 +446,9 @@ impl MonitorHost {
         if state.exiting {
             return Err("アプリを終了しています".into());
         }
+        if patch.get("targets").is_some() && self.request.borrow().mode == RunMode::Run {
+            return Err("監視対象は監視を停止してから保存してください".into());
+        }
         let cfg = self.engine.reload_config();
         if let Some(error) = self.engine.config_error() {
             self.fail();
@@ -443,7 +456,7 @@ impl MonitorHost {
         }
         let result = self.engine.with_db(|d| {
             let mut next = monitor::read_settings(d)?.json();
-            for key in ["enabled", "hub"] {
+            for key in ["enabled", "hub", "targets"] {
                 if let Some(value) = patch.get(key) {
                     next[key] = value.clone();
                 }

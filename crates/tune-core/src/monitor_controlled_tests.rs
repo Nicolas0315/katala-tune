@@ -1206,3 +1206,47 @@ async fn controlled_update_preflight_rechecks_admission_and_claim_without_placin
     drop((updates, live, engine));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn selected_history_targets_preserve_empty_excluded_removed_and_ui_ownership() {
+    let (engine, live, dir) = fixture();
+    let cfg = engine.config();
+    let save = |patch: Value| engine.with_db(|d| Ok(set_settings(d, &cfg, &patch))).unwrap().unwrap();
+    assert_eq!(controlled_inputs(&engine).unwrap().1.targets, None);
+    let s = save(json!({"targets":["a"]}));
+    assert!(s.includes(cfg.node("a").unwrap()));
+    assert!(!s.includes(cfg.node("failed").unwrap()));
+    let (tx, _rx, stx, mut status) = channels(RunMode::Run);
+    live.start_owned(Owner::Ui, &cfg.nodes[..1], &[]);
+    let worker = tokio::spawn(run_controlled(engine.clone(), live.clone(), |_| {}, tx.clone(), stx, None));
+    phase(&mut status, RunPhase::Running).await;
+    assert!(live.heartbeat_owned(Owner::Monitor, "a"));
+    assert!(live.brief("failed").is_none());
+    save(json!({"targets":[]}));
+    tx.send_modify(|r| r.start_seq += 1);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while live.heartbeat_owned(Owner::Monitor, "a") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(live.heartbeat_owned(Owner::Ui, "a"));
+    assert_eq!(dashboard(&engine, None, 60).unwrap()["monitor_scope"], json!({"selected":0,"eligible":0,"inactive":0,"removed":0}));
+    tx.send_modify(|r| r.mode = RunMode::Exit);
+    worker.await.unwrap();
+    save(json!({"targets":["failed","a"]}));
+    std::fs::write(dir.join("nodes.json"), r#"{"nodes":[{"id":"a","os":"macos","status":"paused"},{"id":"new","os":"macos"}]}"#).unwrap();
+    let (changed, s) = controlled_inputs(&engine).unwrap();
+    assert!(changed.nodes.iter().all(|n| !s.includes(n)));
+    assert_eq!(dashboard(&engine, None, 60).unwrap()["monitor_scope"], json!({"selected":2,"eligible":0,"inactive":1,"removed":1}));
+    assert!(engine.with_db(|d| Ok(set_settings(d, &changed, &json!({"targets":["never-registered"]})))).unwrap().is_err());
+    engine.with_db(|d| d.set_meta("monitor", &json!({"enabled":true,"targets":"invalid"}))).unwrap();
+    assert!(controlled_inputs(&engine).is_err());
+    assert!(engine.with_db(read_settings).is_err());
+    live.release_owned(Owner::Ui, &live.active(), Stop::User);
+    live.shutdown(Duration::from_secs(1)).await;
+    assert!(engine.finish_monitor_journal(Duration::from_secs(1)).await);
+    drop((live, engine));
+    std::fs::remove_dir_all(dir).unwrap();
+}
