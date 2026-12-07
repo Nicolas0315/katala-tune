@@ -35,7 +35,7 @@ const resultOf = c => ({ code: c.code, out: c.output === 'valid' ? valid : c.out
     const db = { cursor: (_n, s) => state[s], insertLogs: () => 0,
       cursorOk: (_n, s, cursor) => { state[s] = { cursor, error: null }; },
       cursorError: (_n, s, error) => { state[s].error = error; } };
-    await logs.syncNode(db, { ...node, network: true }, { runWindows: async (_cmd, _args, t) => t.input.startsWith('KTLOG1\nlogons\n') ? r : main });
+    await logs.syncNode(db, { ...node, network: true }, { runWindows: async (_cmd, args) => args.at(-1).includes('logs-logons') ? r : main });
     security.push({ data: merged, state: { win_system: state.win_system, win_security: state.win_security } });
   }
   process.stdout.write(JSON.stringify({ transport, results, security }));

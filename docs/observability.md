@@ -212,7 +212,7 @@ Windowsのログには `logs-events` と `logs-logons` を持つ公式サンプ�
 
 - 問題: `neonmonitor` は全機で取り込みが成功するのに、件数が常に 0。成功と見えるのは、ファイルが無いときも成功（0 件）として扱い、理由を捨てていたため
 - コードから読んだ前提（実機では確かめていない）:
-  - `win_logs.ps1` は、実行したアカウントの `%APPDATA%\NeonMonitor\guard.log` を、前回の続きのバイト位置から読む。`guard.log` が無ければ 0 件で成功。調査を動かすアカウントと NeonMonitor を動かすアカウントが違う、NeonMonitor が入っていない、設定でログを書かない、のどれでも 0 件のままで、「静かな」場合と見分けがつかなかった
+  - Windowsサンプラーは、実行したアカウントの `%APPDATA%\NeonMonitor\guard.log` を、前回の続きのバイト位置から読む。`guard.log` が無ければ 0 件で成功。調査を動かすアカウントと NeonMonitor を動かすアカウントが違う、NeonMonitor が入っていない、設定でログを書かない、のどれでも 0 件のままで、「静かな」場合と見分けがつかなかった
   - `guard.log` には保護が動いたとき（警告・強制終了・失敗）しか書かれない。入っていて静かな機体でも 0 件が正しい
   - `settings.ini` の `guard_mode` は、意味（有効か無効か）を確かめていないので読まない
 - 対応: probe が note を返す（`not-found-for-account`: 実行したアカウントの `%APPDATA%\NeonMonitor` が無い。`no-guard-log`: フォルダはあるが `guard.log` が無い）。`not-found-for-account` は「未導入」ではない（別のアカウントで動いていることがある）ので、画面は「このアカウントでは見つからない」と書き、未導入とは断定しない。`log_cursors.note` に保存し、「取り込みの状態」の表に印を付け、状態の detail にも「取れても 0 件」と書く。状態（ok / warn / fail）は変えない。旧版が保存した `not-installed` も同じ意味・同じ文面で読む。note が無い（フォルダとログがあり、静か）ときは何も足さない
