@@ -222,8 +222,8 @@ impl Roots {
         }
         first_error.map(|error| format!("loose_bins: {missing} entries or directories unavailable ({error})"))
     }
-    fn platform(&self) -> io::Result<Vec<Value>> {
-        let mut items = vec![];
+    fn platform(&self, items: &mut Vec<Value>) -> Option<io::Error> {
+        let mut failure = None;
         for (name, paths) in [
             ("homebrew", vec![self.system.join("opt/homebrew/bin/brew"), self.system.join("usr/local/bin/brew")]),
             ("rustup", vec![self.home.join(".cargo/bin/rustup")]),
@@ -233,11 +233,21 @@ impl Roots {
             ("pyenv", vec![self.home.join(".pyenv")]),
             ("nix", vec![self.system.join("nix/store")]),
         ] {
-            if paths.iter().any(|p| p.exists()) {
+            let mut error = None;
+            let installed = paths.iter().any(|path| match path.try_exists() {
+                Ok(found) => found,
+                Err(e) => {
+                    error = Some(e);
+                    false
+                }
+            });
+            if installed {
                 items.push(item("platform", name, Value::Null));
+            } else if error.is_some() {
+                failure = error;
             }
         }
-        Ok(items)
+        failure
     }
     fn collect(&self) -> Value {
         type Reader = fn(&Roots) -> io::Result<Vec<Value>>;
@@ -247,7 +257,6 @@ impl Roots {
             ("mise", &["mise"], Self::mise),
             ("uv_cargo", &["uv", "cargo"], Self::uv_cargo),
             ("npm_global", &["npm"], Self::npm_global),
-            ("platform", &["platform"], Self::platform),
         ];
         let start = Instant::now();
         let (mut items, mut failed, mut errors) = (vec![], vec![], vec![]);
@@ -259,6 +268,10 @@ impl Roots {
                     errors.push(format!("{label}: {e}"));
                 }
             }
+        }
+        if let Some(error) = self.platform(&mut items) {
+            failed.push("platform");
+            errors.push(format!("platform: {error}"));
         }
         if let Some(error) = self.loose_bins(&mut items) {
             failed.push("bin");
@@ -296,6 +309,21 @@ mod tests {
         assert!(report["items"].as_array().unwrap().iter().any(|r| r["source"] == "bin" && r["name"] == "example"));
         assert_eq!(report["failed_sources"], json!(["bin"]));
         assert_eq!(report["errors"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unreadable_platform_paths_keep_previous_rows_and_record_other_observations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots { home: tmp.path().into(), system: tmp.path().into(), mise: tmp.path().join("mise") };
+        fs::create_dir_all(roots.system.join("opt/homebrew/bin")).unwrap();
+        symlink("brew", roots.system.join("opt/homebrew/bin/brew")).unwrap();
+        fs::create_dir_all(roots.system.join("usr/local/bin")).unwrap();
+        fs::write(roots.system.join("usr/local/bin/brew"), b"").unwrap();
+        assert_eq!(roots.collect()["failed_sources"], json!([]));
+        symlink(".rbenv", roots.home.join(".rbenv")).unwrap();
+        let report = roots.collect();
+        assert_eq!(report["failed_sources"], json!(["platform"]));
+        assert!(report["items"].as_array().unwrap().iter().any(|r| r["source"] == "platform" && r["name"] == "homebrew"));
     }
 
     #[test]
