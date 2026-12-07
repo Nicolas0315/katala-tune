@@ -45,17 +45,20 @@ fn plan_is_never_executable_even_with_successful_evidence() {
     assert_eq!(p["read_only_refresh_available"], true);
 }
 #[test]
-fn transport_uses_stdin_strict_hosts_and_no_helper() {
+fn transport_uses_strict_hosts_and_sends_only_the_windows_script() {
     for os in ["macos", "windows"] {
         for local in [true, false] {
             let (cmd, args, input) = capabilities::transport(&node(os, local));
-            assert!(!input.is_empty());
+            assert_eq!(input.is_empty(), os == "macos");
             assert!(args.iter().map(String::len).sum::<usize>() < 1200);
             if !local {
                 assert_eq!(cmd, "ssh");
                 assert!(args.contains(&"StrictHostKeyChecking=yes".into()));
             }
-            assert!(!args.iter().any(|a| a.contains("helper") || a.contains("scp")));
+            assert!(!args.iter().any(|a| a.contains("scp")));
+            if os == "macos" {
+                assert!(args.iter().any(|a| a.contains("capabilities-probe")));
+            }
             if os == "windows" {
                 assert!(input.is_ascii());
                 assert_eq!(input.iter().filter(|b| **b == b'\n').count(), 1);
@@ -100,14 +103,6 @@ fn ssh_alias_cannot_inject_options() {
 }
 
 #[test]
-fn mac_python_is_isolated_and_resolved_from_path() {
-    let (cmd, args, _) = capabilities::transport(&node("macos", true));
-    assert_eq!(cmd, "/usr/bin/env");
-    assert_eq!(args, ["python3", "-I", "-"]);
-    let (_, args, _) = capabilities::transport(&node("macos", false));
-    assert!(args.last().unwrap().contains("python3 -I -"));
-}
-#[test]
 fn action_matrix_has_specific_evidence_and_recovery() {
     let p = capabilities::maintenance_plan(
         &json!({"nodes":[{"node_id":"sample","at":123,"ok":true,"data":{"platform":"darwin","source":"system_profiler","model":"Model","bios_version":"1"}}]}),
@@ -131,33 +126,21 @@ fn action_matrix_has_specific_evidence_and_recovery() {
 
 #[cfg(unix)]
 #[test]
-fn isolated_python_ignores_cwd_and_pythonpath_traps() {
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
-    let root = std::env::temp_dir().join(format!("kt-cap-isolated-{}-{}", std::process::id(), tune_core::db::now_ms()));
+fn mac_launcher_requires_managed_helper_and_rejects_old_versions() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let root = std::env::temp_dir().join(format!("kt-cap-helper-{}-{}", std::process::id(), tune_core::db::now_ms()));
     std::fs::create_dir_all(&root).unwrap();
-    let marker = root.join("loaded");
-    let trap = format!("open({:?}, 'w').write('loaded')\nraise RuntimeError('module trap')\n", marker.to_str().unwrap());
-    for name in ["json.py", "subprocess.py", "sitecustomize.py"] {
-        std::fs::write(root.join(name), &trap).unwrap();
+    let helper = root.join("example helper");
+    let (cmd, mut args, input) = capabilities::transport(&node("macos", true));
+    assert!(input.is_empty());
+    *args.last_mut().unwrap() = helper.to_str().unwrap().into();
+    let run = || Command::new(&cmd).args(&args).env("PATH", &root).output().unwrap();
+    assert_eq!(run().status.code(), Some(78));
+    for (contents, code) in [("#!/bin/sh\nexit 2", 78), ("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = capabilities-probe ]", 0)] {
+        std::fs::write(&helper, contents).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(run().status.code(), Some(code));
     }
-    let (cmd, args, _) = capabilities::transport(&node("macos", true));
-    let mut child = Command::new(cmd)
-        .args(args)
-        .current_dir(&root)
-        .env("PYTHONPATH", &root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(b"import json,subprocess\nprint(json.dumps({'isolated':True}))\n").unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(!marker.exists(), "cwd/PYTHONPATH trap ran before isolation");
-    assert!(out.status.success());
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["isolated"], true);
     std::fs::remove_dir_all(root).unwrap();
 }
 
