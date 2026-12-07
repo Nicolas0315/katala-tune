@@ -74,7 +74,7 @@ fn inventory(output: &mut Value) -> Result<()> {
                     }
                     if let Ok(text) = BSTR::try_from(&val) {
                         let text = text.to_string();
-                        let value = if key == "bios_date" { bios_date(&text) } else { Some(text) };
+                        let value = if key == "bios_date" { bios_date(&text, &chrono::Local) } else { Some(text) };
                         if let Some(s) = value.filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)) {
                             output[key] = json!(s);
                         }
@@ -92,12 +92,22 @@ fn inventory(output: &mut Value) -> Result<()> {
     failure.map_or(Ok(()), Err)
 }
 
-fn bios_date(value: &str) -> Option<String> {
-    let v = value.as_bytes().get(..8)?;
-    if !v.iter().all(u8::is_ascii_digit) {
+// Get-CimInstance presents a DMTF timestamp as local time before formatting its date.
+fn bios_date(value: &str, zone: &impl chrono::TimeZone) -> Option<String> {
+    use chrono::{FixedOffset, NaiveDateTime, TimeZone};
+    let bytes = value.as_bytes();
+    if bytes.len() != 25 || bytes[14] != b'.' || !bytes[..14].iter().chain(&bytes[15..21]).chain(&bytes[22..]).all(u8::is_ascii_digit) {
         return None;
     }
-    Some(format!("{}-{}-{}", &value[..4], &value[4..6], &value[6..8]))
+    let sign = match bytes[21] {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let offset = FixedOffset::east_opt(sign * value[22..].parse::<i32>().ok()? * 60)?;
+    let wall_time = NaiveDateTime::parse_from_str(&value[..14], "%Y%m%d%H%M%S").ok()?;
+    let instant = offset.from_local_datetime(&wall_time).single()?;
+    Some(instant.with_timezone(zone).date_naive().format("%Y-%m-%d").to_string())
 }
 
 #[allow(unsafe_code)]
@@ -257,8 +267,11 @@ mod tests {
         }
     }
     #[test]
-    fn invalid_date_is_missing() {
-        assert_eq!(bios_date("20261207000000.000000+000").as_deref(), Some("2026-12-07"));
-        assert!(bios_date("********000000.000000+000").is_none());
+    fn bios_date_matches_local_calendar_day_and_rejects_unknown_cim_time() {
+        let west = chrono::FixedOffset::west_opt(8 * 3600).unwrap();
+        assert_eq!(bios_date("20261207000000.000000+000", &west).as_deref(), Some("2026-12-06"));
+        assert_eq!(bios_date("20261206233000.000000-540", &chrono::Utc).as_deref(), Some("2026-12-07"));
+        assert!(bios_date("********000000.000000+000", &west).is_none());
+        assert!(bios_date("20261301000000.000000+000", &west).is_none());
     }
 }
