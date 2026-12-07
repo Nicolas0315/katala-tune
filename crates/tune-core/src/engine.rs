@@ -489,7 +489,19 @@ impl Engine {
         let me = self.clone();
         let completed = Arc::new(Mutex::new(Vec::<Value>::new()));
         let completed2 = completed.clone();
-        let results = collect::probe_all(&targets, move |r| {
+        let caches = {
+            let db = lock(&self.db);
+            let now = now_ms();
+            targets
+                .iter()
+                .filter(|n| n.is_mac())
+                .filter_map(|n| {
+                    let snapshot = db.last_snapshots(&n.id, 1).ok()?.pop()?;
+                    collect::MeasuredCaches::recent(n, &snapshot.data, now).map(|cache| (n.id.clone(), cache))
+                })
+                .collect()
+        };
+        let results = collect::probe_all_cached(Arc::new(collect::System), &targets, caches, move |r| {
             let full = me.on_probe_result(r);
             lock(&completed2).push(json!({ "node_id": full.get("node_id"), "ok": full.get("ok"), "at": full.get("at"), "error": full.get("error") }));
         })
