@@ -104,6 +104,7 @@ pub async fn probe() -> Result<(Value, f64), String> {
 }
 
 async fn windows_probe() -> Result<Value, String> {
+    let started = Instant::now();
     let dir = std::env::temp_dir().join("katala-tune");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let f = dir.join(format!("agent-probe-{}-{}.ps1", std::process::id(), tune_link::now_ms()));
@@ -113,9 +114,22 @@ async fn windows_probe() -> Result<Value, String> {
     #[cfg(not(windows))]
     let physical = None;
     let body = tune_windows_metrics::bind_physical_memory(script, physical).ok_or("invalid embedded Windows probe")?;
+    #[cfg(windows)]
+    let volumes = tokio::task::spawn_blocking(move || tune_windows_metrics::volumes::collect(Duration::from_secs(120).saturating_sub(started.elapsed())))
+        .await
+        .map_err(|_| "volume worker unavailable")?;
+    #[cfg(not(windows))]
+    let volumes = tune_windows_metrics::volumes::Volumes::default();
+    let body = volumes.bind(&body).ok_or("invalid embedded Windows volume section")?;
     std::fs::write(&f, body).map_err(|e| e.to_string())?;
     let path = f.to_string_lossy().into_owned();
-    let r = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path], None, Duration::from_secs(120)).await;
+    let r = run(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path],
+        None,
+        Duration::from_secs(120).saturating_sub(started.elapsed()),
+    )
+    .await;
     let _ = std::fs::remove_file(&f);
     let mut data = last_json_line(&r.out).ok_or_else(|| if r.err.is_empty() { "調査の結果が無い".to_string() } else { r.err.clone() })?;
     if data.get("bench").is_none_or(Value::is_null) {

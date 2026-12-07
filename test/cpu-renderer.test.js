@@ -42,3 +42,19 @@ for (const fleet of [false, true]) {
     });
   }
 }
+
+test('machine details preserve missing disk capacity and a measured full disk', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../renderer/app.js'), 'utf8');
+  const meters = [];
+  const ctx = vm.createContext({
+    Charts: { meter: (value, options) => { meters.push(value); return options.text; } },
+    UI: { section: () => '', props: () => '' }, TH: { disk: {} }, esc: String, gpuHtml: () => '',
+    data: { host: {}, memory: {}, disk: [{ mount: 'C:', free_pct: null }, { mount: 'D:', free_pct: 0, free_gb: 0 }] },
+  });
+  const helper = source.match(/^const diskUsedPct = .*$/m)[0];
+  const func = source.slice(source.indexOf('function machineHtml('), source.indexOf('\n}', source.indexOf('function machineHtml(')) + 2);
+  const html = vm.runInContext(helper + '\n' + func + '\nmachineHtml(data, {})', ctx);
+  assert.deepEqual(meters, [null, 100]);
+  assert.match(html, /空き 未取得/);
+  assert.match(html, /空き 0/);
+});

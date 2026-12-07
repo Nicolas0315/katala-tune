@@ -42,7 +42,7 @@ fn arguments(args: &[String]) -> Option<(String, bool, bool, bool)> {
 /// declaration's scope; wrapping the script in another `param` block makes a
 /// PowerShell payload invalid.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn powershell_payload(benchmark: bool, network: bool, observe_wsl: bool) -> Option<String> {
+fn powershell_payload(benchmark: bool, network: bool, observe_wsl: bool, volumes: &tune_windows_metrics::volumes::Volumes) -> Option<String> {
     let stored = std::str::from_utf8(tune_core::collect::WIN_PROBE).ok()?;
     // PS5.1 needs a BOM when reading the .ps1 file, but ScriptBlock::Create
     // receives decoded text: a leading U+FEFF becomes a command before the
@@ -53,6 +53,7 @@ fn powershell_payload(benchmark: bool, network: bool, observe_wsl: bool) -> Opti
     #[cfg(not(windows))]
     let physical = None;
     let script = tune_windows_metrics::bind_physical_memory(script, physical)?;
+    let script = volumes.bind(&script)?;
     let boundary = "param([switch]$NoNetwork, [switch]$ObserveWsl)";
     let switches =
         format!("{boundary}\n$NoNetwork = ${}\n$ObserveWsl = ${}", if network { "false" } else { "true" }, if observe_wsl { "true" } else { "false" },);
@@ -135,7 +136,8 @@ fn run_once(sha256: String, benchmark: bool, network: bool, observe_wsl: bool, h
         Ok(shell) => shell,
         Err(_) => return false,
     };
-    let Some(payload) = powershell_payload(benchmark, network, observe_wsl) else { return false };
+    let volumes = tune_windows_metrics::volumes::collect(backend_end.saturating_duration_since(Instant::now()));
+    let Some(payload) = powershell_payload(benchmark, network, observe_wsl, &volumes) else { return false };
     let Some(input) = powershell_stdin(&payload) else { return false };
     let mut command = Command::new(shell);
     command.args(powershell_arguments());
@@ -209,7 +211,7 @@ mod tests {
         for benchmark in [false, true] {
             for network in [false, true] {
                 for observe_wsl in [false, true] {
-                    let payload = powershell_payload(benchmark, network, observe_wsl).unwrap();
+                    let payload = powershell_payload(benchmark, network, observe_wsl, &Default::default()).unwrap();
                     assert!(!payload.starts_with('\u{feff}'), "file BOM must not become a PowerShell command in ScriptBlock::Create");
                     assert_eq!(payload.matches("param([switch]$NoNetwork, [switch]$ObserveWsl)").count(), 1);
                     assert!(payload.contains(if network { "$NoNetwork = $false" } else { "$NoNetwork = $true" }));
@@ -223,7 +225,7 @@ mod tests {
 
     #[test]
     fn probe_payload_uses_bounded_stdin_and_never_the_windows_command_line() {
-        let payload = powershell_payload(true, false, true).unwrap();
+        let payload = powershell_payload(true, false, true, &Default::default()).unwrap();
         let input = powershell_stdin(&payload).unwrap();
         assert!(payload.len() > 32_767, "counterfactual oversized payload must fail when placed in argv");
         assert!(input.len() <= MAX_PROBE_PAYLOAD_BYTES.div_ceil(3) * 4);
@@ -273,7 +275,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn actual_probe_header_executes_without_treating_the_file_bom_as_a_command() {
-        let payload = powershell_payload(false, false, false).unwrap();
+        let payload = powershell_payload(false, false, false, &Default::default()).unwrap();
         let (header, _) = payload.split_once("\n$os = Get-CimInstance").expect("fixed observation boundary");
         let fixture = format!("{header}\nWrite-Output 'actual-header'\n");
         let result = run_probe_payload(&fixture);
