@@ -413,6 +413,10 @@ fn main() -> ExitCode {
         return logs_win::run(&args);
     }
     #[cfg(windows)]
+    if args == ["logs-locale"] {
+        return logs_win::locale_worker();
+    }
+    #[cfg(windows)]
     if args == ["firmware-worker"] {
         println!("{}", capabilities_win::report());
         return ExitCode::SUCCESS;
