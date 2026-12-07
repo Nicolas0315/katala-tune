@@ -614,7 +614,10 @@ impl TuneApp {
                         }
                         // Age/source labels and brief() are memory-only. SQLite
                         // reloads are explicit or follow saved-data dirty events.
-                        if app.page == Page::Dashboard && app.selected.is_none() && app.dashboard_clock.elapsed() >= Duration::from_secs(1) {
+                        if matches!(app.page, Page::Dashboard | Page::Overview)
+                            && app.selected.is_none()
+                            && app.dashboard_clock.elapsed() >= Duration::from_secs(1)
+                        {
                             app.dashboard_clock = Instant::now();
                             cx.notify();
                         }
@@ -1130,13 +1133,7 @@ impl TuneApp {
                             )),
                     )
                     .when(!n.role.is_empty(), |card| card.child(div().text_sm().truncate().child(n.role.clone())))
-                    .child(div().text_xs().text_color(palette::muted()).child(match n.at_ms {
-                        Some(t) if now.saturating_sub(t) > 7_200_000 => format!("{} · 古い観測 · {}", n.os, model::ago(now, t)),
-                        Some(t) if t <= now => format!("{} · 最終観測 {}", n.os, model::ago(now, t)),
-                        Some(_) => format!("{} · 観測時刻が未来", n.os),
-                        None if matches!(n.health, Health::Scored(_)) => format!("{} · 観測時刻不明", n.os),
-                        None => n.os.clone(),
-                    }))
+                    .child(div().text_xs().text_color(palette::muted()).child(n.card_time(now)))
                     .child(div().text_sm().truncate().child(n.card_summary().to_string()))
                     .child(metric("CPU", n.cpu_busy, "%"))
                     .child(metric("空きメモリ", n.mem_avail_pct, "%"))
