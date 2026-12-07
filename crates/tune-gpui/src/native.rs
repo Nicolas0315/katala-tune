@@ -647,7 +647,15 @@ impl TuneApp {
                                 }
                                 // Keep the previous diagnostic visible even if a read
                                 // fails; the current ledger error remains in notice.
-                                app.panel = app.collection.borrow().restore_network(app.page, response.panel);
+                                let next = app.collection.borrow().restore_network(app.page, response.panel);
+                                if app.page == Page::Link {
+                                    app.selected_row = crate::panels::link_selection(
+                                        app.panel.as_ref().and_then(|p| p.as_ref().ok()),
+                                        app.selected_row,
+                                        next.as_ref().and_then(|p| p.as_ref().ok()),
+                                    );
+                                }
+                                app.panel = next;
                                 app.dashboard = response.dashboard;
                                 if app.page == Page::Review && app.selected.is_none() {
                                     app.panel = Some(Ok(app.review_panel()));
@@ -1967,7 +1975,7 @@ impl TuneApp {
                                         .bg(palette::card())
                                         .text_sm()
                                         .cursor_pointer()
-                                        .child("応答を確認")
+                                        .child("応答を確認 (Enter)")
                                         .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(CheckPeerHello), cx))),
                                 )
                             })
@@ -2278,7 +2286,7 @@ impl Render for TuneApp {
             None => self.record_panel(cx).into_any_element(),
         };
         let root = div()
-            .key_context("Browser")
+            .key_context(if self.page == Page::Link && self.selected.is_none() { "Browser PeerList" } else { "Browser" })
             .track_focus(&self.focus)
             .on_action(cx.listener(|app, _: &Quit, _, cx| {
                 app.close_ui();
@@ -2694,6 +2702,7 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("escape", FocusContent, Some("Browser")),
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
+            KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
         ]);
@@ -2950,7 +2959,9 @@ pub fn run(options: startup::Options) {
                                                 .ok_or("指定した指紋が未登録です")?,
                                         );
                                         app.focus.focus(window);
-                                        window.dispatch_action(Box::new(CheckPeerHello), cx);
+                                        window.on_next_frame(|window, cx| {
+                                            window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("static peer shortcut"), cx);
+                                        });
                                         requested = true;
                                     }
                                     Ok(app.collection.borrow().result.as_ref().filter(|r| r.kind == Kind::LinkHello).map(|r| (r.complete, r.copy_text())))
