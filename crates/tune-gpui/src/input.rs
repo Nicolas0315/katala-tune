@@ -7,7 +7,7 @@ use gpui::{
     actions, div, fill, point, prelude::*, px, relative, rgb, size,
 };
 use std::ops::Range;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 actions!(search, [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy, Submit]);
 pub struct Submitted;
@@ -55,16 +55,11 @@ impl SearchInput {
         Self::field("検索", false, cx)
     }
     pub fn field(placeholder: &'static str, masked: bool, cx: &mut Context<Self>) -> Self {
-        Self {
-            buffer: Buffer::default(),
-            masked,
-            focus: cx.focus_handle(),
-            placeholder: placeholder.into(),
-            layout: None,
-            bounds: None,
-            scroll_x: px(0.),
-            selecting: false,
+        let mut buffer = Buffer::default();
+        if masked {
+            buffer.content.reserve_exact(8);
         }
+        Self { buffer, masked, focus: cx.focus_handle(), placeholder: placeholder.into(), layout: None, bounds: None, scroll_x: px(0.), selecting: false }
     }
     pub fn take_code(&mut self, cx: &mut Context<Self>) -> Option<tune_link::pair::Code> {
         let code = take_pair_code(&mut self.buffer);
@@ -346,6 +341,7 @@ impl Render for SearchInput {
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                    let text = Zeroizing::new(text);
                     this.replace(None, &text, None);
                     cx.notify();
                 }
