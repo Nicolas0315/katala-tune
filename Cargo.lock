@@ -7954,6 +7954,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tune-link",
+ "tune-volume",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -7962,13 +7963,13 @@ dependencies = [
 name = "tune-cli"
 version = "0.7.0-rc.1"
 dependencies = [
- "rustix 1.1.6",
  "same-file",
  "serde_json",
  "tempfile",
  "tokio",
  "tune-core",
  "tune-link",
+ "tune-volume",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -8037,6 +8038,15 @@ dependencies = [
  "tokio",
  "windows-sys 0.61.2",
  "zeroize",
+]
+
+[[package]]
+name = "tune-volume"
+version = "0.7.0-rc.1"
+dependencies = [
+ "objc2",
+ "objc2-foundation",
+ "rustix 1.1.6",
 ]
 
 [[package]]

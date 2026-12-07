@@ -765,9 +765,10 @@ def main():
         f_dirs = [ex.submit(dir_size_gb, d) for d in CACHE_DIRS]
         f_ns = ex.submit(netsec) if network else None
         # 他の調査と並べると計測が乱れるので、ベンチは最後に単独で回す
-        data_vol = "/System/Volumes/Data" if os.path.exists("/System/Volumes/Data") else "/"
-        f_avail = ex.submit(important_available, data_vol)
-        du = shutil.disk_usage(data_vol)
+        if not native_system:
+            data_vol = "/System/Volumes/Data" if os.path.exists("/System/Volumes/Data") else "/"
+            f_avail = ex.submit(important_available, data_vol)
+            du = shutil.disk_usage(data_vol)
         result = {"probe": "mac", "probe_version": 2}
         if not native_system:
             boot = re.search(r"sec = (\d+)", sysctl("kern.boottime"))
@@ -782,10 +783,11 @@ def main():
                 "uptime_h": round((time.time() - int(boot.group(1))) / 3600, 1) if boot else None,
             }
             result["load"] = [round(x, 2) for x in os.getloadavg()]
-        eff = f_avail.result() or du.free
-        # free_* は実効の空き（自動で空く分を含む）。raw_free_gb は statvfs の値
-        result["disk"] = [{"mount": "/", "total_gb": round(du.total / 2**30), "free_gb": round(eff / 2**30),
-                           "free_pct": round(eff / du.total * 100, 1), "raw_free_gb": round(du.free / 2**30)}]
+        if not native_system:
+            eff = f_avail.result() or du.free
+            # free_* は実効の空き（自動で空く分を含む）。raw_free_gb は statvfs の値
+            result["disk"] = [{"mount": "/", "total_gb": round(du.total / 2**30), "free_gb": round(eff / 2**30),
+                               "free_pct": round(eff / du.total * 100, 1), "raw_free_gb": round(du.free / 2**30)}]
         if f_cpu is not None:
             result["cpu_busy"] = f_cpu.result()
         if f_mem is not None:

@@ -28,6 +28,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Network
 # macOS の sample（sysctl・libproc・getifaddrs の宣言と構造体）。tokio などがすでに使っている版（Cargo.lock に既にある）
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+tune-volume.workspace = true
 
 [lints]
 workspace = true
