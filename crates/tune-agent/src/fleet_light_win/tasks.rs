@@ -20,6 +20,14 @@ enum Event {
     Done,
 }
 
+struct Observations(Sender<(Instant, Event)>);
+
+impl Observations {
+    fn send(&self, event: Event) -> bool {
+        self.0.send((Instant::now(), event)).is_ok()
+    }
+}
+
 fn show_result(code: u32) -> bool {
     !matches!(code, 0 | 267009 | 267011 | 267014)
 }
@@ -46,7 +54,7 @@ fn row(task: &IRegisteredTask) -> Result<Option<String>> {
 }
 
 #[allow(unsafe_code)]
-fn folder_tasks(folder: &ITaskFolder, tx: &Sender<Event>) -> Result<()> {
+fn folder_tasks(folder: &ITaskFolder, tx: &Observations) -> Result<()> {
     // SAFETY: collection indices are one-based and bounded by Count.
     unsafe {
         let tasks = folder.GetTasks(TASK_ENUM_HIDDEN.0)?;
@@ -56,7 +64,7 @@ fn folder_tasks(folder: &ITaskFolder, tx: &Sender<Event>) -> Result<()> {
                 Ok(None) => continue,
                 Err(_) => Event::Unavailable,
             };
-            if tx.send(event).is_err() {
+            if !tx.send(event) {
                 break;
             }
         }
@@ -65,9 +73,9 @@ fn folder_tasks(folder: &ITaskFolder, tx: &Sender<Event>) -> Result<()> {
 }
 
 #[allow(unsafe_code)]
-fn visit(folder: &ITaskFolder, tx: &Sender<Event>) -> Result<()> {
+fn visit(folder: &ITaskFolder, tx: &Observations) -> Result<()> {
     if folder_tasks(folder, tx).is_err() {
-        let _ = tx.send(Event::Unavailable);
+        tx.send(Event::Unavailable);
     }
     // SAFETY: subfolders and tasks stay on the apartment that created them.
     unsafe {
@@ -76,7 +84,7 @@ fn visit(folder: &ITaskFolder, tx: &Sender<Event>) -> Result<()> {
             let result = folders
                 .get_Item(&VARIANT::from(index))
                 .and_then(|child| if child.Path()?.to_string().eq_ignore_ascii_case(r"\Microsoft") { Ok(()) } else { visit(&child, tx) });
-            if result.is_err() && tx.send(Event::Unavailable).is_err() {
+            if result.is_err() && !tx.send(Event::Unavailable) {
                 break;
             }
         }
@@ -85,7 +93,7 @@ fn visit(folder: &ITaskFolder, tx: &Sender<Event>) -> Result<()> {
 }
 
 #[allow(unsafe_code)]
-fn collect(tx: &Sender<Event>) -> Result<()> {
+fn collect(tx: &Observations) -> Result<()> {
     struct Apartment;
     impl Drop for Apartment {
         fn drop(&mut self) {
@@ -106,24 +114,30 @@ fn collect(tx: &Sender<Event>) -> Result<()> {
 pub(crate) fn report() {
     println!("fleet_light_windows_tasks_v1");
     let (tx, rx) = mpsc::channel();
+    let deadline = Instant::now() + Duration::from_secs(8);
     std::thread::spawn(move || {
+        let tx = Observations(tx);
         if collect(&tx).is_err() {
-            let _ = tx.send(Event::Unavailable);
+            tx.send(Event::Unavailable);
         }
-        let _ = tx.send(Event::Done);
+        tx.send(Event::Done);
     });
-    let errors = receive(rx, Instant::now() + Duration::from_secs(8), |line| println!("{line}"));
+    let errors = receive(rx, deadline, |line| println!("{line}"));
     println!("KT_TASK_ERRORS {errors}");
 }
 
-fn receive(rx: mpsc::Receiver<Event>, deadline: Instant, mut emit: impl FnMut(String)) -> u64 {
+fn receive(rx: mpsc::Receiver<(Instant, Event)>, deadline: Instant, mut emit: impl FnMut(String)) -> u64 {
     let mut errors = 0;
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        match rx.recv_timeout(remaining) {
-            Ok(Event::Row(line)) => emit(line),
-            Ok(Event::Unavailable) => errors += 1,
-            Ok(Event::Done) => return errors,
-            Err(_) => break,
+    // The sole producer timestamps events in order. A slow output sink may
+    // drain the already-observed prefix after the cutoff, but cannot add work.
+    while let Ok((observed, event)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        if observed > deadline {
+            break;
+        }
+        match event {
+            Event::Row(line) => emit(line),
+            Event::Unavailable => errors += 1,
+            Event::Done => return errors,
         }
     }
     errors + 1
@@ -135,12 +149,37 @@ mod tests {
     #[test]
     fn retains_completed_rows_and_counts_missing_ones_on_deadline() {
         let (tx, rx) = mpsc::channel();
-        tx.send(Event::Row("observed".into())).unwrap();
-        tx.send(Event::Unavailable).unwrap();
+        tx.send((Instant::now(), Event::Row("observed".into()))).unwrap();
+        tx.send((Instant::now(), Event::Unavailable)).unwrap();
         let mut lines = Vec::new();
         assert_eq!(receive(rx, Instant::now() + Duration::from_millis(100), |line| lines.push(line)), 2);
         assert_eq!(lines, ["observed"]);
         drop(tx);
+    }
+    #[test]
+    fn slow_output_preserves_the_completed_prefix_without_accepting_late_work() {
+        for completed in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            let at = Instant::now();
+            let deadline = at + Duration::from_millis(5);
+            for e in [Event::Row("first".into()), Event::Row("second".into()), Event::Unavailable] {
+                tx.send((at, e)).unwrap();
+            }
+            let last = if completed { at } else { deadline + Duration::from_millis(1) };
+            if !completed {
+                tx.send((last, Event::Row("late".into()))).unwrap();
+            }
+            tx.send((last, Event::Done)).unwrap();
+            let mut lines = Vec::new();
+            let errors = receive(rx, deadline, |line| {
+                if lines.is_empty() {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(1));
+                }
+                lines.push(line);
+            });
+            assert_eq!(lines, ["first", "second"]);
+            assert_eq!(errors, if completed { 1 } else { 2 });
+        }
     }
     #[test]
     fn hides_only_the_original_non_failure_codes() {
