@@ -3451,15 +3451,16 @@ pub fn run(options: startup::Options) {
                         if valid < 3 {
                             return Err(format!("selftest live failed: only {valid} valid CPU points within 8s (need 3)"));
                         }
-                        let memory = window
+                        let sensors = window
                             .update(cx, |app, _, _| {
                                 let store = app.live_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                                store.0.get(&id).map(|m| (m.pressure_label(), m.swap_label()))
+                                store.0.get(&id).map(|m| (m.pressure_label(), m.swap_label(), m.gpu.len(), m.latest_gpu, m.gpu_util_source))
                             })
                             .map_err(|_| "selftest window closed".to_string())?;
                         println!("selftest live points={valid}");
-                        if let Some((pressure, swap)) = memory {
+                        if let Some((pressure, swap, gpu_points, gpu, source)) = sensors {
                             println!("selftest live memory pressure={pressure} swap={swap}");
+                            println!("selftest live gpu points={gpu_points} util={} source={}", live_percent(gpu), source.unwrap_or("–"));
                         }
                     }
                     if logs {
