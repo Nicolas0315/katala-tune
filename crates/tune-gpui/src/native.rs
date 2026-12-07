@@ -2884,6 +2884,7 @@ pub fn run(options: startup::Options) {
                                         window.on_next_frame(|window, cx| {
                                             window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("static peer shortcut"), cx);
                                         });
+                                        cx.notify();
                                         requested = true;
                                     }
                                     Ok(app.collection.borrow().result.as_ref().filter(|r| r.kind == Kind::LinkHello).map(|r| (r.complete, r.copy_text())))
