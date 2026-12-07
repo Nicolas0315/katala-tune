@@ -60,6 +60,23 @@ fn json_file(path: &Path) -> Option<Value> {
     serde_json::from_reader(io::BufReader::new(f)).ok()
 }
 
+fn standalone_executable(path: &Path) -> io::Result<bool> {
+    if path.is_dir() {
+        return Ok(false);
+    }
+    let cpath = CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: cpath is a live NUL-terminated filesystem path for the duration of access.
+    #[allow(unsafe_code)]
+    let executable = unsafe { libc::access(cpath.as_ptr(), libc::X_OK) } == 0;
+    if !executable {
+        return Ok(false);
+    }
+    let resolved = if fs::symlink_metadata(path)?.file_type().is_symlink() { path.with_file_name(fs::read_link(path)?) } else { path.to_owned() };
+    let real = resolved.canonicalize()?;
+    let real = real.to_string_lossy();
+    Ok(!["/Cellar/", "/Caskroom/", "/node_modules/", "/mise/installs/", "/uv/tools/"].iter().any(|s| real.contains(s)))
+}
+
 impl Roots {
     fn brew(&self) -> io::Result<Vec<Value>> {
         let mut items = vec![];
@@ -171,37 +188,39 @@ impl Roots {
         }
         Ok(items)
     }
-    fn loose_bins(&self) -> io::Result<Vec<Value>> {
-        let mut items = vec![];
+    fn loose_bins(&self, items: &mut Vec<Value>) -> Option<String> {
         let mut seen = HashSet::new();
+        let mut missing = 0;
+        let mut first_error = None;
+        let mut record = |error: io::Error| {
+            missing += 1;
+            first_error.get_or_insert(error);
+        };
         for base in
             [self.home.join(".local/bin"), self.home.join(".bun/bin"), self.home.join("go/bin"), self.home.join(".deno/bin"), self.system.join("usr/local/bin")]
         {
-            for name in entries(&base, true)? {
-                let path = base.join(&name);
-                if name.contains('.') || seen.contains(&name) || path.is_dir() {
+            let names = match entries(&base, true) {
+                Ok(names) => names,
+                Err(error) => {
+                    record(error);
                     continue;
                 }
-                let Ok(cpath) = CString::new(path.as_os_str().as_bytes()) else { continue };
-                // SAFETY: cpath is a live NUL-terminated filesystem path for the duration of access.
-                #[allow(unsafe_code)]
-                let executable = unsafe { libc::access(cpath.as_ptr(), libc::X_OK) } == 0;
-                if !executable {
+            };
+            for name in names {
+                if name.contains('.') || seen.contains(&name) {
                     continue;
                 }
-                // Resolving an executable link can itself be denied. Retain this source's prior
-                // inventory in that case, including rows already seen earlier in the scan.
-                let resolved = if fs::symlink_metadata(&path)?.file_type().is_symlink() { base.join(fs::read_link(&path)?) } else { path };
-                let real = resolved.canonicalize()?;
-                let real = real.to_string_lossy();
-                if ["/Cellar/", "/Caskroom/", "/node_modules/", "/mise/installs/", "/uv/tools/"].iter().any(|s| real.contains(s)) {
-                    continue;
+                match standalone_executable(&base.join(&name)) {
+                    Ok(true) => {
+                        items.push(item("bin", &name, Value::Null));
+                        seen.insert(name);
+                    }
+                    Ok(false) => {}
+                    Err(error) => record(error),
                 }
-                items.push(item("bin", &name, Value::Null));
-                seen.insert(name);
             }
         }
-        Ok(items)
+        first_error.map(|error| format!("loose_bins: {missing} entries or directories unavailable ({error})"))
     }
     fn platform(&self) -> io::Result<Vec<Value>> {
         let mut items = vec![];
@@ -228,7 +247,6 @@ impl Roots {
             ("mise", &["mise"], Self::mise),
             ("uv_cargo", &["uv", "cargo"], Self::uv_cargo),
             ("npm_global", &["npm"], Self::npm_global),
-            ("loose_bins", &["bin"], Self::loose_bins),
             ("platform", &["platform"], Self::platform),
         ];
         let start = Instant::now();
@@ -241,6 +259,10 @@ impl Roots {
                     errors.push(format!("{label}: {e}"));
                 }
             }
+        }
+        if let Some(error) = self.loose_bins(&mut items) {
+            failed.push("bin");
+            errors.push(error);
         }
         json!({"schema":"katala_inventory.v1","os":"macos","implementation":"rust","items":items,"failed_sources":failed,"errors":errors,"elapsed_s":(start.elapsed().as_secs_f64()*100.).round()/100.})
     }
@@ -256,6 +278,25 @@ pub(super) fn collect() -> Result<Value, String> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn partial_bin_scan_reports_readable_rows_while_protecting_unseen_ones() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots { home: tmp.path().join("home"), system: tmp.path().into(), mise: tmp.path().join("mise") };
+        let available = roots.home.join(".local/bin");
+        fs::create_dir_all(&available).unwrap();
+        let executable = available.join("example");
+        fs::write(&executable, b"").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let missing = roots.home.join(".bun");
+        fs::create_dir(&missing).unwrap();
+        symlink("bin", missing.join("bin")).unwrap();
+        let report = roots.collect();
+        assert!(report["items"].as_array().unwrap().iter().any(|r| r["source"] == "bin" && r["name"] == "example"));
+        assert_eq!(report["failed_sources"], json!(["bin"]));
+        assert_eq!(report["errors"].as_array().unwrap().len(), 1);
+    }
 
     #[test]
     fn grouped_failure_keeps_other_sources_and_never_commits_half_a_brew_scan() {
