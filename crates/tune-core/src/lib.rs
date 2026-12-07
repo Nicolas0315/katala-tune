@@ -64,4 +64,5 @@ pub mod specs;
 pub mod ssh_audit;
 pub mod topology;
 pub mod version_inventory;
+pub mod vm_telemetry;
 pub mod wsl;

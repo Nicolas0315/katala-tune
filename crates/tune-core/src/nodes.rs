@@ -102,6 +102,19 @@ impl Node {
         self.os == "windows"
     }
 
+    pub fn is_linux(&self) -> bool {
+        self.os == "linux"
+    }
+
+    /// 実行環境の種別（台帳の `environment`。例: "vm-container"）。宣言が無ければ空。
+    /// VM ノードの観測（vm_telemetry）で、ゲスト表示と割当を分ける前提として使う
+    pub fn environment(&self) -> String {
+        match self.raw.get("environment") {
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        }
+    }
+
     /// 運用状態（台帳の `status`。lib/ledger.js の opState と同じ）
     pub fn op_state(&self) -> OpState {
         op_state(&self.raw)
@@ -452,6 +465,30 @@ mod tests {
         assert_eq!(c.nodes[3].op_state().state, "retired");
         assert!(!c.nodes[3].is_active());
         assert_eq!(c.nodes[3].public()["status_date"], json!("2026-01-15"));
+    }
+
+    #[test]
+    fn linux_vm_node_predicates() {
+        let c = parse_config(
+            &json!({"nodes":[
+                {"id":"vm-fixture","alias":"vm-fixture","os":"linux","environment":"vm-container","status":"no-ssh"},
+                {"id":"mac-fixture","alias":"mac-fixture","os":"macos"}
+            ]})
+            .to_string(),
+            Path::new("nodes.json"),
+            "other-host",
+        )
+        .unwrap();
+        assert!(c.nodes[0].is_linux());
+        assert!(!c.nodes[0].is_mac() && !c.nodes[0].is_windows());
+        assert_eq!(c.nodes[0].environment(), "vm-container");
+        assert!(!c.nodes[1].is_linux());
+        assert_eq!(c.nodes[1].environment(), "");
+        // environment を持たない既存の台帳でも online 判定は変わらない
+        assert!(c.nodes[1].is_mac());
+        assert!(c.nodes[1].is_active());
+        assert_eq!(c.nodes[1].op_state().state, "online");
+        assert!(!c.nodes[0].is_active());
     }
 
     #[test]
