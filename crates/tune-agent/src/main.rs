@@ -392,6 +392,11 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["codex-limits"] {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
+        println!("{}", runtime.block_on(tune_codex_limits::collect(&probe::path_env())));
+        return ExitCode::SUCCESS;
+    }
     #[cfg(windows)]
     if args.as_slice() == ["inventory"] {
         println!("{}", inventory_win::report());

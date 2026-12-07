@@ -326,12 +326,12 @@ impl Engine {
 
     /// 残り枠の結果を保存し、状態の名前を返す
     fn save_limits(&self, node_id: &str, l: &Limits, now: i64) -> &'static str {
-        let (windows, error) = match l {
-            Limits::Ok { windows, .. } => (windows.clone(), None),
-            Limits::NoPython(e) | Limits::Error(e) => (Vec::new(), Some(e.clone())),
-            Limits::NoCodex => (Vec::new(), None),
+        let (windows, error, probe_version) = match l {
+            Limits::Ok { windows, version, .. } => (windows.clone(), None, Some(version.clone())),
+            Limits::Error { message, version } => (Vec::new(), Some(message.clone()), version.clone()),
+            Limits::NoCodex(version) => (Vec::new(), None, Some(version.clone())),
         };
-        let r = LimitsReport { state: l.state().into(), windows, error, probe_version: codex_limits::probe_version() };
+        let r = LimitsReport { state: l.state().into(), windows, error, probe_version };
         let _ = self.with_db(|d| d.save_limits(node_id, "codex", &r, now));
         l.state()
     }
@@ -406,7 +406,7 @@ impl Engine {
         Ok(json!({
             "counts": counts, "chain": chain, "prices": crate::prices::table().meta(),
             "probe": { "name": ai_sessions::AI_PROBE_NAME, "version": ver, "sha256": sha },
-            "limits_probe": { "name": "probes/codex_limits.py", "version": codex_limits::probe_version(), "sha256": crate::db::sha256_hex(codex_limits::LIMITS_PROBE.as_bytes()) },
+            "limits_probe": { "name": "crates/tune-codex-limits/src/lib.rs", "version": tune_codex_limits::VERSION, "sha256": crate::db::sha256_hex(tune_codex_limits::SOURCE.as_bytes()) },
             "tune_version": env!("CARGO_PKG_VERSION"),
         }))
     }
