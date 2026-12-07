@@ -36,7 +36,7 @@
     "network": "node scripts/network-check.js",
     "icons": "node scripts/icons.js",
     "gpui:dev": "cargo gpui run --locked -p tune-gpui --",
-    "gpui:package:mac": "node scripts/package-gpui-macos.js"
+    "gpui:package:mac": "cargo gpui package-macos"
   },
   "devDependencies": {
     "@electron/fuses": "^2.1.3",
