@@ -243,9 +243,9 @@ mod tests {
                 assert_eq!(cmd, "ssh");
                 assert!(timeout <= TIMEOUT);
                 self.0.lock().unwrap().push(input.is_some());
-                let code = if input.is_some() {
+                let code = if let Some(payload) = input {
                     assert!(args.last().unwrap().contains("powershell.exe"));
-                    assert!(input.unwrap().ends_with(b"\n"));
+                    assert!(payload.ends_with(b"\n"));
                     0
                 } else {
                     self.1

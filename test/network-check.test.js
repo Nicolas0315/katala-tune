@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { inspect, probeHttps, macReport } = require('../scripts/network-check');
+const { inspect, probeHttps, nativeReport } = require('../scripts/network-check');
 const result = (stdout = '', status = 0) => ({ stdout, status });
 const routeTable = (family, active = '', persistent = '', localized = false) => `IPv${family} ${localized ? 'ルート テーブル' : 'Route Table'}\n===========\n${localized ? 'アクティブ ルート' : 'Active Routes'}:\n${active}\n===========\n${localized ? '固定ルート' : 'Persistent Routes'}:\n${persistent}\n`;
 
@@ -70,7 +70,7 @@ test('Mac compatibility CLI requests exactly one native observation and keeps on
       return result(JSON.stringify({schema:'katala_network_check.v1',platform:'darwin',active_probes:active,
         default_route_present:true,interface_up:false,ip_address_present:'private',https:{named:{state:'reachable',http_status:403,extra:'private'},fixed_ip:{state:'tls_failed'}}}));
     };
-    const report = macReport(active, run);
+    const report = nativeReport('darwin', active, run);
     assert.deepEqual(calls, [active ? ['network-probe','--probe'] : ['network-probe']]);
     assert.equal(report.default_route_present,true);
     assert.equal(report.ip_address_present,null);
@@ -82,8 +82,17 @@ test('Mac compatibility CLI requests exactly one native observation and keeps on
 
 test('Mac compatibility CLI reports an older helper without probing', () => {
   const calls = [];
-  const report = macReport(true, (_,args) => { calls.push(args); return result('',2); });
+  const report = nativeReport('darwin', true, (_,args) => { calls.push(args); return result('',2); });
   assert.deepEqual(calls,[['network-probe','--probe']]);
   assert.equal(report.error,'native_helper_update_required');
   assert.equal(report.default_route_present,null);
+});
+
+test('Windows standalone CLI keeps the historical shape while using the native observations', () => {
+  const result = nativeReport('win32', false, (helper, args) => {
+    assert.match(helper, /tune-agent\.exe$/);
+    assert.deepEqual(args, ['network-probe']);
+    return { status: 0, stdout: JSON.stringify({schema:'katala_network_check.v1',platform:'win32',active_probes:false,interfaces_up:2,gateway_configured:true,dns_configured:false,default_route_present:false,ip_address_present:true,private:'private'}) };
+  });
+  assert.deepEqual(result,{platform:'win32',interfaces_up:2,default_route_present:null,ip_address_present:true,dns_configured:false,gateway_configured:true,active_probes:false});
 });
