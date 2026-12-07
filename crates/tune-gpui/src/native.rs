@@ -647,7 +647,7 @@ impl TuneApp {
                                 // fails; the current ledger error remains in notice.
                                 let next = app.collection.borrow().restore_network(app.page, response.panel);
                                 if app.page == Page::Link {
-                                    app.selected_row = panels::link_selection(
+                                    app.selected_row = crate::panels::link_selection(
                                         app.panel.as_ref().and_then(|p| p.as_ref().ok()),
                                         app.selected_row,
                                         next.as_ref().and_then(|p| p.as_ref().ok()),
