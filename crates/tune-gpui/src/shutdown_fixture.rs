@@ -2,7 +2,10 @@
 //! the normal application on the macOS main thread with a synthetic transport.
 #![allow(dead_code, unused_imports)]
 #[cfg(target_os = "macos")]
-include!("app.rs");
+#[path = "main.rs"]
+mod desktop;
+#[cfg(target_os = "macos")]
+use desktop::*;
 #[cfg(target_os = "macos")]
 #[path = "../tests/support/native_shutdown.rs"]
 mod shutdown_cases;
