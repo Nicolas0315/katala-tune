@@ -17,6 +17,8 @@
 //! 常駐としての登録（launchd・タスク スケジューラ）と、Claude Code・Codex の設定の書き換えはしない（手順は docs）。
 
 #[cfg(windows)]
+mod capabilities_win;
+#[cfg(windows)]
 mod inventory_win;
 mod listen;
 #[cfg(target_os = "macos")]
@@ -403,6 +405,17 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    #[cfg(windows)]
+    if args == ["firmware-worker"] {
+        println!("{}", capabilities_win::report());
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    if args == ["capabilities-probe"] {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
+        println!("{}", rt.block_on(capabilities_win::supervise()));
+        return ExitCode::SUCCESS;
     }
     if args == ["repo-hygiene"] {
         let Ok(options) = tune_repo_hygiene::Options::stdin() else {
