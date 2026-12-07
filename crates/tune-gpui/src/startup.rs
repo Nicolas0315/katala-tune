@@ -9,6 +9,7 @@ pub struct Options {
     pub hidden: bool,
     pub open: Option<String>,
     pub live_id: Option<String>,
+    pub gpu_reading: Option<String>,
     pub logs: bool,
     /// --selftest 用: 確認欄を出して「やめる」で終える（何も実行しない）
     pub confirm_demo: bool,
@@ -53,6 +54,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     }
     let (mut config, mut data, mut selftest) = (None, None, false);
     let (mut open, mut live_id, mut logs, mut confirm_demo) = (None, None, false, false);
+    let mut gpu_reading = None;
     let (mut resident, mut hidden) = (false, false);
     let mut review: Option<PathBuf> = None;
     let mut shutdown_check = None;
@@ -74,14 +76,18 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
             }
             Some("--logs") if !logs => logs = true,
             Some("--confirm-demo") if !confirm_demo => confirm_demo = true,
-            Some("--open" | "--live") => {
+            Some("--open" | "--live" | "--gpu-reading") => {
                 let name = arg.to_str().unwrap();
                 let value = args
                     .next()
                     .and_then(|v| v.into_string().ok())
                     .filter(|v| !v.is_empty() && !v.starts_with('-'))
                     .ok_or_else(|| format!("{name} requires a target"))?;
-                let target = if name == "--open" { &mut open } else { &mut live_id };
+                let target = match name {
+                    "--open" => &mut open,
+                    "--gpu-reading" => &mut gpu_reading,
+                    _ => &mut live_id,
+                };
                 if target.replace(value).is_some() {
                     return Err(format!("duplicate option: {name}"));
                 }
@@ -106,7 +112,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     if hidden && !resident {
         return Err("--hidden requires --resident".into());
     }
-    if (resident || hidden) && (selftest || shutdown_check.is_some() || live_id.is_some() || logs || confirm_demo) {
+    if (resident || hidden) && (selftest || shutdown_check.is_some() || live_id.is_some() || gpu_reading.is_some() || logs || confirm_demo) {
         return Err("--resident/--hidden cannot be combined with diagnostics".into());
     }
     if open.as_deref().is_some_and(|s| s.len() > 256 || s.chars().any(char::is_control)) {
@@ -118,8 +124,8 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     if shutdown_check.is_some() && !selftest {
         return Err("--shutdown-check requires --selftest with explicit --config and --data".into());
     }
-    if (live_id.is_some() || logs || confirm_demo) && !selftest {
-        return Err("--live, --logs and --confirm-demo require --selftest".into());
+    if (live_id.is_some() || gpu_reading.is_some() || logs || confirm_demo) && !selftest {
+        return Err("explicit diagnostics require --selftest".into());
     }
     Ok(Some(Options {
         config: config.unwrap_or_else(tune_core::nodes::user_config_path),
@@ -130,6 +136,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
         hidden,
         open,
         live_id,
+        gpu_reading,
         logs,
         confirm_demo,
         review,
@@ -220,6 +227,8 @@ mod tests {
             vec!["--resident", "--shutdown-check", "close"],
             vec!["--resident", "--logs"],
             vec!["--resident", "--live", "fixture"],
+            vec!["--gpu-reading", "fixture"],
+            vec!["--resident", "--gpu-reading", "fixture"],
             vec!["--resident", "--confirm-demo"],
             vec!["--resident", "--resident"],
         ] {
