@@ -74,6 +74,7 @@ pub struct NodeView {
     pub id: String,
     pub os: String,
     pub role: String,
+    pub shared: bool,
     pub health: Health,
     pub at_ms: Option<i64>,
     pub cpu_busy: Option<f64>,
@@ -225,6 +226,7 @@ pub fn build(ledger_nodes: &[Value], last: &[Value]) -> Vec<NodeView> {
             NodeView {
                 id,
                 os: str_of(n.get("os")),
+                shared: n["shared"] == true,
                 role: str_of(n.get("role")),
                 health,
                 at_ms: r.and_then(|r| r.get("at")).and_then(Value::as_i64),
@@ -328,6 +330,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn shared_badge_comes_from_the_ledger_even_without_a_snapshot() {
+        let rows = build(&[json!({"id":"team","shared":true}), json!({"id":"personal"})], &[]);
+        assert!(rows[0].shared);
+        assert!(!rows[1].shared);
+    }
     #[test]
     fn excluded_nodes_do_not_look_unobserved_or_contribute_old_findings() {
         let nodes = vec![json!({"id":"paused","os":"macos","status":"paused","status_reason":"maintenance"})];

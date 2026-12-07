@@ -20,6 +20,7 @@ pub enum Kind {
     GpuReading,
     Ai,
     Specs,
+    Maintenance,
     Network(bool),
     LinkHello,
 }
@@ -31,6 +32,7 @@ impl Kind {
             Self::Logs => "ログ収集",
             Self::Inventory => "道具の棚卸し",
             Self::Ai => "AI取り込み",
+            Self::Maintenance => "保守計画の読取",
             Self::Specs => "詳細仕様の収集",
             Self::LinkHello => "tune-agent の応答確認",
             Self::Network(false) => "接続設定の確認",
@@ -50,6 +52,7 @@ impl Kind {
 pub struct Receipt {
     pub hello_at: Option<i64>,
     pub kind: Kind,
+    pub maintenance: Option<Panel>,
     pub network: Option<Panel>,
     pub diagnosis_warnings: usize,
     pub complete: usize,
@@ -65,6 +68,7 @@ impl Receipt {
         let mut out = Self {
             kind,
             hello_at: None,
+            maintenance: None,
             network: None,
             diagnosis_warnings: 0,
             complete: 0,
@@ -177,6 +181,7 @@ impl Receipt {
         let mut result = Self {
             kind: Kind::Network(active),
             hello_at: None,
+            maintenance: None,
             network: Some(network::panel(rows, active, total, false)),
             diagnosis_warnings: 0,
             complete: 0,
@@ -245,6 +250,8 @@ pub struct Job {
     pub running: Option<Kind>,
     pub result: Option<Receipt>,
     pub network: Option<Panel>,
+    pub maintenance_target: Option<String>,
+    pub maintenance: std::collections::HashMap<String, Result<Panel, String>>,
     pub progress: Progress,
     receiver: Option<mpsc::Receiver<Receipt>>,
 }
@@ -280,6 +287,9 @@ impl Job {
         };
         if let Some(panel) = &result.network {
             self.network = Some(panel.clone());
+        }
+        if let Some(id) = self.maintenance_target.take() {
+            self.maintenance.insert(id, result.maintenance.clone().ok_or_else(|| result.copy_text()));
         }
         self.result = Some(result);
         self.running = None;
@@ -415,6 +425,14 @@ fn classify(kind: Kind, row: &Value) -> (Outcome, String) {
             }
             diagnostics(&row["data"], 0, &mut issues);
         }
+        Kind::Maintenance => {
+            if row["data"]["inventory_status"] != "ok" {
+                issues.push("機器情報に欠測があります".into());
+            }
+            if row["data"]["capabilities"]["secure_boot_read"]["support"] != "observed" {
+                issues.push("Secure Bootの状態は未確認です".into());
+            }
+        }
         Kind::Inventory => {
             for key in ["skipped", "failedSources", "errors"] {
                 if problem(&row[key]) {
@@ -474,6 +492,23 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
     if kind == Kind::GpuReading && ids.as_ref().map(Vec::len) != Some(1) {
         return Receipt::error(kind, "GPU の単発計測は1台のみ選択できます");
     }
+    if kind == Kind::Maintenance {
+        let Some([id]) = ids.as_deref() else {
+            return Receipt::error(kind, "読み取る機体を1台指定してください");
+        };
+        let selected = match tune_core::capabilities::select(&cfg.nodes, std::slice::from_ref(id)) {
+            Ok(selected) => selected,
+            Err(error) => return Receipt::error(kind, &error),
+        };
+        return match tune_core::capabilities::check(&selected).await {
+            Ok(evidence) => {
+                let mut receipt = Receipt::from_result(kind, &json!({"results":evidence["nodes"]}), vec![]);
+                receipt.maintenance = Some(crate::maintenance::panel(&tune_core::capabilities::maintenance_plan(&evidence)));
+                receipt
+            }
+            Err(error) => Receipt::error(kind, &error),
+        };
+    }
     let (targets, excluded) = match select(kind, &cfg.nodes, ids.as_deref()) {
         Ok(v) => v,
         Err(error) => return Receipt::error(kind, &error),
@@ -499,7 +534,7 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
     }
     let mut value = match kind {
         Kind::LinkHello => unreachable!("hello requires a selected peer"),
-        Kind::Network(_) => unreachable!("network jobs return through the sequential worker"),
+        Kind::Maintenance | Kind::Network(_) => unreachable!("network jobs return through the sequential worker"),
         Kind::GpuReading => {
             let node = &targets[0];
             let row = tune_core::gpu_reading::read(node).await.unwrap_or_else(|error| json!({"node_id":node.id,"error":error}));

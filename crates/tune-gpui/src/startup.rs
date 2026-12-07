@@ -11,6 +11,7 @@ pub struct Options {
     pub live_id: Option<String>,
     pub gpu_reading: Option<String>,
     pub hello_peer: Option<String>,
+    pub maintenance_id: Option<String>,
     pub logs: bool,
     /// --selftest 用: 確認欄を出して「やめる」で終える（何も実行しない）
     pub confirm_demo: bool,
@@ -60,6 +61,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     let mut hello_peer = None;
     let mut review: Option<PathBuf> = None;
     let mut shutdown_check = None;
+    let mut maintenance_id = None;
     let mut args = values.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -78,7 +80,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
             }
             Some("--logs") if !logs => logs = true,
             Some("--confirm-demo") if !confirm_demo => confirm_demo = true,
-            Some("--open" | "--live" | "--gpu-reading" | "--link-hello") => {
+            Some("--open" | "--live" | "--gpu-reading" | "--link-hello" | "--maintenance-plan") => {
                 let name = arg.to_str().unwrap();
                 let value = args
                     .next()
@@ -89,6 +91,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
                     "--open" => &mut open,
                     "--gpu-reading" => &mut gpu_reading,
                     "--link-hello" => &mut hello_peer,
+                    "--maintenance-plan" => &mut maintenance_id,
                     _ => &mut live_id,
                 };
                 if target.replace(value).is_some() {
@@ -130,7 +133,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     if shutdown_check.is_some() && !selftest {
         return Err("--shutdown-check requires --selftest with explicit --config and --data".into());
     }
-    if (live_id.is_some() || gpu_reading.is_some() || logs || confirm_demo) && !selftest {
+    if (maintenance_id.is_some() || live_id.is_some() || gpu_reading.is_some() || logs || confirm_demo) && !selftest {
         return Err("explicit diagnostics require --selftest".into());
     }
     Ok(Some(Options {
@@ -144,6 +147,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
         live_id,
         gpu_reading,
         hello_peer,
+        maintenance_id,
         logs,
         confirm_demo,
         review,
