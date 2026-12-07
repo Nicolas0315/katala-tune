@@ -6,7 +6,7 @@ const {spawnSync} = require('node:child_process');
 const vramFixtures = require('./fixtures/vram-slots.json');
 
 test('PS GPU parser shares zero, N/A and driver-reserved VRAM fixtures with core and renderer', {skip:process.platform !== 'win32'}, () => {
-  const source=fs.readFileSync('probes/live_win.ps1','utf8');
+  const source=fs.readFileSync('test/fixtures/live_win.ps1','utf8');
   const helpers=source.slice(source.indexOf('function ParseGpuRows'),source.indexOf('# ---- Top processes'));
   const jsonHelpers=source.slice(source.indexOf('function N('),source.indexOf('function OpenCat'));
   const cases=vramFixtures.filter(f => ['zero-reserved','reserved','n-a'].includes(f.name));
@@ -30,7 +30,7 @@ ${helpers}
 });
 
 test('PS5.1 bounded GPU query keeps adapter identity, N/A null and expires cached values', {skip:process.platform !== 'win32'}, () => {
-  const source=fs.readFileSync('probes/live_win.ps1','utf8');
+  const source=fs.readFileSync('test/fixtures/live_win.ps1','utf8');
   const helpers=source.slice(source.indexOf('function ParseGpuRows'),source.indexOf('# ---- Top processes'));
   const jsonHelpers=source.slice(source.indexOf('function N('),source.indexOf('function OpenCat'));
   const script=`$ErrorActionPreference="Stop"
@@ -56,7 +56,7 @@ $gpuSampleClock.Elapsed=[timespan]::FromMilliseconds(10001);$expired=GpuJson
 });
 
 test('PS GPU parser nulls invalid VRAM capacity values before serializing partial rows', {skip:process.platform !== 'win32'}, () => {
-  const source=fs.readFileSync('probes/live_win.ps1','utf8');
+  const source=fs.readFileSync('test/fixtures/live_win.ps1','utf8');
   const helpers=source.slice(source.indexOf('function ParseGpuRows'),source.indexOf('# ---- Top processes'));
   const jsonHelpers=source.slice(source.indexOf('function N('),source.indexOf('function OpenCat'));
   const rows=[
