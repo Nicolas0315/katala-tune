@@ -48,6 +48,11 @@ fn powershell_payload(benchmark: bool, network: bool, observe_wsl: bool) -> Opti
     // receives decoded text: a leading U+FEFF becomes a command before the
     // header and param block. Strip only the file's encoding marker here.
     let script = stored.strip_prefix('\u{feff}').unwrap_or(stored);
+    #[cfg(windows)]
+    let physical = tune_windows_metrics::physical_memory();
+    #[cfg(not(windows))]
+    let physical = None;
+    let script = tune_windows_metrics::bind_physical_memory(script, physical)?;
     let boundary = "param([switch]$NoNetwork, [switch]$ObserveWsl)";
     let switches =
         format!("{boundary}\n$NoNetwork = ${}\n$ObserveWsl = ${}", if network { "false" } else { "true" }, if observe_wsl { "true" } else { "false" },);

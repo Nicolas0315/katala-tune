@@ -82,5 +82,44 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
     let snapshot: serde_json::Value = serde_json::from_str(text.lines().last().expect("one snapshot line").trim_start_matches('\u{feff}')).unwrap();
     assert_eq!(snapshot["probe"], "windows");
     assert_eq!(snapshot["probe_version"], 2);
+    assert_eq!(snapshot["section_implementations"]["physical_memory"], "rust");
+    // Free pages change during a full probe. Compare the stable OS-visible
+    // total to the original CIM field, and validate the same-sample ratio.
+    let baseline = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "(Get-CimInstance Win32_OperatingSystem -Property TotalVisibleMemorySize).TotalVisibleMemorySize"])
+        .output()
+        .unwrap();
+    assert!(baseline.status.success());
+    let total_kib: f64 = std::str::from_utf8(&baseline.stdout).unwrap().trim().parse().unwrap();
+    let mem = &snapshot["memory"];
+    let total = mem["total_gb"].as_f64().unwrap();
+    let available = mem["free_gb"].as_f64().unwrap();
+    let pct = mem["available_pct"].as_f64().unwrap();
+    assert_eq!(total, (total_kib / 1048576.0 * 10.0).round_ties_even() / 10.0);
+    assert!((0.0..=total).contains(&available) && (0.0..=100.0).contains(&pct));
+    assert!((available - total * pct / 100.0).abs() <= 0.11 + total * 0.0005);
     assert!(!base.exists(), "the fixed probe must not initialize private application state");
+}
+
+#[test]
+fn missing_snapshot_memory_retains_the_previous_observation_in_history() {
+    use serde_json::{Value, json};
+    let dir = tempfile::tempdir().unwrap();
+    let db = tune_core::db::Store::open(dir.path()).unwrap();
+    let observations = [
+        json!({"total_gb":16.0, "free_gb":3.0, "available_pct":18.8}),
+        json!({"total_gb":16.0, "free_gb":null, "available_pct":null}),
+        json!({"total_gb":null, "free_gb":null, "available_pct":null}),
+        json!({"total_gb":16.0, "free_gb":0.0, "available_pct":0.0}),
+    ];
+    for (i, memory) in observations.iter().enumerate() {
+        let data = json!({"probe":"windows","memory":memory});
+        let summary = tune_core::engine::summarize(&data, &[]);
+        db.add_snapshot("fixture", i as i64 + 1, None, None, &json!([]), &data, &summary).unwrap();
+    }
+    let points = db.history("fixture", 4).unwrap();
+    assert_eq!(points.iter().map(|p| p["mem_avail"].clone()).collect::<Vec<Value>>(), vec![json!(18.8), Value::Null, Value::Null, json!(0.0)]);
+    let snapshots = db.last_snapshots("fixture", 4).unwrap();
+    assert_eq!(snapshots[2].data["memory"], observations[1]);
+    assert_eq!(snapshots[3].data["memory"], observations[0]);
 }

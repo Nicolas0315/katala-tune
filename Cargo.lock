@@ -7960,6 +7960,7 @@ dependencies = [
  "tune-link",
  "tune-log-text",
  "tune-repo-hygiene",
+ "tune-windows-metrics",
  "windows 0.61.3",
  "windows-sys 0.61.2",
  "winreg",
@@ -7991,6 +7992,7 @@ dependencies = [
  "tokio",
  "tune-core",
  "tune-link",
+ "tune-windows-metrics",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -8087,6 +8089,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "tune-windows-metrics"
+version = "0.7.0-rc.1"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
