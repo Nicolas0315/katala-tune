@@ -456,6 +456,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     #[cfg(windows)]
+    if args == ["fleet-light-network"] {
+        fleet_light_win::network::report();
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
     if args == ["fleet-light-health"] {
         fleet_light_win::report();
         return ExitCode::SUCCESS;
