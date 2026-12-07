@@ -46,19 +46,19 @@ pub fn locale_worker() -> std::process::ExitCode {
 }
 
 #[allow(unsafe_code)]
-fn provider_locale() -> Option<u32> {
+fn configure_provider_locale() -> Option<()> {
     use std::{os::windows::process::CommandExt, process::Command};
     // The SSH launcher may already have a UTF-8 console. Only thread-local
     // language selection is needed in that case.
     if unsafe { GetConsoleOutputCP() } == 65001 {
-        return Some(u32::from(unsafe { SetThreadUILanguage(0) })).filter(|&id| id != 0);
+        return (unsafe { SetThreadUILanguage(0) } != 0).then_some(());
     }
     let output = Command::new(std::env::current_exe().ok()?).arg("logs-locale").creation_flags(0x0800_0000).output().ok()?;
     if !output.status.success() {
         return None;
     }
     let locale: u16 = std::str::from_utf8(&output.stdout).ok()?.trim().parse().ok()?;
-    (locale != 0).then_some(u32::from(locale))
+    (locale != 0 && unsafe { SetThreadUILanguage(locale) } != 0).then_some(())
 }
 
 fn terminated(buffer: &[u16], used: usize) -> Option<&[u16]> {
@@ -73,7 +73,7 @@ fn error(code: u32) -> &'static str {
 }
 #[derive(Default)]
 pub(super) struct Windows {
-    locale: Option<u32>,
+    locale_ready: bool,
     publishers: HashMap<String, Option<Handle>>,
 }
 #[allow(unsafe_code)]
@@ -100,7 +100,9 @@ impl Windows {
         let entry = self.publishers.entry(provider.to_owned()).or_insert_with(|| {
             let id = wide(provider);
             // SAFETY: id is NUL-terminated and EvtClose owns the returned handle.
-            let h = unsafe { EvtOpenPublisherMetadata(0, id.as_ptr(), ptr::null(), self.locale?, 0) };
+            // EventLogReader requests locale zero so the provider can fall back
+            // to an available message resource on the configured thread.
+            let h = unsafe { EvtOpenPublisherMetadata(0, id.as_ptr(), ptr::null(), 0, 0) };
             (h != 0).then(|| Handle(h))
         });
         let metadata = entry.as_ref()?;
@@ -125,8 +127,9 @@ impl Windows {
 #[allow(unsafe_code)]
 impl EventLog for Windows {
     fn query(&mut self, channel: &str, filter: &str, newest: bool, limit: usize) -> Result<Vec<Event>, &'static str> {
-        if channel != "Security" && self.locale.is_none() {
-            self.locale = Some(provider_locale().ok_or("event-log-render-failed")?);
+        if channel != "Security" && !self.locale_ready {
+            configure_provider_locale().ok_or("event-log-render-failed")?;
+            self.locale_ready = true;
         }
         let name = wide(channel);
         let xpath = wide(filter);
