@@ -141,7 +141,7 @@ async fn future_receipts_do_not_suppress_either_monitor_or_supply_dashboard_valu
     let (engine, _live, dir) = fixture();
     hub(&engine);
     let now = now_ms();
-    let settings = Settings { enabled: true, hub: Some("a".into()) };
+    let settings = Settings { enabled: true, hub: Some("a".into()), targets: None };
     for (offset, collect) in [(1, true), (0, false), (-HUB_STALE_MS, false), (-HUB_STALE_MS - 1, true)] {
         engine.with_db(|d| d.set_meta("hubPull", &json!({"ok":true,"at":now+offset,"fresh":true,"snapshot_fresh":true}))).unwrap();
         assert_eq!(engine.with_db(|d| Ok(should_collect(d, now))).unwrap(), collect);
