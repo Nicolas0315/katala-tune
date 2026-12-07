@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 use serde_json::{Value, json};
-use tune_core::hygiene::{analyze, matrix, normalize, path_status, script, strip_url};
+use tune_core::hygiene::{analyze, matrix, normalize, options, path_status, strip_url};
 
 struct Rng(u64);
 impl Rng {
@@ -171,21 +171,8 @@ fn hygiene_matches_js() {
     check("pathStatus", &rows, &js, &rs_ps);
     let rs_mx: Vec<Value> = matrices.iter().map(|m| json!(matrix(m.as_array().unwrap()))).collect();
     check("matrix", &matrices, &js, &rs_mx);
-    // script は、埋め込んだ辞書が同じで、それ以外の行が変わっていないこと
-    let opts_line =
-        |s: &str| s.lines().find(|l| l.starts_with("KT_OPTS = ")).map(|l| serde_json::from_str::<Value>(l.trim_start_matches("KT_OPTS = ")).unwrap()).unwrap();
-    let rs_sc: Vec<Value> = scripts.iter().map(|o| opts_line(&script(o))).collect();
-    let js_sc: Vec<Value> = js["script"].as_array().unwrap().iter().map(|s| opts_line(s.as_str().unwrap())).collect();
-    for (a, b) in js_sc.iter().zip(&rs_sc) {
-        assert!(same(a, b), "script: {a} と {b}");
-    }
-    for s in &scripts {
-        assert_eq!(
-            script(s).replace(&format!("KT_OPTS = {}", opts_line(&script(s))), "KT_OPTS = {}").split('\n').count(),
-            tune_core::hygiene::PROBE.split('\n').count()
-        );
-    }
-
+    let expected: Vec<_> = scripts.iter().map(options).collect();
+    assert!(same(&json!(expected), &js["script"]));
     // 内容を持ち込んだ入力でも、出力に残らない
     assert!(!normalized.iter().any(|a| a.to_string().contains("must-not-appear")));
     assert!(!normalized.iter().any(|a| a.to_string().contains("tok@") || a.to_string().contains("usr:pw")));
