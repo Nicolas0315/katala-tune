@@ -1,8 +1,9 @@
 //! Native host, load, memory and CPU utilization sections of the macOS snapshot.
 use super::{MAC_PROBE, run};
-use crate::sample_mac::{memory, py_round, snapshot_cpu_busy, sysctl};
+use crate::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl};
 use serde_json::{Value, json};
 use std::{
+    path::Path,
     process::ExitCode,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -26,6 +27,43 @@ fn page_gib(vm: &str, key: &str, page: Option<u64>) -> Option<Value> {
         .find(|(label, _)| label.trim_matches('"') == key)
         .and_then(|(_, s)| s.trim().trim_end_matches('.').parse::<u64>().ok());
     count.zip(page).map(|(count, page)| py_round(count as f64 * page as f64 / 1024_f64.powi(3), 2))
+}
+
+fn disk_report(total: u64, raw: u64, important: Option<u64>) -> Result<Value, String> {
+    if total == 0 {
+        return Err("Mac snapshot volume has no reported capacity".into());
+    }
+    let effective = important.filter(|n| *n > 0).unwrap_or(raw);
+    let gib = 1024_f64.powi(3);
+    Ok(json!([{"mount":"/","total_gb":py_int(total as f64/gib),"raw_free_gb":py_int(raw as f64/gib),
+        "free_gb":py_int(effective as f64/gib),"free_pct":py_round(effective as f64/total as f64*100.0,1)}]))
+}
+
+async fn disk() -> Result<Value, String> {
+    let mount = if Path::new("/System/Volumes/Data").exists() { "/System/Volumes/Data" } else { "/" };
+    let (total, raw) = tune_volume::capacity(Path::new(mount)).map_err(|_| "Mac snapshot volume unavailable")?;
+    // Isolate Foundation so a slow filesystem query can be terminated at the legacy deadline.
+    let important = if let Ok(binary) = std::env::current_exe() {
+        let r = run(binary, &["snapshot-important-capacity", mount], None, Duration::from_secs(10)).await;
+        r.ok.then(|| r.out.trim().parse::<u64>().ok()).flatten()
+    } else {
+        None
+    };
+    disk_report(total, raw, important)
+}
+
+pub(crate) fn important_capacity(args: &[String]) -> ExitCode {
+    let [path] = args else { return ExitCode::from(2) };
+    if !matches!(path.as_str(), "/" | "/System/Volumes/Data") {
+        return ExitCode::from(2);
+    }
+    match tune_volume::important_available(Path::new(path)) {
+        Some(bytes) => {
+            println!("{bytes}");
+            ExitCode::SUCCESS
+        }
+        None => ExitCode::FAILURE,
+    }
 }
 
 async fn system() -> (Value, Value, Value) {
@@ -58,7 +96,8 @@ pub(super) async fn snapshot(benchmark: bool, network: bool) -> Result<Value, St
     if !network {
         args.push("nonet");
     }
-    let (cpu, legacy, (host, load, memory)) = tokio::join!(snapshot_cpu_busy(), run("/usr/bin/env", &args, Some(MAC_PROBE.as_bytes()), limit), system());
+    let (cpu, legacy, (host, load, memory), disk) =
+        tokio::join!(snapshot_cpu_busy(), run("/usr/bin/env", &args, Some(MAC_PROBE.as_bytes()), limit), system(), disk());
     if !legacy.ok {
         return Err(if legacy.err.contains("秒で打ち切った") { "Mac snapshot timed out" } else { "Mac snapshot collection failed" }.into());
     }
@@ -69,6 +108,7 @@ pub(super) async fn snapshot(benchmark: bool, network: bool) -> Result<Value, St
         || !report["load"].is_null()
         || !report["memory"].is_null()
         || report.get("cpu_busy").is_some()
+        || report.get("disk").is_some()
     {
         return Err("unexpected Mac snapshot sections".into());
     }
@@ -83,12 +123,13 @@ pub(super) async fn snapshot(benchmark: bool, network: bool) -> Result<Value, St
             object.remove("benchmark_skipped");
         }
     }
+    report["disk"] = disk?;
     report["cpu_busy"] = cpu;
     report["host"] = host;
     report["load"] = load;
     report["memory"] = memory;
     report["elapsed_s"] = py_round(started.elapsed().as_secs_f64(), 1);
-    report["section_implementations"] = json!({"host":"rust","load":"rust","memory":"rust","cpu_busy":"rust"});
+    report["section_implementations"] = json!({"host":"rust","load":"rust","memory":"rust","cpu_busy":"rust","disk":"rust"});
     Ok(report)
 }
 
@@ -112,6 +153,18 @@ pub(crate) fn main(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disk_effective_and_raw_space_remain_distinct() {
+        let gib = 1 << 30;
+        let raw = disk_report(8 * gib, 2 * gib, None).unwrap();
+        assert_eq!(raw[0]["free_pct"], 25.0);
+        assert_eq!(raw, disk_report(8 * gib, 2 * gib, Some(0)).unwrap());
+        assert_eq!(disk_report(8 * gib, 0, None).unwrap()[0]["free_gb"], 0);
+        let effective = disk_report(8 * gib, 2 * gib, Some(5 * gib)).unwrap();
+        assert_eq!(effective[0], json!({"mount":"/","total_gb":8,"raw_free_gb":2,"free_gb":5,"free_pct":62.5}));
+        assert!(disk_report(0, 0, None).is_err());
+    }
+
     #[test]
     fn absent_or_invalid_page_counters_are_missing_while_measured_zero_is_retained() {
         assert_eq!(page_gib("Pages free: 0.", "Pages free", Some(4096)), Some(json!(0.0)));

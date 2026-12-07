@@ -43,14 +43,15 @@ struct Out {
     err: String,
 }
 
-async fn run(cmd: &str, args: &[&str], input: Option<&[u8]>, limit: Duration) -> Out {
+async fn run(cmd: impl AsRef<std::ffi::OsStr>, args: &[&str], input: Option<&[u8]>, limit: Duration) -> Out {
+    let cmd = cmd.as_ref();
     let mut c = Command::new(cmd);
     c.args(args).env("PATH", path_env()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let mut child = match c.spawn() {
         Ok(ch) => ch,
-        Err(e) => return Out { ok: false, out: String::new(), err: format!("{cmd} を起動できない: {e}") },
+        Err(e) => return Out { ok: false, out: String::new(), err: format!("{} を起動できない: {e}", cmd.to_string_lossy()) },
     };
     let mut stdin = child.stdin.take();
     let input = input.map(<[u8]>::to_vec).unwrap_or_default();
