@@ -43,9 +43,17 @@ fn run() -> Result<i32, Failure> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).expect("workspace root");
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let runtime = runtime_shaders();
+    let tmp = tempfile::tempdir()?;
+    let reservation = tmp.path().join("synthetic-collection.lock");
+    fs::File::create_new(&reservation)?;
     let tests = |extra: &[&str]| -> io::Result<i32> {
         let args = ["--locked", "--release", "--package", "tune-gpui"].into_iter().chain(extra.iter().copied());
-        Ok(cargo_command(cargo.clone(), "test".into(), args.map(Into::into), runtime).current_dir(root).status()?.code().unwrap_or(1))
+        Ok(cargo_command(cargo.clone(), "test".into(), args.map(Into::into), runtime)
+            .current_dir(root)
+            .env("TUNE_TEST_COLLECTION_LOCK", &reservation)
+            .status()?
+            .code()
+            .unwrap_or(1))
     };
     let status = tests(&[])?;
     if status != 0 {
@@ -56,7 +64,6 @@ fn run() -> Result<i32, Failure> {
         return Ok(status.code().unwrap_or(1));
     }
     let bin = bin?;
-    let tmp = tempfile::tempdir()?;
     let config = tmp.path().join("nodes.json");
     let mut fixture: Value = serde_json::from_slice(&fs::read(root.join("config/nodes.example.json"))?).map_err(io::Error::from)?;
     let nodes = fixture["nodes"].as_array_mut().ok_or_else(|| io::Error::other("invalid example ledger"))?;

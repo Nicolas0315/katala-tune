@@ -310,7 +310,7 @@ fn collection_owner_rejects_independent_gui_admission() {
 #[ignore = "run alone: the passive parent must never share another unit test's process-static reservation"]
 fn passive_host_does_not_reserve_collection() {
     if std::env::var_os("TUNE_COLLECTION_CONTENDER").is_some() {
-        tune_core::gui_collection::ensure_gui_collection_owner()
+        test_collection_owner()
             .expect("passive parent must leave collection unreserved; unexpected external ownership is not taken over");
         return;
     }
