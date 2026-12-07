@@ -19,6 +19,15 @@ fn load() -> Option<[Value; 3]> {
     (count == 3).then(|| averages.map(|n| py_round(n, 2)))
 }
 
+fn page_gib(vm: &str, key: &str, page: Option<u64>) -> Option<Value> {
+    let count = vm
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(label, _)| label.trim_matches('"') == key)
+        .and_then(|(_, s)| s.trim().trim_end_matches('.').parse::<u64>().ok());
+    count.zip(page).map(|(count, page)| py_round(count as f64 * page as f64 / 1024_f64.powi(3), 2))
+}
+
 async fn system() -> (Value, Value, Value) {
     let (os, model, cpu, boot, vm) = tokio::join!(
         text("/usr/bin/sw_vers", &["-productVersion"]),
@@ -32,22 +41,13 @@ async fn system() -> (Value, Value, Value) {
     let host = json!({"hostname":gethostname::gethostname().to_string_lossy(),"os":format!("macOS {os}"),"model":model,"cpu":cpu,
         "cores":sysctl::<i32>("hw.ncpu").unwrap_or_default(),"p_cores":sysctl::<i32>("hw.perflevel0.logicalcpu").unwrap_or_default(),
         "e_cores":sysctl::<i32>("hw.perflevel1.logicalcpu").unwrap_or_default(),"uptime_h":boot_secs.zip(now).map(|(b,n)| py_round((n-b as f64)/3600.0,1))});
-    let page = sysctl::<u64>("hw.pagesize").unwrap_or(16384) as f64;
+    let page = sysctl::<u64>("hw.pagesize").filter(|n| *n > 0);
     let gib = 1024_f64.powi(3);
-    let pages = |key| {
-        let count = vm
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .find(|(label, _)| label.trim_matches('"') == key)
-            .and_then(|(_, s)| s.trim().trim_end_matches('.').parse::<u64>().ok())
-            .unwrap_or(0);
-        py_round(count as f64 * page / gib, 2)
-    };
     let live = memory();
-    let mem = json!({"total_gb":py_round(sysctl::<u64>("hw.memsize").unwrap_or_default() as f64/gib,1),
-        "free_gb":pages("Pages free"),"wired_gb":pages("Pages wired down"),"compressed_gb":pages("Pages occupied by compressor"),
+    let mem = json!({"total_gb":sysctl::<u64>("hw.memsize").map(|n| py_round(n as f64/gib,1)),
+        "free_gb":page_gib(&vm,"Pages free",page),"wired_gb":page_gib(&vm,"Pages wired down",page),"compressed_gb":page_gib(&vm,"Pages occupied by compressor",page),
         "available_pct":live["used_pct"].as_f64().map(|v|100.0-v),"pressure":live["pressure"].as_str().unwrap_or("unknown"),
-        "swap_used_gb":live["swap_used_gb"].as_f64().unwrap_or(0.0),"swap_total_gb":live["swap_total_gb"].as_f64().unwrap_or(0.0)});
+        "swap_used_gb":live["swap_used_gb"],"swap_total_gb":live["swap_total_gb"]});
     (host, json!(load()), mem)
 }
 
@@ -90,5 +90,17 @@ pub(crate) fn main(args: &[String]) -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn absent_or_invalid_page_counters_are_missing_while_measured_zero_is_retained() {
+        assert_eq!(page_gib("Pages free: 0.", "Pages free", Some(4096)), Some(json!(0.0)));
+        assert_eq!(page_gib("Pages free: 0.", "Pages wired down", Some(4096)), None);
+        assert_eq!(page_gib("Pages free: invalid", "Pages free", Some(4096)), None);
+        assert_eq!(page_gib("Pages free: 0.", "Pages free", None), None);
     }
 }

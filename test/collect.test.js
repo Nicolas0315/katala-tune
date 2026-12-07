@@ -233,3 +233,19 @@ for flags in [[],['--skip-benchmark','nonet']]:
   assert.equal(disabled.bench,null);
   assert.ok(!('netsec' in disabled));
 });
+
+test('Mac memory collector preserves a measured zero and marks absent sources missing', (t) => {
+  const { spawnSync } = require('node:child_process');
+  const py = process.platform === 'win32' ? 'python' : 'python3';
+  if (spawnSync(py, ['--version']).status !== 0) return t.skip('Python fixture unavailable');
+  const p = spawnSync(py, ['-c', `import json,sys
+sys.path.insert(0,'probes')
+import mac_probe as m
+m.sysctl=lambda key:'4096' if key=='hw.pagesize' else ''
+m.run=lambda *args,**kwargs:'Pages free: 0.'
+print(json.dumps(m.memory()))`], {encoding:'utf8',windowsHide:true});
+  assert.equal(p.status,0,p.stderr);
+  const row=JSON.parse(p.stdout);
+  assert.equal(row.free_gb,0);
+  for (const key of ['wired_gb','compressed_gb','swap_used_gb','swap_total_gb','total_gb','available_pct']) assert.equal(row[key],null,key);
+});
