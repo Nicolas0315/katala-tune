@@ -280,7 +280,7 @@ fn mac_exchange(result: RunResult, auth: bool) -> RunResult {
                             )
                         );
                 }
-                source["cursor"].as_str().is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n.to_string() == s))
+                source["cursor"].as_str().is_some_and(|s| s.parse::<u64>().is_ok_and(|n| n <= 9_007_199_254_740_991 && n.to_string() == s))
                     && source["dropped"].is_u64()
                     && (*key != "mac_kernel" || source["events"].is_u64())
                     && source["rows"].as_array().is_some_and(|rows| {
@@ -761,6 +761,20 @@ mod tests {
         let b = fingerprint("win_system", p.as_ref(), e.as_ref(), "The device \\Device\\Harddisk2\\DR2 has a bad block at 0xAB in C:\\Users\\b\\y.txt");
         assert_eq!(a, b);
         assert_eq!(a.len(), 16);
+    }
+
+    #[test]
+    fn remote_mac_cursor_must_round_trip_through_next_request() {
+        let payload = |cursor| RunResult {
+            code: Some(0),
+            out: json!({"schema":"katala_mac_logs.v1","implementation":"rust","probe":"mac_logs","sources":{
+                "mac_diag":{"cursor":cursor,"rows":[],"dropped":0},"mac_kernel":{"cursor":"1","rows":[],"dropped":0,"events":0}
+            }})
+            .to_string(),
+            err: String::new(),
+        };
+        assert_eq!(mac_exchange(payload("9007199254740991"), false).code, Some(0));
+        assert_eq!(mac_exchange(payload("9007199254740992"), false).err, "mac_log_collection_failed");
     }
 
     #[test]
