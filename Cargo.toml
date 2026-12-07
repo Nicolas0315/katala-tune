@@ -23,6 +23,7 @@ rust-version = "1.90"
 publish = false
 
 [workspace.dependencies]
+tune-agent = { path = "crates/tune-agent" }
 tune-core = { path = "crates/tune-core" }
 tune-volume = { path = "crates/tune-volume" }
 tune-link = { path = "crates/tune-link" }

@@ -7,7 +7,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-tree = ast.parse((ROOT / "probes/live_mac.py").read_text(encoding="utf-8"))
+tree = ast.parse((ROOT / "test/fixtures/live_mac.py").read_text(encoding="utf-8"))
 nodes = [n for n in tree.body if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in ("Disk", "disk_rate", "main", "init")]
 ns = {"C": C, "math": math}
 exec(compile(ast.Module(body=nodes, type_ignores=[]), "live_mac_disk", "exec"), ns)

@@ -1,4 +1,4 @@
-//! macOS のネイティブのサンプラー（`tune-agent sample`）と probes/live_mac.py を同じ機体で同時に動かし、
+//! macOS のネイティブのサンプラー（`tune-agent sample`）と test/fixtures/live_mac.py を同じ機体で同時に動かし、
 //! 行の形と値を突き合わせる。同じ時刻の同じ OS の統計なので、変わらない値（コア数・メモリ量・スワップの総量・
 //! 圧迫の段階・欄の有無）は一致し、動く値（CPU・メモリの使用率・プロセス数）は近い範囲に収まる。
 #![cfg(target_os = "macos")]
@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../probes/live_mac.py");
+const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/fixtures/live_mac.py");
 const ARGS: [&str; 3] = ["interval=0.5", "procs=1", "count=8"];
 
 fn lines(out: &[u8]) -> Vec<Value> {
