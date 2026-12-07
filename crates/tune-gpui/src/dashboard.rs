@@ -20,10 +20,11 @@ pub fn load_saved(engine: &Engine, minutes: i64) -> Result<DashboardView, String
     if let Some(error) = engine.config_error() {
         return Err(error);
     }
-    let ledger: Vec<_> = cfg.nodes.iter().map(tune_core::nodes::Node::public).collect();
-    let observations = model::build(&ledger, &engine.last()?);
+    let ledger: Vec<_> = cfg.nodes.iter().take(200).map(tune_core::nodes::Node::public).collect();
+    let last = engine.last()?;
+    let observations = model::build(&ledger, &last);
     let schedule = engine.checked_schedule()?;
-    let mut saved = tune_core::monitor::dashboard(engine, None, minutes)?;
+    let mut saved = tune_core::monitor::dashboard_with_observations(engine, None, minutes, &cfg, &last)?;
     saved["schedule"] = schedule;
     let rows = match saved["nodes"].take() {
         Value::Array(rows) => rows,
@@ -31,7 +32,7 @@ pub fn load_saved(engine: &Engine, minutes: i64) -> Result<DashboardView, String
     };
     let total_nodes = rows.len();
     // Only the displayed node set is bounded; core reads and series are intact.
-    let nodes = rows.into_iter().zip(observations).take(200).map(|(saved, observation)| DashboardNode { saved, observation }).collect();
+    let nodes = rows.into_iter().zip(observations).map(|(saved, observation)| DashboardNode { saved, observation }).collect();
     Ok(DashboardView { saved, nodes, total_nodes })
 }
 
@@ -134,6 +135,19 @@ fn series_chart(node: &DashboardNode, key: &str, label: &str, color: Hsla, since
     div().flex_1().min_w(px(100.)).child(div().text_xs().text_color(color).child(label.to_owned())).child(chart)
 }
 
+fn analysis_status(node: &NodeView, now: i64) -> String {
+    let observation = match &node.health {
+        model::Health::Excluded(reason) => format!("運用対象外 · {reason}"),
+        model::Health::Failed(reason) => format!("直近分析失敗 · {reason}"),
+        model::Health::Unobserved => "詳細分析は未観測".into(),
+        model::Health::Scored(score) => format!("保存分析スコア {score}"),
+    };
+    match node.observation_time(now) {
+        Some(time) => format!("{observation} · {time}"),
+        None => observation,
+    }
+}
+
 pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bool) -> gpui::Div {
     let saved = &view.saved;
     let mut body = div().flex().flex_col().gap_4().p_5().child(div().text_sm().child(format!("{}台 · 過去{}分", view.nodes.len(), text(&saved["minutes"]))));
@@ -149,15 +163,6 @@ pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bo
     for node in &view.nodes {
         let brief = live.brief(&node.observation.id);
         let current = current_values(node, brief.as_ref(), now);
-        let observation = match &node.observation.health {
-            model::Health::Excluded(reason) => format!("運用対象外 · {reason}"),
-            model::Health::Failed(reason) => format!("直近分析失敗 · {reason}"),
-            model::Health::Unobserved => "詳細分析は未観測".into(),
-            model::Health::Scored(score) => format!(
-                "保存分析スコア {score} · {}",
-                if node.observation.at_ms.is_some_and(|t| now.saturating_sub(t) > 7_200_000) { "古い分析（2時間超）" } else { "保存済み分析" }
-            ),
-        };
         let mut saved_time = format!("保存時刻 {}", crate::panels::time(&current.saved["minute"]));
         if let Some(future) = current.future_minute {
             let warning = format!("保存時刻異常（未来） {}", crate::panels::time(&future.into()));
@@ -178,7 +183,7 @@ pub fn render_dashboard(view: &DashboardView, live: &Live, now: i64, details: bo
             .flex_col()
             .gap_2()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{} · {}", node.observation.id, node.observation.os)))
-            .child(div().text_sm().text_color(palette::muted()).child(observation))
+            .child(div().text_sm().text_color(palette::muted()).child(analysis_status(&node.observation, now)))
             .child(div().text_xs().text_color(palette::muted()).child(format!(
                 "{} · 値の時刻 {} · 保存元 {} · {}",
                 current.source,
@@ -378,6 +383,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
         }
+    }
+
+    #[test]
+    fn dashboard_keeps_saved_scores_with_their_node_ids() {
+        let f = Fixture::new(json!([{"id":"first","os":"macos"},{"id":"second","os":"windows"}]));
+        let mut cfg = f.engine.config();
+        cfg.nodes.reverse();
+        let last = [json!({"node_id":"first","score":12}), json!({"node_id":"second","score":95})];
+        let saved = tune_core::monitor::dashboard_with_observations(&f.engine, None, 60, &cfg, &last).unwrap();
+        assert_eq!(saved["nodes"][0]["id"], "second");
+        assert_eq!(saved["nodes"][0]["last"]["score"], 95);
+        assert_eq!(saved["nodes"][1]["id"], "first");
+        assert_eq!(saved["nodes"][1]["last"]["score"], 12);
+    }
+
+    #[test]
+    fn analysis_labels_identify_future_and_missing_times() {
+        let ledger = [json!({"id":"example","os":"macos"})];
+        let status = |result| analysis_status(&model::build(&ledger, &[result])[0], 1000);
+        assert_eq!(status(json!({"node_id":"example","ok":true,"score":93,"at":1001})), "保存分析スコア 93 · 観測時刻が未来");
+        assert_eq!(status(json!({"node_id":"example","ok":false,"error":"offline"})), "直近分析失敗 · offline · 失敗時刻不明");
     }
 
     // Catches compressing sparse timestamps into equally-spaced bars or
