@@ -1,7 +1,9 @@
 //! The read-only sampler embedded by the desktop applications and the standalone agent.
 mod sample;
 #[cfg(target_os = "macos")]
-pub mod sample_mac;
+mod sample_mac;
+#[cfg(target_os = "macos")]
+pub use sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sysctl_u64};
 #[cfg(windows)]
 mod sample_win;
 

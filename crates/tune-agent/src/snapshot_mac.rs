@@ -6,7 +6,7 @@ use std::{
     process::ExitCode,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tune_agent::sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sysctl_u64};
+use tune_agent::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sysctl_u64};
 
 async fn text(cmd: &str, args: &[&str]) -> String {
     run(cmd, args, None, Duration::from_secs(8)).await.out.trim().to_owned()
