@@ -188,6 +188,43 @@ fn merge_logons(main: RunResult, logons: RunResult) -> RunResult {
     RunResult { out: data.to_string(), ..main }
 }
 
+// A cursor may advance only together with a complete native report. Malformed
+// output is never copied into a cursor error (it can contain raw event text).
+fn checked_windows_report(result: RunResult, security: bool) -> RunResult {
+    if result.code != Some(0) {
+        return result;
+    }
+    let (probe, names): (_, &[&str]) =
+        if security { ("win_logons", &["win_security"]) } else { ("win_logs", &["win_system", "win_application", "neonmonitor"]) };
+    let valid = serde_json::from_str::<Value>(&result.out).ok().is_some_and(|report| {
+        let Some(sources) = report["sources"].as_object() else { return false };
+        report["probe"] == probe
+            && report["implementation"] == "rust"
+            && sources.len() == names.len()
+            && names.iter().all(|name| sources.get(*name).is_some_and(|source| valid_windows_log_source(source, security)))
+    });
+    if valid { result } else { RunResult { code: None, out: String::new(), err: "Invalid Windows log report".into() } }
+}
+
+fn valid_windows_log_source(source: &Value, security: bool) -> bool {
+    if let Some(error) = source.get("error") {
+        return matches!(error.as_str(), Some("no-permission" | "event-log-read-failed" | "event-log-render-failed" | "neon-read-failed"));
+    }
+    let Some(cursor) = source["cursor"].as_str() else { return false };
+    let Some(rows) = source["rows"].as_array() else { return false };
+    let (record, stamp) = cursor.split_once(':').map_or((cursor, None), |(r, t)| (r, Some(t)));
+    let decimal = |s: &str| s.parse::<i64>().is_ok_and(|n| (!security || n >= 0) && s == n.to_string());
+    let valid_row = |r: &Value| {
+        r["uid"].as_str().is_some_and(|s| !s.is_empty())
+            && r["ts"].as_i64().is_some_and(|ts| ts != 0)
+            && r["message"].is_string()
+            && matches!(r["level"].as_str(), Some("critical" | "error" | "warn" | "info"))
+            && r["provider"].is_string()
+            && (r["event_id"].is_null() || r["event_id"].is_string())
+    };
+    decimal(record) && stamp.is_none_or(|s| security && decimal(s)) && source["dropped"].is_u64() && rows.iter().all(valid_row)
+}
+
 async fn native_windows(node: &Node, args: Vec<String>) -> RunResult {
     let mut command = if node.local {
         let mut command = tokio::process::Command::new(crate::live::local_native_command());
@@ -212,7 +249,7 @@ async fn native_windows(node: &Node, args: Vec<String>) -> RunResult {
         command
     };
     command.kill_on_drop(true);
-    transport::run(command, &[], Duration::from_secs(90)).await
+    checked_windows_report(transport::run(command, &[], Duration::from_secs(90)).await, args[0] == "logs-logons")
 }
 
 // Validate the complete projected report before any cursor/rows reach SQLite.

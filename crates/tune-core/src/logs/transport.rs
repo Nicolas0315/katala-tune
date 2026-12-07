@@ -427,7 +427,7 @@ mod tests {
             .collect();
         let node = crate::nodes::Node::from_value(&json!({"id":"example-node","alias":"example-node","os":"windows","network":false}), "no-such-host");
         let srcs = ["win_system", "win_application", "neonmonitor"];
-        let valid = json!({"sources": srcs.iter().map(|s| ((*s).to_owned(), json!({"cursor":"10","rows":[]}))).collect::<serde_json::Map<_,_>>()});
+        let valid = json!({"implementation":"rust","probe":"win_logs","sources": srcs.iter().map(|s| ((*s).to_owned(), json!({"cursor":"10","rows":[],"dropped":0}))).collect::<serde_json::Map<_,_>>()});
         let mut results = Vec::new();
         let mut security = Vec::new();
         for c in cases["results"].as_array().unwrap() {
@@ -435,7 +435,7 @@ mod tests {
             for s in srcs {
                 db.with(|d| d.cursor_ok(&node.id, s, Some(&json!("5")), 0, &json!(0), None)).unwrap();
             }
-            let summary = logs::ingest_result(&db, &node, &srcs, fixture_result(c, &valid));
+            let summary = logs::ingest_result(&db, &node, &srcs, logs::checked_windows_report(fixture_result(c, &valid), false));
             let state: serde_json::Map<String, Value> = srcs
                 .iter()
                 .map(|s| {
@@ -444,7 +444,10 @@ mod tests {
                 })
                 .collect();
             results.push(json!({"error":summary.get("error").unwrap_or(&Value::Null),"state":state}));
-            let r = fixture_result(c, &json!({"sources":{"win_security":{"cursor":"9","rows":[]}}}));
+            let r = logs::checked_windows_report(
+                fixture_result(c, &json!({"probe":"win_logons","implementation":"rust","sources":{"win_security":{"cursor":"9","rows":[],"dropped":0}}})),
+                true,
+            );
             let main = RunResult { code: Some(0), out: valid.to_string(), err: String::new() };
             let merged = logs::merge_logons(main, r);
             let data = crate::collect::last_json_line(&merged.out).unwrap();
