@@ -20,7 +20,7 @@ const DAY = 86400e3;
 
 // probes の Python の関数を、架空の入力で呼ぶ（機体には何もしない）
 function py(file, code) {
-  const src = `import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location("m", ${JSON.stringify(path.join(PROBES, file))})\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n${code}`;
+  const src = `import importlib.util, json, sys\nspec = importlib.util.spec_from_file_location("m", ${JSON.stringify(file === 'mac_logs.py' ? path.join(__dirname, 'fixtures/reference/mac_logs.py') : path.join(PROBES, file))})\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)\n${code}`;
   const r = spawnSync(PY, ['-c', src], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(r.stdout);
@@ -157,7 +157,7 @@ test('台帳の "network": false で止める（ログインの記録も集め�
   assert.deepEqual(logs.sourcesOf({ os: 'windows' }), ['win_system', 'win_application', 'neonmonitor', 'win_security']);
   assert.deepEqual(logs.sourcesOf({ os: 'windows', shared: true }), ['win_system', 'win_application', 'neonmonitor']);
   assert.deepEqual(logs.sourcesOf({ os: 'windows', shared: true, network_logins: true }), ['win_system', 'win_application', 'neonmonitor', 'win_security']);
-  const src = fs.readFileSync(path.join(PROBES, 'mac_logs.py'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, 'fixtures/reference/mac_logs.py'), 'utf8');
   assert.match(src, /"nonet" not in sys\.argv/);
   assert.match(fs.readFileSync(path.join(PROBES, 'win_probe.ps1'), 'utf8'), /param\(\[switch\]\$NoNetwork,\s*\[switch\]\$ObserveWsl\)/);
   // 調査スクリプトへの印は benchmark とは別に渡す（lib/collect.js）

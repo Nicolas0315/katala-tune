@@ -187,7 +187,7 @@ Codex の `codex.tool_result` には引数と出力の断片が入るが、受�
 - 問題: カーネルの同じエラーが1回に数万件出て、1回300件の上限で切ると、取り込めるのは最新の300件（ほぼ全部が同じエラー）だけになった。本物の異常は洪水の背後で捨てられ、捨てた数は `dropped` に積むだけで、署名の件数（`log_signatures.total`）も洪水の判定（24時間で200件）も「取り込めた分」しか数えないので、実際より桁違いに小さく見えた
 - 対応: probe が、同じ鍵（小文字にして GUID・`0x…`・パス・引用符の中身・数字を伏せたもの。`lib/logs.js` の `fingerprint` と同じ伏せ方）の行を、**代表1行（最初の uid・本文）＋ `count`（実際の件数）＋ 最後に出た時刻**にまとめてから、新しい順に300行の上限を掛ける。上限で切った行が持っていた件数は `dropped` に数える（行数ではなく実際の件数）。`events` に、その回に見た件数の総数を入れる
 - DB: `logs.occurrences`（既定 1）に件数を持つ。署名の合計・洪水の判定・7日の集計・画面の同種ログは `sum(occurrences)`。既存の行は 1 件として数える（古い分は過小のまま）。列は開くときに足す（`lib/db.js`・`db/mod.rs`）
-- 鍵は `lib/logs.js` の `redact` → `fingerprint` と同じ手順で作る（秘密らしい値を伏せる → 1,000 文字で切る → 小文字 → GUID・16進・パス・引用符・数字・空白を伏せる → 400 文字で切る）。`token=alpha` と `token=beta` のように値だけが違う行や、400 文字目以降だけが違う行を別の組にすると、保存側では同じ指紋になるのに300行の枠を使い切るため。`mac_logs.py` は同じ規則を移してあり、`win_logs.ps1` の `Norm` も同じ 7 つの伏せ字と 6 つの正規化を同じ順で持つ。`test/log-resilience.test.js` が、同じ入力（秘密らしい値だけが違う・400 文字目以降だけが違う・数字や GUID だけが違う）で3者の組み分けが一致することを確かめる（`mac_logs.py` は実行、`win_logs.ps1` は文面から手順を取り出して JS で再現。PowerShell 自体は実行しない）
+- 鍵は `lib/logs.js` の `redact` → `fingerprint` と同じ手順で作る（秘密らしい値を伏せる → 1,000 文字で切る → 小文字 → GUID・16進・パス・引用符・数字・空白を伏せる → 400 文字で切る）。`token=alpha` と `token=beta` のように値だけが違う行や、400 文字目以降だけが違う行を別の組にすると、保存側では同じ指紋になるのに300行の枠を使い切るため。Mac の Rust 収集は保存側の伏せ字・正規化を端末内で共用し、`win_logs.ps1` の `Norm` も同じ 7 つの伏せ字と 6 つの正規化を同じ順で持つ。`test/log-resilience.test.js` が、同じ入力（秘密らしい値だけが違う・400 文字目以降だけが違う・数字や GUID だけが違う）で3者の組み分けが一致することを確かめる（旧 Mac Python の比較用 fixture は実行、`win_logs.ps1` は文面から手順を取り出して JS で再現。PowerShell 自体は実行しない）
 - PowerShell の正規表現は `\b`・`\s` が Unicode 対応なので、ASCII の範囲外（日本語の直後の `token=` など）では JS と分け方が違いうる。細かく分かれる側に倒れるだけで件数の合計は変わらない。`win_logs.ps1` の字下げ・コメント省略は旧コマンド行転送の名残で、現在は本体を SSH の標準入力へ渡す
 - 秘密らしい値を増やさない: 持ち出す本文は代表の1件だけ。繰り返しの本文は捨てる。代表行には従来どおり `redact` を掛ける
 - まとめない取り込み元: `mac_diag`（ファイル1つが1件）・`mac_auth` / `win_security`（1試行1件で、送り元ごとの件数が意味を持つ）・`neonmonitor`（行が少ない）。これらは従来どおり行数で300までで、溢れた分は `dropped` に数える
@@ -263,3 +263,5 @@ System/Application/NeonMonitor と Security は同じ固定 `win_logs_bootstrap.
 JS/Rust のログ専用runnerは、90秒以内のstdin送信完了・子のexit 0・stdout/stderr両方のEOFを要求する。stdoutは4MiB、stderrは64KiBを上限とし、上限超過・I/O失敗・時間切れ・非0終了ではJSONを採用せず、前回カーソルを保って取得エラーを記録する。成功JSONが先に出ていても同じ。Securityだけが失敗した場合は、完了を確認した他sourceの取り込みを維持する。DBの冪等性は従来の `(node, source, uid)` で保つ。ローカルのファイル実行経路は引き続き既存の実行口を使い、ログ取り込み時には非0終了を拒否する。
 
 `test/log-transport.test.js` は合成データで転送・失敗受理・DB冪等性を検査し、Windows上ではGit Bash→PowerShell 5.1で8191バイト超の本体、空入力、途中切断、破損を実行検査する。`logs::transport::tests::windows_log_transport_parity_matches_js` は共通fixtureでcommand/bootstrap/input、失敗時のカーソル保持とSecurityの部分失敗を両言語で比較する。実機の旧方式との件数比較・配備の承認とは区別する。
+
+Mac の通常ログはローカルでは Rust エンジン、SSH と JS 互換入口では対象端末の管理 CLI `~/.katala-tune/bin/tune logs-local` が収集する。未対応版は管理 CLI を更新してから再同期する。失敗した取得元のカーソルは維持する。

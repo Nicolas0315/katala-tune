@@ -475,6 +475,14 @@ async fn async_main(args: Vec<String>) -> ExitCode {
         return if ok { ExitCode::SUCCESS } else { ExitCode::from(1) };
     }
     let res: Result<(), String> = match cmd.as_str() {
+        "logs-local" => {
+            let [d, k, a, mode] = rest else { return usage() };
+            let (Ok(d), Ok(k), Ok(a)) = (d.parse(), k.parse(), a.parse()) else { return usage() };
+            if !matches!(mode.as_str(), "auth" | "nonet") {
+                return usage();
+            }
+            tune_core::logs::local_report([d, k, a], mode == "auth").await.map(|v| print(&v))
+        }
         "inventory-local" => {
             if !rest.is_empty() {
                 return usage();
