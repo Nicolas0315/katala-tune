@@ -65,3 +65,7 @@ PR は3 OSのJS/Rustチェックを必須にし、チェック名を変えない
 レビュー画面は `task-completion.v1` の表示専用で、共通checkerやPRの現在headを照合しない。`config/review.example.json` は入力形の例であり、画面から保存・ネットワーク・承認操作は発生しない。coverageの3配列は合計10,000件までに拒否し、欠測は表示モデルでnull、画面では「未記載」と表示する。表示変更は `node --test test/review.test.js test/review-ui.test.js` で境界、表示、非同期読込を確認する。
 
 レビューした head SHA を固定し、CI・未解決会話・main の包含を再確認してマージする。配布は署名つき下書きから始める。署名・版の不一致、キャンセル、正常更新を確認し、公開後は実際の配布 URL と SHA256 を読み返す。[リリース手順](release.md) を参照。
+
+### Rust CLIからGPUIのデータを使う
+
+`tune` の実体へ `tune-preview` というシンボリックリンクを作ると、通常の台帳とGPUIの既定データ領域 `data/gpui-preview` で起動します。Windowsでは `tune-preview.exe` という名前を使えます。空でない `KATALA_TUNE_DATA_DIR` は指定どおり使い、空または省略なら既定値を採ります。`KATALA_TUNE_CONFIG` は通常のCLIと同じです。`tune-preview paths` で実際の参照先を確認できます。Engineを開く操作は、同じデータでGPUIが開いている間は既存の所有ロックで拒否されます。

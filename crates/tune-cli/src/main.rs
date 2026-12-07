@@ -380,7 +380,42 @@ async fn live(rest: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Preserve the launcher's exported environment for all subcommands and their
+/// children. Re-enter through the actual image so helpers beside it stay visible.
+fn preview_entry() -> std::io::Result<()> {
+    let mut args = std::env::args_os();
+    let program = args.next().unwrap_or_default();
+    let name = std::path::Path::new(&program).file_name();
+    if name != Some(std::ffi::OsStr::new(if cfg!(windows) { "tune-preview.exe" } else { "tune-preview" })) {
+        return Ok(());
+    }
+    let image = std::env::current_exe()?.canonicalize()?;
+    let data = std::env::var_os("KATALA_TUNE_DATA_DIR")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| nodes::data_dir().join("gpui-preview"));
+    let mut command = std::process::Command::new(&image);
+    command.args(args).env("KATALA_TUNE_DATA_DIR", data);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        Err(command.arg0("tune").exec())
+    }
+    #[cfg(windows)]
+    {
+        // A copy named tune-preview.exe can also be invoked directly.
+        if image.file_name() == name && std::env::var_os("KATALA_TUNE_DATA_DIR").is_some_and(|value| !value.is_empty()) {
+            return Ok(());
+        }
+        std::process::exit(command.status()?.code().unwrap_or(1))
+    }
+}
+
 fn main() -> ExitCode {
+    if let Err(error) = preview_entry() {
+        eprintln!("tune-preview: {error}");
+        return ExitCode::FAILURE;
+    }
     let started = std::time::Instant::now();
     // Keep child command arguments in their native encoding.
     let mut native = std::env::args_os().skip(1);
