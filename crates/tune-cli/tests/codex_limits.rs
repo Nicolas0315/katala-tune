@@ -35,8 +35,9 @@ rl.on('line',line=>{
         let supplement = root.path().join(".local/bin");
         std::fs::create_dir_all(&supplement).unwrap();
         let interpreter = supplement.join("kt-fixture-node");
-        std::fs::write(&interpreter, "#!/bin/sh\nexec node \"$@\"\n").unwrap();
-        std::fs::set_permissions(interpreter, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let node = Command::new("node").args(["-p", "process.execPath"]).output().unwrap();
+        assert!(node.status.success());
+        std::os::unix::fs::symlink(String::from_utf8(node.stdout).unwrap().trim(), interpreter).unwrap();
         let mut script = b"#!/usr/bin/env kt-fixture-node\n".to_vec();
         script.extend(std::fs::read(&fake).unwrap());
         std::fs::write(&wrapper, script).unwrap();
