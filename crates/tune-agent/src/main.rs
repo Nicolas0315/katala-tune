@@ -419,7 +419,11 @@ fn main() -> ExitCode {
     }
     #[cfg(windows)]
     if args == ["windows-volume-worker"] {
-        return tune_windows_metrics::volumes::worker();
+        return tune_windows_metrics::volumes::worker(false);
+    }
+    #[cfg(windows)]
+    if args == ["windows-snapshot-wmi-worker"] {
+        return tune_windows_metrics::volumes::worker(true);
     }
     #[cfg(windows)]
     if matches!(args.first().map(String::as_str), Some("logs-events" | "logs-logons")) {
