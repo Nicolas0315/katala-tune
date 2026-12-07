@@ -275,9 +275,9 @@ fn boot_row(xml: &str) -> Option<String> {
 // Get-WinEvent receives (Get-Date).AddDays(-7), a local calendar date. Windows
 // chooses standard time in an autumn overlap and the pre-transition offset for
 // the skipped spring hour when converting that wall time to UTC.
-fn boot_start() -> Option<chrono::DateTime<chrono::Utc>> {
+fn calendar_start(days: u64) -> Option<chrono::DateTime<chrono::Utc>> {
     use chrono::{Days, Local, TimeZone};
-    let target = Local::now().naive_local().checked_sub_days(Days::new(7))?;
+    let target = Local::now().naive_local().checked_sub_days(Days::new(days))?;
     if let Some(stamp) = Local.from_local_datetime(&target).latest() {
         return Some(stamp.to_utc());
     }
@@ -288,7 +288,7 @@ fn boot_start() -> Option<chrono::DateTime<chrono::Utc>> {
 pub(crate) fn boot_history() {
     println!("fleet_light_windows_boot_v1");
     let mut errors = 0;
-    if let Some(start) = boot_start() {
+    if let Some(start) = calendar_start(7) {
         let utc = start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let filter = |ids: &str| format!("*[System[({ids}) and TimeCreated[@SystemTime >= '{utc}']]]");
         let all = filter("EventID=6005 or EventID=6006 or EventID=41 or EventID=6008 or EventID=1074");
@@ -311,6 +311,8 @@ pub(crate) fn boot_history() {
     }
     println!("KT_BOOT_ERRORS {errors}");
 }
+
+pub(crate) mod system_log;
 
 #[cfg(test)]
 mod tests {
