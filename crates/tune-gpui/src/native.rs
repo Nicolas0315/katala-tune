@@ -1219,17 +1219,12 @@ impl TuneApp {
                 div()
                     .when(self.diagnostic_gpu_click.get(), |button| {
                         let pending = self.diagnostic_gpu_click.clone();
-                        button.on_children_prepainted(move |children, window, _| {
+                        button.on_children_prepainted(move |children, _, _| {
                             if let Some(label) = children.first()
                                 && pending.replace(false)
                             {
-                                let position = label.center();
-                                window.on_next_frame(move |window, cx| {
-                                    let down = gpui::MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() };
-                                    window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
-                                    let up = gpui::MouseUpEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() };
-                                    window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
-                                });
+                                let point = label.center();
+                                println!("selftest gpu button ready pid={} x={} y={}", std::process::id(), f32::from(point.x), f32::from(point.y));
                             }
                         })
                     })
@@ -2863,7 +2858,7 @@ pub fn run(options: startup::Options) {
                                 app.navigate(Page::Overview, Some(id.clone()), cx);
                             })
                             .map_err(|e| e.to_string())?;
-                        let deadline = Instant::now() + Duration::from_secs(22);
+                        let deadline = Instant::now() + Duration::from_secs(60);
                         loop {
                             cx.background_executor().timer(Duration::from_millis(150)).await;
                             let row = window
