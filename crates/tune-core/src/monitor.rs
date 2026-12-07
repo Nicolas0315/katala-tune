@@ -138,8 +138,7 @@ pub fn set_settings(db: &Store, cfg: &Config, patch: &Value) -> Result<Settings,
         None => {}
     }
     db.tx(|conn| {
-        // Unscoped settings retain the legacy cursor and receipt on a hub-only patch.
-        if s.targets != previous || (s.targets.is_some() && s.hub != previous_hub) {
+        if s.targets != previous || s.hub != previous_hub {
             conn.execute("DELETE FROM meta WHERE k IN ('hubCursor','hubPull','hubSnapshotTimes')", [])?;
         }
         db.set_meta("monitor", &s.json())
