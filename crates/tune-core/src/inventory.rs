@@ -26,7 +26,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub async fn local_report() -> Result<Value, String> {
     static SCAN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
-    tokio::time::timeout(Duration::from_secs(60), async {
+    let data = tokio::time::timeout(Duration::from_secs(60), async {
         let permit = SCAN.acquire().await.map_err(|_| "inventory worker closed")?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         std::thread::Builder::new()
@@ -39,7 +39,8 @@ pub async fn local_report() -> Result<Value, String> {
         receiver.await.map_err(|_| "inventory worker stopped")?
     })
     .await
-    .map_err(|_| "inventory timed out".to_owned())?
+    .map_err(|_| "inventory timed out".to_owned())??;
+    valid_native_report(&data, "macos").then_some(data).ok_or_else(|| "invalid_inventory_report".into())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -324,9 +325,7 @@ async fn mac_report(node: &Node) -> Result<Value, String> {
     if result.code != Some(0) {
         return Err(collect::classify_failure(&result).into());
     }
-    last_json_line(&result.out)
-        .filter(|v| v["implementation"] == "rust" && v["os"] == "macos" && v["items"].is_array() && v["failed_sources"].is_array() && v["errors"].is_array())
-        .ok_or_else(|| "invalid_inventory_report".to_string())
+    last_json_line(&result.out).filter(|v| valid_native_report(v, "macos")).ok_or_else(|| "invalid_inventory_report".to_owned())
 }
 
 /// Windows 機へ送る（リモートコマンド, 標準入力）。コマンドは固定のローダーだけで、スクリプトは標準入力の1行（base64）。

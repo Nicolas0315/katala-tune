@@ -166,7 +166,7 @@ test('Do-gu の登録の実行記録の ID は、同じミリ秒に重なって�
 
 test('Mac inventory uses one native command and refuses to save invalid or obsolete reports', async () => {
   const { inventoryNode } = require('../lib/inventory');
-  const report = { os:'macos', implementation:'rust', items:[], failed_sources:['bin'], errors:['unavailable'] };
+  const report = { schema:'katala_inventory.v1', os:'macos', implementation:'rust', items:[], failed_sources:['bin'], errors:['unavailable'] };
   for (const local of [true,false]) {
     for (const [code, raw, expected] of [[0,report,null],[2,report,'native_cli_update_required'],[0,{},'inventory_collection_failed']]) {
       const calls=[];

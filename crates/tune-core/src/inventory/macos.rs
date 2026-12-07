@@ -49,6 +49,7 @@ fn newest(dir: &Path) -> io::Result<Option<String>> {
 }
 
 fn item(source: &str, name: &str, version: Value) -> Value {
+    let version = (!version.is_null()).then(|| crate::js::string(Some(&version)));
     json!({"source":source,"name":name,"version":version,"explicit":true})
 }
 fn json_file(path: &Path) -> Option<Value> {
@@ -238,7 +239,7 @@ impl Roots {
                 }
             }
         }
-        json!({"os":"macos","implementation":"rust","items":items,"failed_sources":failed,"errors":errors,"elapsed_s":(start.elapsed().as_secs_f64()*100.).round()/100.})
+        json!({"schema":"katala_inventory.v1","os":"macos","implementation":"rust","items":items,"failed_sources":failed,"errors":errors,"elapsed_s":(start.elapsed().as_secs_f64()*100.).round()/100.})
     }
 }
 
