@@ -93,6 +93,20 @@ impl NodeView {
         self.summary.counts[s as usize]
     }
 
+    pub fn card_time(&self, now: i64) -> String {
+        let label = match (&self.health, self.at_ms) {
+            (Health::Failed(_), Some(t)) if t <= now => format!("最終失敗 {}", ago(now, t)),
+            (Health::Failed(_), Some(_)) => "失敗時刻が未来".into(),
+            (Health::Failed(_), None) => "失敗時刻不明".into(),
+            (Health::Scored(_), Some(t)) if now.saturating_sub(t) > 7_200_000 => format!("古い観測 · {}", ago(now, t)),
+            (Health::Scored(_), Some(t)) if t <= now => format!("最終観測 {}", ago(now, t)),
+            (Health::Scored(_), Some(_)) => "観測時刻が未来".into(),
+            (Health::Scored(_), None) => "観測時刻不明".into(),
+            _ => return self.os.clone(),
+        };
+        format!("{} · {label}", self.os)
+    }
+
     pub fn card_summary(&self) -> &str {
         match &self.health {
             Health::Failed(reason) if reason.is_empty() => "直近の分析に失敗",
@@ -451,6 +465,16 @@ mod tests {
         assert_eq!(FleetOverview::from_nodes(&[]).node_counts, [0; 4]);
     }
 
+    #[test]
+    fn saved_card_time_ages_without_reloading_and_failures_keep_their_attempt_time() {
+        let ledger = [json!({"id":"node","os":"macos"})];
+        let good = build(&ledger, &[json!({"node_id":"node","ok":true,"at":1000})]);
+        assert!(good[0].card_time(7_201_000).contains("最終観測"));
+        assert!(good[0].card_time(7_201_001).contains("古い観測"));
+        let failed = build(&ledger, &[json!({"node_id":"node","ok":false,"at":1000})]);
+        assert!(failed[0].card_time(7_201_001).contains("最終失敗"));
+        assert!(!failed[0].card_time(7_201_001).contains("観測"));
+    }
     #[test]
     fn series_skips_rows_without_the_value() {
         let rows = vec![json!({"score": 80}), json!({"score": null}), json!({"cpu": 3}), json!({"score": 60.5})];
