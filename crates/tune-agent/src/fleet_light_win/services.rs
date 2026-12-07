@@ -3,7 +3,7 @@
 use crate::logs_win::scm_events;
 use serde_json::json;
 use std::{
-    mem::size_of,
+    mem::{size_of, size_of_val},
     ptr,
     sync::mpsc::Sender,
     time::{Duration, Instant},
@@ -169,10 +169,8 @@ pub(crate) fn report() {
                 }
             }
             Observation::Example(id, label) => {
-                if let Some(row) = groups.iter_mut().find(|row| row.0 == id) {
-                    if row.2.len() < 4 && !row.2.contains(&label) {
-                        row.2.push(label);
-                    }
+                if let Some(row) = groups.iter_mut().find(|row| row.0 == id && row.2.len() < 4 && !row.2.contains(&label)) {
+                    row.2.push(label);
                 }
             }
         }

@@ -96,16 +96,21 @@ impl Windows {
             String::from_utf16(terminated(&buf, (bytes / 2) as usize).ok_or("event-log-render-failed")?).map_err(|_| "event-log-render-failed")
         }
     }
+    fn publisher(&mut self, provider: &str) -> Option<&Handle> {
+        self.publishers
+            .entry(provider.to_owned())
+            .or_insert_with(|| {
+                let id = wide(provider);
+                // SAFETY: id is NUL-terminated and EvtClose owns the returned handle.
+                // EventLogReader requests locale zero so the provider can fall back
+                // to an available message resource on the configured thread.
+                let h = unsafe { EvtOpenPublisherMetadata(0, id.as_ptr(), ptr::null(), 0, 0) };
+                (h != 0).then(|| Handle(h))
+            })
+            .as_ref()
+    }
     fn message(&mut self, provider: &str, e: &Handle) -> Option<String> {
-        let entry = self.publishers.entry(provider.to_owned()).or_insert_with(|| {
-            let id = wide(provider);
-            // SAFETY: id is NUL-terminated and EvtClose owns the returned handle.
-            // EventLogReader requests locale zero so the provider can fall back
-            // to an available message resource on the configured thread.
-            let h = unsafe { EvtOpenPublisherMetadata(0, id.as_ptr(), ptr::null(), 0, 0) };
-            (h != 0).then(|| Handle(h))
-        });
-        let metadata = entry.as_ref()?;
+        let metadata = self.publisher(provider)?;
         let mut chars = 0;
         // SAFETY: the documented two-call pattern uses units of UTF-16 characters here.
         unsafe {

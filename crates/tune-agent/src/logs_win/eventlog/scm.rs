@@ -30,10 +30,13 @@ pub(crate) fn read(tx: &Sender<Observation>) -> Option<()> {
         }
         Some(())
     });
-    if !selected.is_empty() {
+    let mut reader = Windows::default();
+    if selected.is_empty() {
+        // A missing publisher can otherwise resemble an event-free day.
+        reader.publisher("Service Control Manager")?;
+    } else {
         let ready = configure_provider_locale().is_some();
         let mut seen: HashMap<u16, Vec<String>> = HashMap::new();
-        let mut reader = Windows::default();
         for (provider, id, event) in selected {
             let names = seen.entry(id).or_default();
             if names.len() >= 4 {
