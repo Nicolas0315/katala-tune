@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
@@ -270,6 +270,19 @@ pub(super) fn memory() -> Value {
 // ---------------------------------------------------------------------------
 
 type Ticks = Vec<[u32; 4]>;
+
+fn host_port() -> u32 {
+    static HOST: OnceLock<u32> = OnceLock::new();
+    // SAFETY: no arguments. Share the single acquired send right for this process.
+    *HOST.get_or_init(|| unsafe { mach_host_self() })
+}
+
+pub(super) async fn snapshot_cpu_busy() -> Value {
+    let host = host_port();
+    let Some(first) = cpu_ticks(host) else { return Value::Null };
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    cpu_pct(Some(&first), cpu_ticks(host).as_ref()).0
+}
 
 fn cpu_ticks(host: u32) -> Option<Ticks> {
     let (mut n, mut cnt) = (0u32, 0u32);
@@ -875,8 +888,7 @@ impl Sampler {
                 errors.push(format!("{name}: {e}").chars().take(200).collect());
             }
         };
-        // SAFETY: 引数なし。1 回だけ取る（呼ぶたびに送信権が増える）
-        let host = unsafe { mach_host_self() };
+        let host = host_port();
         let mut disk = Disk::open();
         let disk_err = disk.as_ref().err().cloned();
         init("disk", disk_err.map_or(Ok(()), Err));

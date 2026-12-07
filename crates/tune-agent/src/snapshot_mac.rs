@@ -1,6 +1,6 @@
-//! Native host, load and memory sections of the macOS snapshot.
+//! Native host, load, memory and CPU utilization sections of the macOS snapshot.
 use super::{MAC_PROBE, run};
-use crate::sample_mac::{memory, py_round, sysctl};
+use crate::sample_mac::{memory, py_round, snapshot_cpu_busy, sysctl};
 use serde_json::{Value, json};
 use std::{
     process::ExitCode,
@@ -53,26 +53,42 @@ async fn system() -> (Value, Value, Value) {
 
 pub(super) async fn snapshot(benchmark: bool, network: bool) -> Result<Value, String> {
     let started = Instant::now();
-    let mut args = vec!["python3", "-", "--native-system"];
-    if !benchmark {
-        args.push("--skip-benchmark");
-    }
+    let limit = Duration::from_secs(90);
+    let mut args = vec!["python3", "-", "--native-system", "--skip-benchmark"];
     if !network {
         args.push("nonet");
     }
-    let (legacy, (host, load, memory)) = tokio::join!(run("/usr/bin/env", &args, Some(MAC_PROBE.as_bytes()), Duration::from_secs(90)), system());
+    let (cpu, legacy, (host, load, memory)) = tokio::join!(snapshot_cpu_busy(), run("/usr/bin/env", &args, Some(MAC_PROBE.as_bytes()), limit), system());
     if !legacy.ok {
         return Err(if legacy.err.contains("秒で打ち切った") { "Mac snapshot timed out" } else { "Mac snapshot collection failed" }.into());
     }
     let mut report: Value = serde_json::from_str(legacy.out.trim()).map_err(|_| "invalid Mac snapshot")?;
-    if report["probe"] != "mac" || report["probe_version"] != 2 || !report["host"].is_null() || !report["load"].is_null() || !report["memory"].is_null() {
+    if report["probe"] != "mac"
+        || report["probe_version"] != 2
+        || !report["host"].is_null()
+        || !report["load"].is_null()
+        || !report["memory"].is_null()
+        || report.get("cpu_busy").is_some()
+    {
         return Err("unexpected Mac snapshot sections".into());
     }
+    // Keep the historical single-threaded benchmark isolated from the CPU sampling interval.
+    if benchmark {
+        let result = run("/usr/bin/env", &["python3", "-", "--benchmark-only"], Some(MAC_PROBE.as_bytes()), limit.saturating_sub(started.elapsed())).await;
+        if !result.ok {
+            return Err("Mac snapshot benchmark failed".into());
+        }
+        report["bench"] = serde_json::from_str(result.out.trim()).map_err(|_| "invalid Mac benchmark")?;
+        if let Some(object) = report.as_object_mut() {
+            object.remove("benchmark_skipped");
+        }
+    }
+    report["cpu_busy"] = cpu;
     report["host"] = host;
     report["load"] = load;
     report["memory"] = memory;
     report["elapsed_s"] = py_round(started.elapsed().as_secs_f64(), 1);
-    report["section_implementations"] = json!({"host":"rust","load":"rust","memory":"rust"});
+    report["section_implementations"] = json!({"host":"rust","load":"rust","memory":"rust","cpu_busy":"rust"});
     Ok(report)
 }
 

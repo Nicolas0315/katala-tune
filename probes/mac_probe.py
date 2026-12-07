@@ -752,7 +752,7 @@ def main():
     network = "nonet" not in sys.argv[1:]
     native_system = "--native-system" in sys.argv[1:]
     with ThreadPoolExecutor(max_workers=12) as ex:
-        f_cpu = ex.submit(cpu_busy)
+        f_cpu = None if native_system else ex.submit(cpu_busy)
         f_mem = None if native_system else ex.submit(memory)
         f_ps = ex.submit(processes)
         f_ct = ex.submit(containers)
@@ -786,7 +786,8 @@ def main():
         # free_* は実効の空き（自動で空く分を含む）。raw_free_gb は statvfs の値
         result["disk"] = [{"mount": "/", "total_gb": round(du.total / 2**30), "free_gb": round(eff / 2**30),
                            "free_pct": round(eff / du.total * 100, 1), "raw_free_gb": round(du.free / 2**30)}]
-        result["cpu_busy"] = f_cpu.result()
+        if f_cpu is not None:
+            result["cpu_busy"] = f_cpu.result()
         if f_mem is not None:
             result["memory"] = f_mem.result()
         result["processes"] = f_ps.result()
@@ -814,4 +815,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--benchmark-only"]:
+        print(json.dumps(bench()))
+    else:
+        main()

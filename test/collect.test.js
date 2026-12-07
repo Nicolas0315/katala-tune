@@ -211,7 +211,7 @@ def native_only(name):
     return '1'
 m.memory=m.os.getloadavg=m.socket.gethostname=forbidden
 m.sysctl=native_only
-m.cpu_busy=lambda:0
+m.cpu_busy=forbidden
 m.processes=m.containers=m.power=m.macmon_static=lambda:{}
 m.launchd_jobs=m.launchd_failing=lambda:[]
 m.CACHE_DIRS=[]
@@ -226,7 +226,7 @@ for flags in [[],['--skip-benchmark','nonet']]:
   const p=spawnSync(python,['-c',source],{encoding:'utf8',windowsHide:true});
   assert.equal(p.status,0,p.stderr);
   const [enabled,disabled]=p.stdout.trim().split(/\r?\n/).map(JSON.parse);
-  for (const row of [enabled,disabled]) for (const key of ['host','load','memory']) assert.ok(!(key in row));
+  for (const row of [enabled,disabled]) for (const key of ['host','load','memory','cpu_busy']) assert.ok(!(key in row));
   assert.deepEqual(enabled.bench,{runs_ms:[1,2,3,4,5],median_ms:3});
   assert.deepEqual(enabled.netsec,{fixture:true});
   assert.equal(disabled.benchmark_skipped,true);
