@@ -97,7 +97,7 @@ print(json.dumps({'probe':'mac','host':{'cpu':'Synthetic CPU','cores':4},'cpu_bu
     let stderr = std::fs::File::create(fixture.dir.join("stderr")).unwrap();
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     fixture.app = Some(
-        Command::new(env!("CARGO_BIN_EXE_katala-tune-gpui"))
+        Command::new(std::env::current_exe().unwrap())
             .args(["--selftest", "--shutdown-check", mode, "--config"])
             .arg(&config)
             .arg("--data")
@@ -156,24 +156,27 @@ print(json.dumps({'probe':'mac','host':{'cpu':'Synthetic CPU','cores':4},'cpu_bu
     assert!(complete);
     assert_eq!(after, 1, "native termination must follow the real snapshot commit");
 }
-#[test]
-#[ignore = "requires a native macOS GPU session; owned synthetic child only"]
-fn last_window_close_drains_before_native_termination() {
-    run_case("close", false);
-}
-#[test]
-#[ignore = "requires a native macOS GPU session; owned synthetic child only"]
-fn quit_action_drains_before_native_termination() {
-    run_case("quit", false);
-}
-#[test]
-#[ignore = "requires a native macOS GPU session; owned synthetic child only"]
-fn native_quit_drains_before_native_termination() {
-    run_case("native-quit", false);
-}
-
-#[test]
-#[ignore = "requires a native macOS GPU session; owned synthetic child only"]
-fn native_quit_reports_missing_journal_ack_as_failure() {
-    run_case("native-quit", true);
+pub(crate) fn run_from_cargo(args: &[String]) {
+    let cases = [
+        ("last_window_close_drains_before_native_termination", "close", false),
+        ("quit_action_drains_before_native_termination", "quit", false),
+        ("native_quit_drains_before_native_termination", "native-quit", false),
+        ("native_quit_reports_missing_journal_ack_as_failure", "native-quit", true),
+    ];
+    if args.iter().any(|arg| arg == "--list") {
+        for (name, _, _) in cases {
+            println!("{name}: test");
+        }
+        return;
+    }
+    if !args.iter().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
+        return;
+    }
+    let filter = args.iter().find(|arg| !arg.starts_with('-'));
+    for (name, mode, fail) in cases {
+        if filter.is_none_or(|arg| name.contains(arg)) {
+            run_case(mode, fail);
+            println!("test {name} ... ok");
+        }
+    }
 }
