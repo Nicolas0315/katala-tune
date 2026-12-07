@@ -103,6 +103,7 @@ pub fn set_settings(db: &Store, cfg: &Config, patch: &Value) -> Result<Settings,
     }
     let mut s = decode_settings(saved).map_err(|e| e.to_string())?;
     let previous = s.targets.clone();
+    let previous_hub = s.hub.clone();
     if let Some(value) = patch.get("targets") {
         let next: Option<BTreeSet<String>> = serde_json::from_value(value.clone()).map_err(|_| "監視対象は機体 ID の配列か null です")?;
         if let Some(ids) = &next {
@@ -137,8 +138,8 @@ pub fn set_settings(db: &Store, cfg: &Config, patch: &Value) -> Result<Settings,
         None => {}
     }
     db.tx(|conn| {
-        if s.targets != previous {
-            conn.execute("DELETE FROM meta WHERE k IN ('hubCursor','hubPull')", [])?;
+        if s.targets != previous || s.hub != previous_hub {
+            conn.execute("DELETE FROM meta WHERE k IN ('hubCursor','hubPull','hubSnapshotTimes')", [])?;
         }
         db.set_meta("monitor", &s.json())
     })
@@ -412,6 +413,7 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
                 if read_settings(d)? != s {
                     return Ok(Err("監視設定が変わりました。再取得してください".into()));
                 }
+                let mut snapshot_times = None;
                 if s.targets.is_some() {
                     let selected = |id: &str| current.node(id).is_some_and(|n| s.includes(n));
                     for field in ["metrics", "snapshots"] {
@@ -422,10 +424,24 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
                     if let Some(latest) = x["latest"].as_object_mut() {
                         latest.retain(|k, _| selected(k));
                     }
-                    x["latest_snapshot"] = json!(x["snapshots"].as_array().into_iter().flatten().filter_map(|v| v["at"].as_i64()).max());
+                    let mut times: BTreeMap<String, i64> = d.get_meta("hubSnapshotTimes")?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                    let until = x["at"].as_i64().unwrap_or_default().min(now_ms());
+                    times.retain(|id, at| selected(id) && *at <= until);
+                    for row in x["snapshots"].as_array().into_iter().flatten() {
+                        if let (Some(id), Some(at)) = (row["node_id"].as_str(), row["at"].as_i64())
+                            && (0..=until).contains(&at)
+                        {
+                            times.entry(id.to_owned()).and_modify(|last| *last = (*last).max(at)).or_insert(at);
+                        }
+                    }
+                    x["latest_snapshot"] = json!(times.values().max());
+                    snapshot_times = Some(times);
                 }
                 let result = import(d, &x);
                 if let Ok(page) = &result {
+                    if let Some(times) = snapshot_times {
+                        d.set_meta("hubSnapshotTimes", &json!(times))?;
+                    }
                     d.set_meta("hubCursor", &page["next"])?;
                 }
                 Ok(result)

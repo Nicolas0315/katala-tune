@@ -1252,3 +1252,34 @@ async fn selected_history_targets_preserve_empty_excluded_removed_and_ui_ownersh
     drop((live, engine));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn selected_hub_snapshots_stay_fresh_across_empty_incremental_pages() {
+    struct Page(Value);
+    impl collect::Runner for Page {
+        fn run<'a>(&'a self, _: &'a str, _: &'a [String], _: Option<&'a [u8]>, _: Duration) -> collect::RunFuture<'a> {
+            Box::pin(async move { collect::RunResult { code: Some(0), err: String::new(), out: self.0.to_string() } })
+        }
+    }
+    let (engine, live, dir) = fixture();
+    let cfg = engine.config();
+    engine.with_db(|d| Ok(set_settings(d, &cfg, &json!({"hub":"a","targets":["a"]})))).unwrap().unwrap();
+    let at = now_ms();
+    let mut page = json!({"v":1,"host":"hub","at":at,"next":at,"more":false,"latest_snapshot":at,"snapshots":[
+        {"node_id":"a","at":at-MINUTE}, {"node_id":"failed","at":at}
+    ]});
+    let first = pull_with(&engine, &Page(page.clone()), true).await.unwrap();
+    assert_eq!(first["latest_snapshot"], at - MINUTE);
+    page["snapshots"] = json!([]);
+    let next = pull_with(&engine, &Page(page.clone()), true).await.unwrap();
+    assert_eq!(next["latest_snapshot"], at - MINUTE);
+    assert_eq!(next["snapshot_fresh"], true);
+    engine.with_db(|d| Ok(set_settings(d, &cfg, &json!({"targets":["failed"]})))).unwrap().unwrap();
+    let different = pull_with(&engine, &Page(page), true).await.unwrap();
+    assert!(different["latest_snapshot"].is_null());
+    assert_eq!(different["snapshot_fresh"], false);
+    live.shutdown(Duration::from_secs(1)).await;
+    engine.finish_monitor_journal(Duration::from_secs(1)).await;
+    drop((live, engine));
+    std::fs::remove_dir_all(dir).unwrap();
+}
