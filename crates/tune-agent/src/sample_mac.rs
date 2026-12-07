@@ -725,6 +725,9 @@ fn macmon_path() -> PathBuf {
     if let Some(dir) = EMBEDDED_SENSOR_DIR.get() {
         return dir.join("macmon");
     }
+    if let Some(dir) = std::env::var_os("KATALA_TUNE_MAC_SENSOR_BIN").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return dir.join("macmon");
+    }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let managed = home.join(".katala-tune/bin/macmon");
     let exec = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);

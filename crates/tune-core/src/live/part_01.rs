@@ -679,6 +679,28 @@ pub(super) fn local_native() -> Option<PathBuf> {
 /// native 指定では固定のサンプラーに直接つなぎ、auto は Mac では Rust、Windows では既存の PowerShell 代替を使う。
 /// どちらも stdin を EOF 監視用に開き、停止時に閉じる。SSH は多重化しない。
 pub fn launch(node: &Node, o: &Opts) -> Result<Launch, String> {
+    let mut launch = sampler_launch(node, o)?;
+    if node.local
+        && node.is_mac()
+        && let Some(bin) = crate::helpers::bound_bin_dir()
+    {
+        // Old official samplers discover macmon via HOME and then PATH. Limit those as
+        // well as passing the exact directory to current samplers (including paths with ":").
+        let search = std::env::join_paths([bin]).unwrap_or_else(|_| "/dev/null".into());
+        let mut args = vec![
+            "HOME=/dev/null".into(),
+            format!("PATH={}", search.to_string_lossy()),
+            format!("KATALA_TUNE_MAC_SENSOR_BIN={}", bin.display()),
+            launch.program,
+        ];
+        args.append(&mut launch.args);
+        launch.program = "/usr/bin/env".into();
+        launch.args = args;
+    }
+    Ok(launch)
+}
+
+fn sampler_launch(node: &Node, o: &Opts) -> Result<Launch, String> {
     if let Some(refused) = node.refusal() {
         return Err(refused);
     }

@@ -79,3 +79,30 @@ fn embedded_sampler_stops_on_eof_and_ignores_global_sensors_when_bound() {
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(!sentinel.exists());
 }
+
+#[test]
+fn bound_managed_sampler_sees_only_the_private_sensor_in_native_and_auto() {
+    let scratch = tempfile::tempdir().unwrap();
+    let data = scratch.path().join("preview");
+    let private = data.join("bin");
+    let inherited = scratch.path().join("home/.katala-tune/bin");
+    fs::create_dir_all(&private).unwrap();
+    fs::create_dir_all(&inherited).unwrap();
+    for (dir, tag) in [(&private, "private"), (&inherited, "global")] {
+        let path = dir.join("macmon");
+        fs::write(&path, format!("#!/bin/sh\nprintf '{tag}'\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let helper = private.join("tune-agent");
+    fs::write(&helper, "#!/bin/sh\nif [ -x \"$HOME/.katala-tune/bin/macmon\" ]; then exec \"$HOME/.katala-tune/bin/macmon\"; fi\nexec macmon\n").unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    tune_core::helpers::bind_process_data_dir(&data).unwrap();
+    for mode in ["auto", "native"] {
+        let node = tune_core::nodes::Node::from_value(&json!({"id":"fixture","local_hostname":"fixture","os":"macos","live_sampler":mode}), "fixture");
+        let launch = tune_core::live::launch(&node, &tune_core::live::Opts::default()).unwrap();
+        assert!(launch.keep_stdin && launch.stdin.is_empty());
+        let out = Command::new(launch.program).args(launch.args).env("HOME", scratch.path().join("home")).env("PATH", &inherited).output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"private");
+    }
+}
