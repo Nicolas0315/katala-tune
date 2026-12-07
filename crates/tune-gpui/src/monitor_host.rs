@@ -1033,6 +1033,8 @@ mod tests {
 #[cfg(test)]
 #[path = "shutdown_tests.rs"]
 mod shutdown_tests;
+#[cfg(all(test,target_os="macos"))]
+pub(crate) use shutdown_tests::with_fake_owner as shutdown_fixture_owner;
 
 #[cfg(test)]
 #[path = "schedule_tests.rs"]

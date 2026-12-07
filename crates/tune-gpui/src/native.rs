@@ -2953,7 +2953,10 @@ pub fn run(options: startup::Options) {
             }),
         )
     };
-    let monitor = Arc::new(crate::monitor_host::MonitorHost::new(engine.clone(), live.clone(), rt.handle().clone(), dirty.clone()));
+    let monitor = crate::monitor_host::MonitorHost::new(engine.clone(), live.clone(), rt.handle().clone(), dirty.clone());
+    #[cfg(all(test, target_os = "macos"))]
+    let monitor = if shutdown_check.is_some() { crate::monitor_host::shutdown_fixture_owner(monitor) } else { monitor };
+    let monitor = Arc::new(monitor);
     let monitor_exit = monitor.clone();
     let handles = LiveHandles { os, monitor, live: live.clone(), store: live_store, dirty: live_dirty, job: Default::default() };
     let rt_exit = rt.clone();
