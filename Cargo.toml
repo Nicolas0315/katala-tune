@@ -6,6 +6,7 @@ members = [
     "crates/tune-core",
     "crates/tune-volume",
     "crates/tune-log-text",
+    "crates/tune-windows-metrics",
     "crates/tune-codex-limits",
     "crates/tune-repo-hygiene",
     "crates/tune-ai-sessions",
@@ -28,6 +29,7 @@ rust-version = "1.90"
 publish = false
 
 [workspace.dependencies]
+tune-windows-metrics = { path = "crates/tune-windows-metrics" }
 tune-log-text = { path = "crates/tune-log-text" }
 tune-ai-sessions = { path = "crates/tune-ai-sessions" }
 tune-repo-hygiene = { path = "crates/tune-repo-hygiene" }

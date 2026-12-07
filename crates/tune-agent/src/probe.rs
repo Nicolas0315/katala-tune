@@ -153,7 +153,13 @@ async fn windows_probe() -> Result<Value, String> {
     let dir = std::env::temp_dir().join("katala-tune");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let f = dir.join(format!("agent-probe-{}-{}.ps1", std::process::id(), tune_link::now_ms()));
-    std::fs::write(&f, WIN_PROBE).map_err(|e| e.to_string())?;
+    let script = std::str::from_utf8(WIN_PROBE).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    let physical = tune_windows_metrics::physical_memory();
+    #[cfg(not(windows))]
+    let physical = None;
+    let body = tune_windows_metrics::bind_physical_memory(script, physical).ok_or("invalid embedded Windows probe")?;
+    std::fs::write(&f, body).map_err(|e| e.to_string())?;
     let path = f.to_string_lossy().into_owned();
     let r = run("powershell.exe", &["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", &path], None, Duration::from_secs(120)).await;
     let _ = std::fs::remove_file(&f);

@@ -19,7 +19,6 @@ use windows_sys::Win32::System::Performance::{
     PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhGetFormattedCounterValue, PdhOpenQueryW,
 };
-use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 
 use crate::sample::{Args, GpuQuery as Gpus, ProcRow, display_name, procs_json, round, virtual_adapter};
@@ -297,12 +296,6 @@ pub struct Sampler {
     started_ms: i64,
 }
 
-fn total_physical() -> Option<f64> {
-    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-    // SAFETY: dwLength を入れた MEMORYSTATUSEX への書き込み
-    (unsafe { GlobalMemoryStatusEx(&mut m) } != 0 && m.ullTotalPhys > 0).then_some(m.ullTotalPhys as f64)
-}
-
 /// Energy Meter の RAPL パッケージ（rapl_package0_pkg など）だけ
 fn rapl_package(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -333,7 +326,7 @@ impl Sampler {
             // 無い機体（Energy Meter を持たない CPU・VM）では電力を出さないだけ。エラーには数えない
             energy: pdh.add("\\Energy Meter(*)\\Power").ok(),
         };
-        let total_bytes = total_physical();
+        let total_bytes = tune_windows_metrics::physical_memory().map(|m| m.total_bytes as f64);
         if total_bytes.is_none() {
             errors.push("memory: total unknown".into());
         }

@@ -7968,6 +7968,7 @@ dependencies = [
  "tune-log-text",
  "tune-repo-hygiene",
  "tune-volume",
+ "tune-windows-metrics",
  "windows 0.61.3",
  "windows-sys 0.61.2",
  "winreg",
@@ -8001,6 +8002,7 @@ dependencies = [
  "tune-core",
  "tune-link",
  "tune-volume",
+ "tune-windows-metrics",
  "windows-sys 0.61.2",
  "zeroize",
 ]
@@ -8111,6 +8113,13 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "rustix 1.1.6",
+]
+
+[[package]]
+name = "tune-windows-metrics"
+version = "0.7.0-rc.1"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
