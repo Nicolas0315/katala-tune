@@ -100,6 +100,7 @@ fn main() {
             options.hidden,
             options.open,
             options.live_id,
+            options.hello_peer,
             options.logs,
             options.confirm_demo,
             options.review,
