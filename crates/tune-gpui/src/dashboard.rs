@@ -25,7 +25,10 @@ pub fn load_saved(engine: &Engine, minutes: i64) -> Result<DashboardView, String
     let schedule = engine.checked_schedule()?;
     let mut saved = tune_core::monitor::dashboard(engine, None, minutes)?;
     saved["schedule"] = schedule;
-    let rows = saved["nodes"].take().as_array().cloned().unwrap_or_default();
+    let rows = match saved["nodes"].take() {
+        Value::Array(rows) => rows,
+        _ => Vec::new(),
+    };
     let total_nodes = rows.len();
     // Only the displayed node set is bounded; core reads and series are intact.
     let nodes = rows.into_iter().zip(observations).take(200).map(|(saved, observation)| DashboardNode { saved, observation }).collect();
