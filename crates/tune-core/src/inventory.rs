@@ -1,5 +1,5 @@
 //! 道具の棚卸し（lib/inventory.js と同じ）: 各機体に入っているソフトウェア（パッケージ・アプリ・開発ツール）を集め、
-//! 機体をまたいだ一覧（機体×道具）にする。読み取り専用。取得元はMacのネイティブcollectorとprobes/win_inventory.ps1
+//! 機体をまたいだ一覧（機体×道具）にする。Mac・Windowsのローカルは製品に含むRustコレクタ、遠隔Windowsの旧samplerはPowerShell互換取得
 //! （インストール先を直接読むだけ。パッケージマネージャもネットワークも使わない）。
 
 mod native;

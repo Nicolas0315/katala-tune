@@ -7,6 +7,8 @@ use std::{fs, process::Command};
 fn local_inventory_uses_the_embedded_reader_and_preserves_existing_source_rows_on_failure() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path();
+    let cli = path.join("tune.exe");
+    fs::copy(env!("CARGO_BIN_EXE_tune"), &cli).unwrap();
     let data = path.join("data");
     let ledger = path.join("nodes.json");
     let app = path.join("appdata");
@@ -15,13 +17,7 @@ fn local_inventory_uses_the_embedded_reader_and_preserves_existing_source_rows_o
     fs::write(package.join("package.json"), r#"{"version":"1.2.3"}"#).unwrap();
     fs::write(&ledger, json!({"nodes":[{"id":"local","os":"windows","local_hostname":tune_core::nodes::local_host()}]}).to_string()).unwrap();
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_tune"))
-            .args(args)
-            .env("APPDATA", &app)
-            .env("KATALA_TUNE_CONFIG", &ledger)
-            .env("KATALA_TUNE_DATA_DIR", &data)
-            .output()
-            .unwrap();
+        let output = Command::new(&cli).args(args).env("APPDATA", &app).env("KATALA_TUNE_CONFIG", &ledger).env("KATALA_TUNE_DATA_DIR", &data).output().unwrap();
         assert!(output.status.success());
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
