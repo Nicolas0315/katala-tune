@@ -15,6 +15,7 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
+mod cpu_rank;
 pub(super) mod network;
 pub(super) mod processes;
 pub(super) mod resources;
