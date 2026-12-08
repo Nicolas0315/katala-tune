@@ -34,7 +34,10 @@ use tune_core::engine::Engine;
 use tune_core::live::{Live, Owner, ProcessRoute, Stop};
 use tune_core::nodes;
 
-actions!(tune, [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord]);
+actions!(
+    tune,
+    [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord, CheckPeerHello]
+);
 
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
@@ -228,7 +231,7 @@ fn page_desc(page: Page) -> &'static str {
         Page::Processes => "直近の分析時点の、アプリ別の使用量。メモリの多い上位を機体ごとに出します。",
         Page::Security => "ネットワークとセキュリティの監視の状態。読み取りだけで、遮断や設定の変更はしません。",
         Page::Network => "設定確認と外部到達診断。選んだボタンを押したときだけ実行します。",
-        Page::Link => "ペア済みの tune-agent の一覧。ペアリングと解除は、鍵を扱うためここではしません。",
+        Page::Link => "ペア済みの tune-agent を選んで応答と往復時間を確認できます。",
         Page::Review => "task-completion.v1 の申告を一時表示します。検証・受入・完了は判定しません。",
         Page::Power => "機体ごとの電力。計測できていない値は 0 ではなく「–」と不足項目で示します。",
         Page::Specs => "保存済みのスペック報告を、部品の区分ごとに機体を並べて比べます。",
@@ -603,7 +606,9 @@ impl TuneApp {
                         }
                         // Age/source labels and brief() are memory-only. SQLite
                         // reloads are explicit or follow saved-data dirty events.
-                        if app.page == Page::Dashboard && app.selected.is_none() && app.dashboard_clock.elapsed() >= Duration::from_secs(1) {
+                        let show_clock = app.page == Page::Dashboard && app.selected.is_none()
+                            || app.page == Page::Link && app.collection.borrow().result.as_ref().is_some_and(|r| r.hello_at.is_some());
+                        if show_clock && app.dashboard_clock.elapsed() >= Duration::from_secs(1) {
                             app.dashboard_clock = Instant::now();
                             cx.notify();
                         }
@@ -640,7 +645,15 @@ impl TuneApp {
                                 }
                                 // Keep the previous diagnostic visible even if a read
                                 // fails; the current ledger error remains in notice.
-                                app.panel = app.collection.borrow().restore_network(app.page, response.panel);
+                                let next = app.collection.borrow().restore_network(app.page, response.panel);
+                                if app.page == Page::Link {
+                                    app.selected_row = crate::panels::link_selection(
+                                        app.panel.as_ref().and_then(|p| p.as_ref().ok()),
+                                        app.selected_row,
+                                        next.as_ref().and_then(|p| p.as_ref().ok()),
+                                    );
+                                }
+                                app.panel = next;
                                 app.dashboard = response.dashboard;
                                 if app.page == Page::Review && app.selected.is_none() {
                                     app.panel = Some(Ok(app.review_panel()));
@@ -1946,6 +1959,20 @@ impl TuneApp {
                                     .child("コピー")
                                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.copy_record(cx))),
                             )
+                            .when(row.agent.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .id("agent-hello")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(palette::card())
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .child("応答を確認 (Enter)")
+                                        .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(CheckPeerHello), cx))),
+                                )
+                            })
                             .when_some(row.undo.clone(), |d, id| {
                                 d.child(
                                     div()
@@ -2189,7 +2216,7 @@ impl Render for TuneApp {
             None => self.record_panel(cx).into_any_element(),
         };
         let root = div()
-            .key_context("Browser")
+            .key_context(if self.page == Page::Link && self.selected.is_none() { "Browser PeerList" } else { "Browser" })
             .track_focus(&self.focus)
             .on_action(cx.listener(|app, _: &Quit, _, cx| {
                 app.close_ui();
@@ -2222,6 +2249,20 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &NextRow, _, cx| app.select_row(1, cx)))
             .on_action(cx.listener(|app, _: &PreviousRow, _, cx| app.select_row(-1, cx)))
+            .on_action(cx.listener(|app, _: &CheckPeerHello, _, cx| {
+                if app.page == Page::Link
+                    && !app.probing
+                    && app.collection.borrow().running.is_none()
+                    && let Some(peer) =
+                        app.panel.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.rows.get(app.selected_row?)).and_then(|row| row.agent.clone())
+                {
+                    let mut job = app.collection.borrow_mut();
+                    if let Err(error) = app.monitor.start_hello_from_ui(&mut job, peer, &app.gate) {
+                        job.result = Some(collection::Receipt::error(Kind::LinkHello, &error));
+                    }
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|app, _: &CopyRecord, _, cx| app.copy_record(cx)));
         // Window-scoped handlers let the native menu validate availability.
         // NativeHost's mutex remains the final guard if dispatch races a render.
@@ -2482,7 +2523,8 @@ fn finish_shutdown(rt: &tokio::runtime::Runtime, host: &crate::monitor_host::Mon
 }
 
 pub fn run(options: startup::Options) {
-    let startup::Options { config, data, selftest, resident, hidden, open, live_id, logs, confirm_demo, review: review_path, shutdown_check } = options;
+    let startup::Options { config, data, selftest, resident, hidden, open, live_id, hello_peer, logs, confirm_demo, review: review_path, shutdown_check } =
+        options;
     // No Engine, DB, runtime producer, OS permission or tray exists in a secondary.
     let instance = if selftest {
         None
@@ -2582,6 +2624,7 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("escape", FocusContent, Some("Browser")),
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
+            KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
         ]);
@@ -2818,6 +2861,45 @@ pub fn run(options: startup::Options) {
                         }
                         if visit % 2 == 1 {
                             count += 1;
+                        }
+                    }
+                    if let Some(fingerprint) = hello_peer {
+                        window.update(cx, |app, _, cx| app.navigate(Page::Link, None, cx)).map_err(|e| e.to_string())?;
+                        let deadline = Instant::now() + Duration::from_secs(20);
+                        let mut requested = false;
+                        loop {
+                            cx.background_executor().timer(Duration::from_millis(100)).await;
+                            let receipt = window
+                                .update(cx, |app, window, cx| -> Result<_, String> {
+                                    if !requested && !app.loading {
+                                        let panel = app.panel.as_ref().and_then(|p| p.as_ref().ok()).ok_or("接続画面を開けません")?;
+                                        app.selected_row = Some(
+                                            panel
+                                                .rows
+                                                .iter()
+                                                .position(|row| row.agent.as_ref().is_some_and(|p| p.fingerprint() == fingerprint))
+                                                .ok_or("指定した指紋が未登録です")?,
+                                        );
+                                        app.focus.focus(window);
+                                        window.on_next_frame(|window, cx| {
+                                            window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("static peer shortcut"), cx);
+                                        });
+                                        cx.notify();
+                                        requested = true;
+                                    }
+                                    Ok(app.collection.borrow().result.as_ref().filter(|r| r.kind == Kind::LinkHello).map(|r| (r.complete, r.copy_text())))
+                                })
+                                .map_err(|e| e.to_string())??;
+                            if let Some((success, detail)) = receipt {
+                                if success != 1 {
+                                    return Err(format!("hello failed: {detail}"));
+                                }
+                                println!("selftest link hello {detail}");
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                return Err("hello 計測結果の時間切れ".into());
+                            }
                         }
                     }
                     if let Some(id) = live_id {
