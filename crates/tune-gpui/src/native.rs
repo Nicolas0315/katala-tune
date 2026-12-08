@@ -34,7 +34,10 @@ use tune_core::engine::Engine;
 use tune_core::live::{Live, Owner, ProcessRoute, Stop};
 use tune_core::nodes;
 
-actions!(tune, [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord]);
+actions!(
+    tune,
+    [Quit, CloseWindow, GoOverview, ReadGpuOnce, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord]
+);
 
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
@@ -817,12 +820,12 @@ impl TuneApp {
         cx.notify();
     }
 
-    fn collect(&mut self, kind: Kind, cx: &mut Context<Self>) {
+    fn collect(&mut self, kind: Kind, id: Option<String>, cx: &mut Context<Self>) {
         if self.probing || self.collection.borrow().running.is_some() {
             return;
         }
         let mut job = self.collection.borrow_mut();
-        if let Err(error) = self.monitor.start_manual_from_ui(&mut job, kind, &self.gate) {
+        if let Err(error) = self.monitor.start_manual_from_ui(&mut job, kind, id.map(|id| vec![id]), &self.gate) {
             job.result = Some(collection::Receipt::error(kind, &error));
         }
         cx.notify();
@@ -1029,7 +1032,7 @@ impl TuneApp {
                     .text_color(if busy { palette::muted() } else { rgb(0xffffff).into() })
                     .when(!busy, |d| d.cursor_pointer())
                     .child(if busy { "収集実行中…" } else { "全機を分析" })
-                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.collect(Kind::Probe, cx))),
+                    .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.collect(Kind::Probe, None, cx))),
             )
     }
 
@@ -1211,6 +1214,22 @@ impl TuneApp {
                 )
         };
         facts = facts.child(toggle);
+        if n.os == "windows" && !matches!(n.health, Health::Excluded(_)) {
+            facts = facts.child(
+                div()
+                    .id("gpu-reading")
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .bg(palette::card())
+                    .border_1()
+                    .border_color(palette::line())
+                    .child("GPU を1回計測 (Alt+G)")
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| window.dispatch_action(Box::new(ReadGpuOnce), cx)),
+            );
+        }
         let live_panel = if on { Some(self.live_panel(id)) } else { None };
         let mut trends = div().flex().flex_wrap().gap_5();
         for (label, values, max, color) in [
@@ -1765,7 +1784,7 @@ impl TuneApp {
                         } else {
                             "全対象の設定確認（HTTPSなし）"
                         })
-                        .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(Kind::Network(active), cx))),
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(Kind::Network(active), None, cx))),
                 );
             }
         }
@@ -1793,7 +1812,7 @@ impl TuneApp {
                     .text_sm()
                     .when(!busy, |d| d.cursor_pointer())
                     .child(if busy { "収集実行中…".to_owned() } else { format!("全対象の{}", kind.label()) })
-                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(kind, cx))),
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |app, _, _, cx| app.collect(kind, None, cx))),
             );
         }
         let mut body = div().flex_1().min_h_0().flex().flex_col().child(toolbar);
@@ -2203,6 +2222,11 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &NextPage, window, cx| app.cycle_page(1, window, cx)))
             .on_action(cx.listener(|app, _: &PreviousPage, window, cx| app.cycle_page(-1, window, cx)))
+            .on_action(cx.listener(|app, _: &ReadGpuOnce, _, cx| {
+                if let Some(id) = app.selected.clone() {
+                    app.collect(Kind::GpuReading, Some(id), cx);
+                }
+            }))
             .on_action(cx.listener(|app, _: &Refresh, _, cx| app.reload(cx)))
             .on_action(cx.listener(|app, _: &FocusSearch, window, cx| {
                 if app.selected.is_none() && !matches!(app.page, Page::Overview | Page::Dashboard | Page::Network) {
@@ -2482,7 +2506,8 @@ fn finish_shutdown(rt: &tokio::runtime::Runtime, host: &crate::monitor_host::Mon
 }
 
 pub fn run(options: startup::Options) {
-    let startup::Options { config, data, selftest, resident, hidden, open, live_id, logs, confirm_demo, review: review_path, shutdown_check } = options;
+    let startup::Options { config, data, selftest, resident, hidden, open, live_id, gpu_reading, logs, confirm_demo, review: review_path, shutdown_check } =
+        options;
     // No Engine, DB, runtime producer, OS permission or tray exists in a secondary.
     let instance = if selftest {
         None
@@ -2582,6 +2607,7 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("escape", FocusContent, Some("Browser")),
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
+            KeyBinding::new("alt-g", ReadGpuOnce, Some("Browser && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
         ]);
@@ -2717,7 +2743,7 @@ pub fn run(options: startup::Options) {
                     window
                         .update(cx, |app, _, cx| {
                             app.monitor.start_diagnostic_journal_from_ui(&app.gate)?;
-                            app.collect(Kind::Probe, cx);
+                            app.collect(Kind::Probe, None, cx);
                             Ok::<(), String>(())
                         })
                         .map_err(|e| e.to_string())??;
@@ -2818,6 +2844,41 @@ pub fn run(options: startup::Options) {
                         }
                         if visit % 2 == 1 {
                             count += 1;
+                        }
+                    }
+                    if let Some(id) = gpu_reading {
+                        window
+                            .update(cx, |app, window, cx| {
+                                app.navigate(Page::Overview, Some(id.clone()), cx);
+                                window.focus(&app.focus);
+                                window.on_next_frame(|window, cx| {
+                                    window.dispatch_keystroke(gpui::Keystroke::parse("alt-g").expect("static GPU shortcut"), cx);
+                                });
+                            })
+                            .map_err(|e| e.to_string())?;
+                        let deadline = Instant::now() + Duration::from_secs(22);
+                        loop {
+                            cx.background_executor().timer(Duration::from_millis(150)).await;
+                            let row = window
+                                .update(cx, |app, _, _| {
+                                    let job = app.collection.borrow();
+                                    job.result
+                                        .as_ref()
+                                        .filter(|r| r.kind == Kind::GpuReading)
+                                        .and_then(|r| r.rows.first())
+                                        .map(|r| (r.title.clone(), r.tone, r.detail.lines().next().unwrap_or_default().to_owned()))
+                                })
+                                .map_err(|e| e.to_string())?;
+                            if let Some((node, tone, detail)) = row {
+                                if node != id || !matches!(tone, Tone::Good | Tone::Warning) {
+                                    return Err(format!("GPU reading failed: {detail}"));
+                                }
+                                println!("selftest gpu reading {detail}");
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                return Err("selftest GPU button did not return a reading".into());
+                            }
                         }
                     }
                     if let Some(id) = live_id {

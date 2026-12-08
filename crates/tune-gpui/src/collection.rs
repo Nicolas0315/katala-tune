@@ -17,6 +17,7 @@ pub enum Kind {
     Probe,
     Logs,
     Inventory,
+    GpuReading,
     Ai,
     Specs,
     Network(bool),
@@ -25,6 +26,7 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Probe => "全機分析",
+            Self::GpuReading => "GPU の単発計測",
             Self::Logs => "ログ収集",
             Self::Inventory => "道具の棚卸し",
             Self::Ai => "AI取り込み",
@@ -334,6 +336,29 @@ fn classify(kind: Kind, row: &Value) -> (Outcome, String) {
     if row["ok"] != true {
         return (Outcome::Failed, "成功を確認できません".into());
     }
+    if kind == Kind::GpuReading {
+        let Some(cards) = row["gpus"].as_array().filter(|cards| !cards.is_empty()) else {
+            return (Outcome::Failed, "GPU 計測値がありません".into());
+        };
+        let mut partial = false;
+        let mut labels = Vec::new();
+        for card in cards {
+            let mut measured = |key: &str, unit: &str| {
+                card[key].as_u64().map(|v| format!("{v}{unit}")).unwrap_or_else(|| {
+                    partial = true;
+                    "未取得".into()
+                })
+            };
+            labels.push(format!(
+                "GPU {} · 使用率 {} · 温度 {} · 電力 {}",
+                card["index"],
+                measured("util_pct", "%"),
+                measured("temp_c", "℃"),
+                measured("power_w", " W")
+            ));
+        }
+        return (if partial { Outcome::Partial } else { Outcome::Complete }, format!("{} · {}", crate::panels::time(&row["at"]), labels.join(" / ")));
+    }
     let mut issues = Vec::new();
     match kind {
         Kind::Probe => {
@@ -398,6 +423,9 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
     if let Some(error) = engine.config_error() {
         return Receipt::error(kind, &error);
     }
+    if kind == Kind::GpuReading && ids.as_ref().map(Vec::len) != Some(1) {
+        return Receipt::error(kind, "GPU の単発計測は1台のみ選択できます");
+    }
     let (targets, excluded) = match select(kind, &cfg.nodes, ids.as_deref()) {
         Ok(v) => v,
         Err(error) => return Receipt::error(kind, &error),
@@ -423,6 +451,11 @@ pub async fn run(engine: Arc<Engine>, kind: Kind, ids: Option<Vec<String>>, prog
     }
     let mut value = match kind {
         Kind::Network(_) => unreachable!("network jobs return through the sequential worker"),
+        Kind::GpuReading => {
+            let node = &targets[0];
+            let row = tune_core::gpu_reading::read(node).await.unwrap_or_else(|error| json!({"node_id":node.id,"error":error}));
+            json!({"results":[row]})
+        }
         Kind::Probe => engine.run_probe(ids, false).await,
         Kind::Logs => engine.sync_logs(targets.clone()).await,
         Kind::Inventory => engine.run_inventory(ids).await,
@@ -484,6 +517,18 @@ where
 mod tests {
     use super::*;
     use tune_core::engine::NoHost;
+
+    #[test]
+    fn one_shot_gpu_receipt_shows_each_counter_and_missing_values() {
+        let r = Receipt::from_result(
+            Kind::GpuReading,
+            &json!({"results":[{"node_id":"fixture","ok":true,"at":86400000,"gpus":[{"index":0,"util_pct":0,"temp_c":null,"power_w":18}]}]}),
+            vec![],
+        );
+        assert_eq!((r.complete, r.partial), (0, 1));
+        let label = r.rows[0].detail.lines().next().unwrap();
+        assert!(label.contains("使用率 0%") && label.contains("温度 未取得") && label.contains("電力 18 W"));
+    }
 
     #[test]
     fn source_errors_and_null_slots_are_not_complete_log_results() {

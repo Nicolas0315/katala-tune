@@ -37,6 +37,7 @@
 //!   tune dashboard [--minutes N]     ダッシュボードと同じ JSON（ライブの段階は入らない）
 //!   tune update ['{"auto":false}']  自動更新の設定と状態（版・最後に確かめた時刻・用意した版・同梱の道具）を見る・変える
 //!   tune monitor-run [--seconds N]   常時監視を N 秒（既定 180、最大 3600）だけ画面なしで動かし、ダッシュボードの JSON を出す（確認用）
+//!   tune gpu-reading 機体          Windows NVIDIA 機の使用率・温度・電力を1回読み取る
 //!   tune live [--seconds N] 機体 ...  ライブ表示のサンプラーを N 秒（既定 30、最大 300）流し、件数・間隔・遅延・
 //!                                    サンプラー自身の負荷を JSON で（読み取り専用。機体は必ず指定する）
 //!
@@ -73,7 +74,7 @@ use tune_core::{
 
 fn usage() -> ExitCode {
     eprintln!(
-        "使い方: tune <paths|probe|e2e|hygiene|ssh|logs|ledger|last|power|network|capabilities|specs-local|specs|maintenance-plan|status|analyze|inventory|ai|ai-summary|ai-provenance|ai-trace|ai-verify|ai-limits|netsec|live|export|hub-pull|monitor|schedule|metrics|dashboard|monitor-run|agent-push|update|topology-refresh|topology-watch|topology-export> [...]（詳しくは crates/tune-cli/src/main.rs の先頭）"
+        "使い方: tune <paths|probe|e2e|hygiene|ssh|logs|ledger|last|power|network|capabilities|specs-local|specs|maintenance-plan|status|analyze|inventory|ai|ai-summary|ai-provenance|ai-trace|ai-verify|ai-limits|netsec|gpu-reading|live|export|hub-pull|monitor|schedule|metrics|dashboard|monitor-run|agent-push|update|topology-refresh|topology-watch|topology-export> [...]（詳しくは crates/tune-cli/src/main.rs の先頭）"
     );
     ExitCode::from(2)
 }
@@ -304,6 +305,16 @@ async fn ssh_audit(rest: &[String]) -> Result<(), String> {
 }
 
 /// ライブ表示のサンプラーを流して、届き方を測る（画面なし）
+async fn gpu_reading(rest: &[String]) -> Result<(), String> {
+    let [id] = rest else {
+        return Err("Windows NVIDIA 機を1台選択してください".into());
+    };
+    let cfg = nodes::load_config(&nodes::user_config_path())?;
+    let node = cfg.node(id).ok_or("未知の機体です")?;
+    print(&tune_core::gpu_reading::read(node).await?);
+    Ok(())
+}
+
 async fn live(rest: &[String]) -> Result<(), String> {
     use tune_core::live::{Live, Opts, ProcessRoute};
     let mut ids = rest.to_vec();
@@ -752,6 +763,7 @@ async fn async_main(args: Vec<String>) -> ExitCode {
             }
             Err(e) => Err(e),
         },
+        "gpu-reading" => gpu_reading(rest).await,
         "live" => live(rest).await,
         c if c.starts_with("agent-") => agent::run(c, rest).await,
         _ => return usage(),

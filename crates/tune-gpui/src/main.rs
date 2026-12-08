@@ -67,7 +67,7 @@ fn main() {
         Ok(Some(options)) => options,
         Ok(None) => {
             println!(
-                "katala-tune-gpui [--config <ledger.json>] [--data <directory>] [--open <view|node-id>] [--review <file.json>] [--resident [--hidden]] [--selftest [--live <node-id>] [--logs] [--confirm-demo] [--shutdown-check close|quit|native-quit]]\nmacOS / Windows preview; data defaults to a separate gpui-preview directory. --selftest requires both paths; without explicit diagnostics it checks startup and saved-data routes only. --shutdown-check starts a Probe job and expects an injected synthetic transport plus parent markers under <data>/shutdown-check."
+                "katala-tune-gpui [--config <ledger.json>] [--data <directory>] [--open <view|node-id>] [--review <file.json>] [--resident [--hidden]] [--selftest [--live <node-id>] [--gpu-reading <node-id>] [--logs] [--confirm-demo] [--shutdown-check close|quit|native-quit]]\nmacOS / Windows preview; data defaults to a separate gpui-preview directory. --selftest requires both paths; without explicit diagnostics it checks startup and saved-data routes only. --shutdown-check starts a Probe job and expects an injected synthetic transport plus parent markers under <data>/shutdown-check."
             );
             return;
         }
@@ -100,6 +100,7 @@ fn main() {
             options.hidden,
             options.open,
             options.live_id,
+            options.gpu_reading,
             options.logs,
             options.confirm_demo,
             options.review,
