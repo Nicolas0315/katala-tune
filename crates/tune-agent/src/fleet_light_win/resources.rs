@@ -11,21 +11,33 @@ fn text(row: &IWbemClassObject, name: &str) -> Option<String> {
     BSTR::try_from(&field(row, name)?).ok().map(|v| v.to_string())
 }
 
-fn memory(until: Instant) -> Value {
-    // Win32_OperatingSystem reports these four values in KiB.
-    let mut memory = Value::Null;
+fn filetime(value: &str) -> Option<i64> {
+    // The existing collector renders boot in local civil time. FILETIME keeps
+    // the CIM offset and microseconds until that final locale conversion.
+    const EPOCH_MICROS: i64 = 11_644_473_600_000_000;
+    let micros = tune_windows_metrics::dmtf_datetime(value)?.timestamp_micros();
+    micros.checked_add(EPOCH_MICROS)?.checked_mul(10).filter(|ticks| *ticks >= 0)
+}
+
+fn operating_system(until: Instant) -> Value {
+    let mut report = Value::Null;
     let result = tune_windows_metrics::wmi::with_local_cim(|svc| {
-        rows(svc, "SELECT TotalVisibleMemorySize,FreePhysicalMemory,TotalVirtualMemorySize,FreeVirtualMemory FROM Win32_OperatingSystem", until, |row| {
-            let mut values = serde_json::Map::new();
-            for key in ["TotalVisibleMemorySize", "FreePhysicalMemory", "TotalVirtualMemorySize", "FreeVirtualMemory"] {
-                let kib = text(&row, key).and_then(|value| value.parse::<u64>().ok()).ok_or("missing memory counter")?;
-                values.insert(key.into(), json!(kib));
-            }
-            memory = Value::Object(values);
-            Ok(())
-        })
+        rows(
+            svc,
+            "SELECT Caption,Version,LastBootUpTime,TotalVisibleMemorySize,FreePhysicalMemory,TotalVirtualMemorySize,FreeVirtualMemory FROM Win32_OperatingSystem",
+            until,
+            |row| {
+                let memory = ["TotalVisibleMemorySize", "FreePhysicalMemory", "TotalVirtualMemorySize", "FreeVirtualMemory"]
+                    .into_iter()
+                    .map(|key| Some((key.to_owned(), json!(text(&row, key)?.parse::<u64>().ok()?))))
+                    .collect::<Option<serde_json::Map<_, _>>>();
+                let label = |key, max| text(&row, key).filter(|v| !v.trim().is_empty() && v.len() <= max && !v.chars().any(char::is_control));
+                report = json!({"identity":{"caption":label("Caption",256),"version":label("Version",64),"boot_filetime":text(&row,"LastBootUpTime").as_deref().and_then(filetime)},"memory_kib":memory});
+                Ok(())
+            },
+        )
     });
-    if result.is_err() { Value::Null } else { memory }
+    if result.is_err() { Value::Null } else { report }
 }
 
 fn gpu(_: Instant) -> Value {
@@ -83,16 +95,32 @@ fn defender(until: Instant) -> Value {
 pub(crate) fn report() {
     let until = Instant::now() + Duration::from_secs(8);
     let (tx, rx) = mpsc::channel();
-    for (key, read) in [("storage", volumes as fn(Instant) -> Value), ("defender", defender), ("memory_kib", memory), ("gpu_lines", gpu)] {
+    for (key, read) in [("storage", volumes as fn(Instant) -> Value), ("defender", defender), ("os", operating_system), ("gpu_lines", gpu)] {
         let tx = tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send((key, read(until)));
         });
     }
     drop(tx);
-    let mut report = json!({"schema":"fleet_light_windows_resources_v1","storage":null,"defender":null,"memory_kib":null,"gpu_lines":null});
+    let mut report = json!({"schema":"fleet_light_windows_resources_v1","storage":null,"defender":null,"memory_kib":null,"identity":null,"gpu_lines":null});
     while let Ok((key, value)) = rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-        report[key] = value;
+        if key == "os" {
+            report["memory_kib"] = value["memory_kib"].clone();
+            report["identity"] = value["identity"].clone();
+        } else {
+            report[key] = value;
+        }
     }
     println!("{report}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn boot_offset_and_microseconds_survive_the_cim_conversion() {
+        assert_eq!(filetime("19700101090000.123456+540"), Some(116_444_736_001_234_560));
+        assert_eq!(filetime("19691231190000.123456-300"), filetime("19700101000000.123456+000"));
+        assert!(filetime("20260101000000.000000+***").is_none());
+    }
 }

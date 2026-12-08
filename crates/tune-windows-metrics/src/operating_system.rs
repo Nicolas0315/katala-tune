@@ -1,6 +1,17 @@
 //! The OS label, local-clock uptime and virtual-memory commit used by Windows snapshots.
 use serde::{Deserialize, Serialize};
 
+#[cfg(any(windows, test))]
+pub fn dmtf_datetime(s: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    use chrono::{FixedOffset, NaiveDateTime, TimeZone};
+    if !s.is_ascii() || s.len() != 25 || !matches!(s.as_bytes()[21], b'+' | b'-') {
+        return None;
+    }
+    let local = NaiveDateTime::parse_from_str(&s[..21], "%Y%m%d%H%M%S%.f").ok()?;
+    let offset = FixedOffset::east_opt(s[21..].parse::<i32>().ok()? * 60)?;
+    offset.from_local_datetime(&local).single()
+}
+
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct OperatingSystem {
     label: Option<String>,
@@ -19,7 +30,7 @@ impl OperatingSystem {
         free_kib: Option<u64>,
         now: chrono::NaiveDateTime,
     ) -> Self {
-        use chrono::{FixedOffset, Local, NaiveDateTime, TimeZone};
+        use chrono::Local;
         let caption = caption.filter(|v| !v.trim().is_empty() && v.len() <= 256);
         let build = build.filter(|v| !v.trim().is_empty() && v.len() <= 64);
         let label = match (caption, build) {
@@ -31,12 +42,7 @@ impl OperatingSystem {
         let uptime_h = boot.and_then(|s| {
             // DMTF datetime ends in a signed displacement in minutes. The old
             // CIM DateTime subtraction uses local civil time at both ends.
-            if !s.is_ascii() || s.len() != 25 || !matches!(s.as_bytes()[21], b'+' | b'-') {
-                return None;
-            }
-            let local = NaiveDateTime::parse_from_str(&s[..21], "%Y%m%d%H%M%S%.f").ok()?;
-            let offset = FixedOffset::east_opt(s[21..].parse::<i32>().ok()? * 60)?;
-            let at = offset.from_local_datetime(&local).single()?.with_timezone(&Local).naive_local();
+            let at = dmtf_datetime(s)?.with_timezone(&Local).naive_local();
             Some(one_decimal((now - at).num_milliseconds() as f64 / 3_600_000.0))
         });
         let commit_pct = total_kib.zip(free_kib).filter(|(t, f)| *t > 0 && f <= t).map(|(t, f)| one_decimal((1.0 - f as f64 / t as f64) * 100.0));
