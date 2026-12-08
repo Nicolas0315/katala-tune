@@ -183,6 +183,7 @@ async fn windows_probe() -> Result<Value, String> {
         (true, false) => "Windows の調査に失敗した".to_string(),
         (true, true) => "調査の結果が無い".to_string(),
     })?;
+    volumes.add_power_plan(&mut data);
     volumes.add_startup(&mut data);
     if data.get("bench").is_none_or(Value::is_null) {
         let b = run("python", &["-c", BENCH_PY], None, Duration::from_secs(60)).await;
