@@ -83,7 +83,7 @@ fn defender(until: Instant) -> Value {
     let result = with_namespace(r"ROOT\Microsoft\Windows\Defender", |svc| {
         rows(svc, "SELECT AMRunningMode,RealTimeProtectionEnabled,AntivirusSignatureAge,QuickScanEndTime FROM MSFT_MpComputerStatus", until, |row| {
             let mode = text(&row, "AMRunningMode").ok_or("missing mode")?;
-            let realtime = field(&row, "RealTimeProtectionEnabled").and_then(|v| bool::try_from(&v).ok()).ok_or("missing protection state")?;
+            let realtime = tune_windows_metrics::defender::realtime(&row).ok_or("missing protection state")?;
             let age = field(&row, "AntivirusSignatureAge").and_then(|v| u32::try_from(&v).ok()).ok_or("missing signature age")?;
             data = json!({"mode":mode,"realtime":realtime,"age":age,"last_quick":text(&row, "QuickScanEndTime")});
             Ok(())

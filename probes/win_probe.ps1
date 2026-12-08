@@ -328,10 +328,13 @@ if (-not $physicalMemoryNative) {
 }
 
 # Defender
-$mp = Get-MpComputerStatus
-$excl = $null
-$pref = Get-MpPreference
-if ($pref -and $pref.ExclusionPath -and ($pref.ExclusionPath -notmatch 'N/A')) { $excl = @($pref.ExclusionPath).Count }
+$mp = $null; $excl = $null
+# Network security uses the full status projection for its existing detail job.
+if (-not $physicalMemoryNative -or -not $NoNetwork) { $mp = Get-MpComputerStatus }
+if (-not $physicalMemoryNative) {
+  $pref = Get-MpPreference
+  if ($pref -and $pref.ExclusionPath -and ($pref.ExclusionPath -notmatch 'N/A')) { $excl = @($pref.ExclusionPath).Count }
+}
 
 # GPU: a single bounded query per analysis; no daemon, setters or process-name query.
 # BEGIN GPU TELEMETRY

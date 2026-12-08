@@ -17,6 +17,8 @@ fn volume_budget(remaining: Duration) -> Duration {
 pub struct Report {
     #[serde(skip)]
     power_plan: crate::power_plan::PowerPlan,
+    #[serde(skip)]
+    defender: crate::defender::Summary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     os: Option<crate::operating_system::OperatingSystem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -32,6 +34,11 @@ pub struct Report {
 pub const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
 
 impl Report {
+    pub fn add_defender(&self, snapshot: &mut serde_json::Value) {
+        snapshot["defender"] = serde_json::json!(self.defender);
+        snapshot["section_implementations"]["defender_summary"] = serde_json::json!("rust");
+    }
+
     pub fn add_power_plan(&mut self, snapshot: &mut serde_json::Value) {
         let plan = std::mem::take(&mut self.power_plan);
         let (guid, name) = plan.active.unzip();
@@ -139,7 +146,7 @@ const MAX_FRAME: usize = 8192;
 #[cfg(any(test, windows))]
 const MAX_FINAL_FRAME: usize = MAX_SNAPSHOT_BYTES + MAX_FRAME;
 #[cfg(any(test, windows))]
-const MAX_STREAM: usize = MAX_FINAL_FRAME + 16 + 4 * (MAX_FRAME + 1) + MAX_FINAL_FRAME + 1;
+const MAX_STREAM: usize = MAX_FINAL_FRAME + 256 + 4 * (MAX_FRAME + 1) + MAX_FINAL_FRAME + 1;
 
 #[cfg(any(test, windows))]
 fn last_report(bytes: &[u8]) -> Option<Report> {
@@ -153,18 +160,28 @@ fn last_report(bytes: &[u8]) -> Option<Report> {
     } else {
         (None, bytes)
     };
+    let mut defender = None;
     let mut report = bytes
         .split_inclusive(|b| *b == b'\n')
-        .take(5)
+        .take(6)
         .enumerate()
         .filter_map(|(index, line)| {
             let line = line.strip_suffix(b"\n")?;
-            if line.len() > if index == 4 { MAX_FINAL_FRAME } else { MAX_FRAME } {
+            if let Some(payload) = line.strip_prefix(br#"{"defender_summary":"#).and_then(|line| line.strip_suffix(b"}")) {
+                if payload.len() <= 128 {
+                    defender = serde_json::from_slice(payload).ok();
+                }
+                return None;
+            }
+            if index >= 5 || line.len() > if index == 4 { MAX_FINAL_FRAME } else { MAX_FRAME } {
                 return None;
             }
             serde_json::from_slice::<Report>(line).ok().filter(|r| r.disks.len() <= 26)
         })
         .last();
+    if let Some(summary) = defender {
+        report.get_or_insert_with(Report::default).defender = summary;
+    }
     if let Some(power_plan) = power_plan {
         report.get_or_insert_with(Report::default).power_plan = power_plan;
     }
@@ -234,7 +251,18 @@ pub fn worker(scope: Scope) -> std::process::ExitCode {
         }
         Ok(report)
     });
-    if emit(&result.unwrap_or_default(), stream).is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if emit(&result.unwrap_or_default(), stream).is_err() {
+        return ExitCode::FAILURE;
+    }
+    if stream {
+        use std::io::Write;
+        let summary = crate::defender::collect();
+        let mut out = std::io::stdout().lock();
+        if serde_json::to_writer(&mut out, &serde_json::json!({"defender_summary":summary})).is_err() || writeln!(out).and_then(|()| out.flush()).is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 #[cfg(windows)]
@@ -276,6 +304,16 @@ fn collect_disks(svc: &windows::Win32::System::Wmi::IWbemServices, read_deadline
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn defender_preserves_false_and_missing_independently_of_an_earlier_provider_failure() {
+        let bytes = b"{\"disks\":[],\"complete\":false}\n{\"defender_summary\":{\"realtime\":false,\"exclusions\":null}}\n";
+        let mut snapshot = serde_json::json!({});
+        last_report(bytes).unwrap().add_defender(&mut snapshot);
+        assert_eq!(snapshot["defender"], serde_json::json!({"realtime":false,"exclusions":null}));
+        last_report(&bytes[..bytes.len() - 1]).unwrap().add_defender(&mut snapshot);
+        assert_eq!(snapshot["defender"], serde_json::json!({"realtime":null,"exclusions":null}));
+    }
+
     #[test]
     fn power_plan_survives_a_later_provider_timeout_and_preserves_order_and_package_fields() {
         let frame = serde_json::json!({"power_plan":{"active":["b","節電 (試験)"],"plans":["b","a"]}});
