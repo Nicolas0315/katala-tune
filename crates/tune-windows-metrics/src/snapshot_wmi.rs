@@ -168,11 +168,11 @@ fn last_report(bytes: &[u8]) -> Option<Report> {
     };
     let mut defender = None;
     let mut services = None;
+    let mut wmi_frames = 0;
     let mut report = bytes
         .split_inclusive(|b| *b == b'\n')
         .take(7)
-        .enumerate()
-        .filter_map(|(index, line)| {
+        .filter_map(|line| {
             let line = line.strip_suffix(b"\n")?;
             if let Some(payload) = line.strip_prefix(br#"{"fixed_services":"#).and_then(|line| line.strip_suffix(b"}")) {
                 if payload.len() <= 1024 {
@@ -186,6 +186,8 @@ fn last_report(bytes: &[u8]) -> Option<Report> {
                 }
                 return None;
             }
+            let index = wmi_frames;
+            wmi_frames += 1;
             if index >= 5 || line.len() > if index == 4 { MAX_FINAL_FRAME } else { MAX_FRAME } {
                 return None;
             }
@@ -248,6 +250,16 @@ pub fn worker(scope: Scope) -> std::process::ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    // SCM has no WMI dependency. Publish its rows before a slow CIM class can
+    // exhaust the worker deadline and discard this independent observation.
+    if stream {
+        use std::io::Write;
+        let services = crate::services::collect();
+        let mut out = std::io::stdout().lock();
+        if serde_json::to_writer(&mut out, &serde_json::json!({"fixed_services":services})).is_err() || writeln!(out).and_then(|()| out.flush()).is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
     let result = with_local_cim(|svc| {
         let mut report = Report::default();
         if scope != Scope::Disks {
@@ -272,12 +284,6 @@ pub fn worker(scope: Scope) -> std::process::ExitCode {
     }
     if stream {
         use std::io::Write;
-        let services = crate::services::collect();
-        let mut out = std::io::stdout().lock();
-        if serde_json::to_writer(&mut out, &serde_json::json!({"fixed_services":services})).is_err() || writeln!(out).and_then(|()| out.flush()).is_err() {
-            return ExitCode::FAILURE;
-        }
-        drop(out);
         let summary = crate::defender::collect();
         let mut out = std::io::stdout().lock();
         if serde_json::to_writer(&mut out, &serde_json::json!({"defender_summary":summary})).is_err() || writeln!(out).and_then(|()| out.flush()).is_err() {
@@ -326,6 +332,25 @@ fn collect_disks(svc: &windows::Win32::System::Wmi::IWbemServices, read_deadline
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn earlier_scm_frame_survives_interrupted_wmi_and_preserves_the_final_startup_budget() {
+        let mut bytes = b"{\"fixed_services\":[{\"name\":\"SysMain\",\"status\":\"Running\",\"start\":\"Automatic\"}]}\n".to_vec();
+        let mut interrupted = bytes.clone();
+        interrupted.extend_from_slice(b"{\"os\":");
+        let mut snapshot = serde_json::json!({});
+        last_report(&interrupted).unwrap().add_services(&mut snapshot);
+        assert_eq!(snapshot["services"][0]["name"], "SysMain");
+        bytes.extend(b"{\"disks\":[],\"complete\":false}\n".repeat(4));
+        let final_frame = serde_json::json!({"disks":[],"complete":true,"startup":{"complete":true,"names":["x".repeat(MAX_FRAME+9)]}});
+        bytes.extend(serde_json::to_vec(&final_frame).unwrap());
+        bytes.push(b'\n');
+        let mut report = last_report(&bytes).unwrap();
+        report.add_services(&mut snapshot);
+        report.add_startup(&mut snapshot);
+        assert_eq!(snapshot["services"][0]["name"], "SysMain");
+        assert_eq!(snapshot["startup_availability"], "available");
+    }
+
     #[test]
     fn missing_service_and_unreadable_start_keep_the_old_row_shape_and_order() {
         let rows = serde_json::json!([{"name":"SysMain","status":"Paused","start":""},{"name":"DiagTrack","status":"Stopped","start":"Manual"}]);
