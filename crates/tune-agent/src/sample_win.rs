@@ -563,6 +563,14 @@ mod tests {
     }
 
     #[test]
+    fn detail_snapshot_keeps_idle_and_excludes_its_own_sampler() {
+        let rows = fleet_process_snapshot().expect("read the kernel process snapshot");
+        assert!(rows.iter().any(|p| p.pid == 0 && p.image == "System Idle Process"));
+        assert!(!rows.iter().any(|p| p.pid == std::process::id()));
+        assert!(rows.iter().any(|p| p.pid != 0 && !p.image.is_empty()));
+    }
+
+    #[test]
     fn process_snapshot_sees_this_process_and_its_parent() {
         let mut buf = vec![0u64; 8];
         let raw = processes(&mut buf).unwrap();
