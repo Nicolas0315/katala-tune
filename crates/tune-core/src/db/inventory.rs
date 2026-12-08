@@ -1,11 +1,11 @@
 //! 道具の棚卸し（lib/db.js の inventory / inventory_events / inventory_nodes と saveInventory・inventory・inventoryEvents）。
 //! 表の定義と書き方は lib/db.js と同じ（Electron 版と同じ DB を読み書きする）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::params;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{Result, Store, row_json};
 use crate::inventory::Item;
@@ -52,6 +52,12 @@ impl Store {
     /// 棚卸しの結果で機体の一覧を置き換える。初回は増減を記録しない（全部が「追加」になるため）。
     /// skip_sources（取り方が失敗した種類）は前回の一覧を残し、削除と見なさない
     pub fn save_inventory(&self, node_id: &str, items: &[Item], now: i64, skip_sources: &[String]) -> Result<InventorySaved> {
+        self.save_inventory_report(node_id, items, now, skip_sources, &Value::Null)
+    }
+
+    pub(crate) fn save_inventory_report(&self, node_id: &str, items: &[Item], now: i64, skip_sources: &[String], report: &Value) -> Result<InventorySaved> {
+        let warnings = report["errors"].as_array().map_or(0, Vec::len);
+        let implementation = crate::inventory::implementation(report);
         let mut prev_order: Vec<(String, String)> = Vec::new();
         let mut prev: HashMap<(String, String), Prev> = HashMap::new();
         {
@@ -74,11 +80,12 @@ impl Store {
                 skipped.push(s.clone());
             }
         }
-        let skip: HashSet<&String> = skipped.iter().collect();
         let mut c = InventorySaved { added: 0, removed: 0, updated: 0, total: items.len(), baseline, skipped: skipped.clone() };
         // 0 や空文字は JS では偽
         let removed = |p: &Prev| p.removed_at.is_some_and(|x| x != 0);
         self.tx(|db| {
+            let mut retained: BTreeMap<&str, usize> = skipped.iter().map(|s| (s.as_str(), 0)).collect();
+            let mut observed = retained.clone();
             let mut ev = db.prepare_cached("INSERT INTO inventory_events (ts, node_id, source, name, kind, from_version, to_version) VALUES (?, ?, ?, ?, ?, ?, ?)")?;
             let mut up = db.prepare_cached(
                 "INSERT INTO inventory (node_id, source, name, version, explicit, extra, first_seen, last_seen, removed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
@@ -87,6 +94,9 @@ impl Store {
                  first_seen = CASE WHEN inventory.removed_at IS NULL THEN inventory.first_seen ELSE excluded.first_seen END, removed_at = NULL",
             )?;
             for it in items {
+                if let Some(count) = observed.get_mut(it.source.as_str()) {
+                    *count += 1;
+                }
                 let old = prev.remove(&(it.source.clone(), it.name.clone()));
                 let first = match &old {
                     Some(o) if !removed(o) => o.first_seen,
@@ -115,7 +125,11 @@ impl Store {
             }
             for k in &prev_order {
                 let Some(old) = prev.get(k) else { continue };
-                if removed(old) || skip.contains(&old.source) {
+                if removed(old) {
+                    continue;
+                }
+                if let Some(count) = retained.get_mut(old.source.as_str()) {
+                    *count += 1;
                     continue;
                 }
                 db.prepare_cached("UPDATE inventory SET removed_at = ? WHERE node_id = ? AND source = ? AND name = ?")?.execute(params![now, node_id, old.source, old.name])?;
@@ -127,6 +141,11 @@ impl Store {
                  ON CONFLICT (node_id) DO UPDATE SET last_ok_at = excluded.last_ok_at",
             )?
             .execute(params![node_id, now, now])?;
+            let state = if retained.is_empty() && warnings == 0 { "complete" } else { "partial" };
+            self.set_meta(&format!("inventoryAttempt:{node_id}"), &json!({
+                "at": now, "state": state,
+                "implementation":implementation, "missing_sources":retained, "observed_in_missing_sources":observed, "warnings":warnings,
+            }))?;
             Ok(())
         })?;
         Ok(c)
@@ -205,6 +224,41 @@ mod tests {
         let ev: Vec<String> =
             db.inventory_events(200).unwrap().iter().map(|e| format!("{}:{}", e["kind"].as_str().unwrap(), e["name"].as_str().unwrap())).collect();
         assert_eq!(ev, ["added:b", "removed:b", "added:c", "updated:a"]);
+    }
+
+    #[test]
+    fn inventory_report_persists_only_known_collector_routes() {
+        let db = Store::open_in_memory().unwrap();
+        for route in ["rust", "legacy_python", "legacy_powershell", "unrecognized"] {
+            let wire = json!({"items":[], "implementation":route});
+            let report = crate::inventory::parse_result("n", &crate::collect::RunResult { code: Some(0), out: wire.to_string(), err: String::new() }, 0.0);
+            db.save_inventory_report("n", &[], 1000, &[], &report).unwrap();
+            let stored = db.get_meta("inventoryAttempt:n").unwrap().unwrap();
+            let expected = (route != "unrecognized").then_some(route);
+            assert_eq!(report["implementation"].as_str(), expected);
+            assert_eq!(stored["implementation"].as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn inventory_attempt_counts_retained_and_unobserved_sources() {
+        let db = Store::open_in_memory().unwrap();
+        db.save_inventory("n", &[it("brew", "old", "1"), it("brew", "seen", "1")], 1000, &[]).unwrap();
+        db.save_inventory_report(
+            "n",
+            &[it("brew", "seen", "2")],
+            2000,
+            &["brew".into(), "bin".into()],
+            &json!({"implementation":"rust","errors":["private path"]}),
+        )
+        .unwrap();
+        let receipt = db.get_meta("inventoryAttempt:n").unwrap().unwrap();
+        assert_eq!(
+            receipt,
+            json!({"state":"partial","at":2000,"implementation":"rust","warnings":1,"missing_sources":{"bin":0,"brew":1},"observed_in_missing_sources":{"bin":0,"brew":1}})
+        );
+        db.save_inventory("n", &[], 3000, &[]).unwrap();
+        assert_eq!(db.get_meta("inventoryAttempt:n").unwrap().unwrap()["state"], "complete");
     }
 
     #[test]

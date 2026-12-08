@@ -126,6 +126,7 @@ pub struct Group {
     /// 機体（入れた順）→ (版, 種類)
     pub nodes: Vec<(String, Vec<Value>, Vec<String>)>,
     pub drift: bool,
+    pub(crate) oldest_seen: HashMap<String, i64>,
 }
 
 impl Group {
@@ -192,6 +193,7 @@ pub fn matrix(rows: &[Value], match_slug: Option<&SlugFn<'_>>, explicit_only: bo
                 sources: Vec::new(),
                 nodes: Vec::new(),
                 drift: false,
+                oldest_seen: HashMap::new(),
             }
         });
         let source = js::string(r.get("source"));
@@ -199,6 +201,9 @@ pub fn matrix(rows: &[Value], match_slug: Option<&SlugFn<'_>>, explicit_only: bo
             g.sources.push(source.clone());
         }
         let node_id = js::string(r.get("node_id"));
+        if let Some(seen) = r["last_seen"].as_i64() {
+            g.oldest_seen.entry(node_id.clone()).and_modify(|prior| *prior = (*prior).min(seen)).or_insert(seen);
+        }
         let pos = match g.nodes.iter().position(|(n, _, _)| *n == node_id) {
             Some(p) => p,
             None => {
@@ -271,6 +276,10 @@ fn windows_remote_command() -> (String, Vec<u8>) {
     (remote, input)
 }
 
+pub(crate) fn implementation(report: &Value) -> Option<&str> {
+    report["implementation"].as_str().filter(|s| matches!(*s, "rust" | "legacy_python" | "legacy_powershell"))
+}
+
 /// 調査の出力を結果の形にする（inventoryNode の後半）
 pub fn parse_result(node_id: &str, res: &RunResult, wall_s: f64) -> Value {
     let data = last_json_line(&res.out).filter(|d| d.get("items").is_some_and(Value::is_array));
@@ -286,7 +295,11 @@ pub fn parse_result(node_id: &str, res: &RunResult, wall_s: f64) -> Value {
     };
     let items: Vec<Value> = normalize_items(js::arr(data.get("items"))).iter().map(Item::to_json).collect();
     let or_empty = |k: &str| data.get(k).filter(|v| js::truthy(Some(v))).cloned().unwrap_or_else(|| json!([]));
-    json!({ "node_id": node_id, "ok": true, "items": items, "errors": or_empty("errors"), "failedSources": or_empty("failed_sources"), "wall_s": wall_s, "at": now_ms() })
+    let mut result = json!({ "node_id": node_id, "ok": true, "items": items, "errors": or_empty("errors"), "failedSources": or_empty("failed_sources"), "wall_s": wall_s, "at": now_ms() });
+    if let Some(route) = implementation(&data) {
+        result["implementation"] = json!(route);
+    }
+    result
 }
 
 /// 結果の items を保存用の形に戻す

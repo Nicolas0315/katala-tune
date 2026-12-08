@@ -83,7 +83,7 @@ impl Engine {
         let out = if js::truthy(r.get("ok")) {
             let skip: Vec<String> = js::arr(r.get("failedSources")).iter().map(|s| js::string(Some(s))).collect();
             let at = r.get("at").and_then(Value::as_i64).unwrap_or_else(now_ms);
-            match self.with_db(|d| d.save_inventory(&n.id, &items_of(&r), at, &skip)) {
+            match self.with_db(|d| d.save_inventory_report(&n.id, &items_of(&r), at, &skip, &r)) {
                 Ok(c) => {
                     lock(&self.tools.last_inventory_error).remove(&n.id);
                     let mut o = serde_json::to_value(&c).unwrap_or(Value::Null);
@@ -91,6 +91,9 @@ impl Engine {
                     o["ok"] = json!(true);
                     o["wall_s"] = r["wall_s"].clone();
                     o["errors"] = r["errors"].clone();
+                    if let Some(implementation) = r.get("implementation") {
+                        o["implementation"] = implementation.clone();
+                    }
                     o
                 }
                 Err(e) => {
@@ -101,6 +104,13 @@ impl Engine {
             }
         } else {
             let e = js::string(r.get("error"));
+            let reason = if e == "native_cli_update_required" { "native_cli_update_required" } else { "collection_failed" };
+            let attempt = json!({"state":"failed","at":r["at"].as_i64().unwrap_or_else(now_ms),"reason":reason});
+            let saved = self.with_db(|d| d.set_meta(&format!("inventoryAttempt:{}", n.id), &attempt));
+            let e = match saved {
+                Ok(()) => e,
+                Err(err) => format!("{e}（失敗記録を保存できませんでした: {err}）"),
+            };
             lock(&self.tools.last_inventory_error).insert(n.id.clone(), e.clone());
             json!({ "node_id": n.id, "ok": false, "error": e })
         };
@@ -112,7 +122,13 @@ impl Engine {
     /// all: 依存として入ったものも含める（既定は自分で入れたものだけ）。下書きはいつも自分で入れたものだけから作る
     pub fn inventory_view(&self, all: bool) -> Result<Value, String> {
         let cfg = self.config();
-        let (rows, events, cached, exclude, last_at, marks) = self.with_db(|d| {
+        let (rows, events, cached, exclude, last_at, marks, mut attempts) = self.with_db(|d| {
+            let mut attempts = HashMap::new();
+            for node in &cfg.nodes {
+                if let Some(record) = d.get_meta(&format!("inventoryAttempt:{}", node.id))? {
+                    attempts.insert(node.id.clone(), record);
+                }
+            }
             Ok((
                 d.inventory(None, false)?,
                 d.inventory_events(100)?,
@@ -120,6 +136,7 @@ impl Engine {
                 d.get_meta(dogu::META_EXCLUDE)?,
                 d.get_meta("lastInventoryAt")?,
                 d.inventory_nodes()?,
+                attempts,
             ))
         })?;
         let tools: Option<Vec<Value>> = cached.as_ref().map(|c| js::arr(c.get("tools")).to_vec());
@@ -134,6 +151,9 @@ impl Engine {
             .iter()
             .map(|g| {
                 let mut v = g.to_json();
+                for (id, at) in &g.oldest_seen {
+                    v["nodes"][id]["oldest_seen"] = json!(at);
+                }
                 let cat = g.slug.as_ref().and_then(|s| cats.get(s)).filter(|c| js::truthy(Some(c))).cloned().unwrap_or(Value::Null);
                 v["category"] = cat;
                 v
@@ -146,7 +166,13 @@ impl Engine {
             .map(|n| {
                 let count = rows.iter().filter(|r| js::is_str(r.get("node_id"), &n.id) && js::truthy(r.get("explicit"))).count();
                 let last_ok = marks.iter().find(|m| js::is_str(m.get("node_id"), &n.id)).and_then(|m| m.get("last_ok_at").cloned()).unwrap_or(Value::Null);
-                json!({ "id": n.id, "os": n.os, "count": count, "error": errors.get(&n.id), "last_ok_at": last_ok })
+                // Another compatible writer can update inventory_nodes without our optional receipt.
+                let attempt = attempts.remove(&n.id).filter(|r| match r["at"].as_i64() {
+                    Some(at) if r["state"] == "failed" => last_ok.as_i64().is_none_or(|saved| at >= saved),
+                    Some(at) => last_ok.as_i64() == Some(at),
+                    None => false,
+                });
+                json!({ "id": n.id, "os": n.os, "count": count, "error": errors.get(&n.id), "last_ok_at": last_ok, "attempt":attempt, "excluded":n.refusal() })
             })
             .collect();
         let exclude: Vec<String> = exclude.as_ref().map(|e| js::arr(Some(e)).iter().map(|s| js::string(Some(s))).collect()).unwrap_or_default();
