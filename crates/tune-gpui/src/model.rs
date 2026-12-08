@@ -39,6 +39,25 @@ pub struct Finding {
     pub action_label: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FindingSummary {
+    counts: [usize; 3],
+    lead: Option<usize>,
+}
+
+impl FindingSummary {
+    fn new(findings: &[Finding]) -> Self {
+        let mut summary = Self::default();
+        for (index, finding) in findings.iter().enumerate() {
+            summary.counts[finding.severity as usize] += 1;
+            if summary.lead.is_none_or(|lead| finding.severity < findings[lead].severity) {
+                summary.lead = Some(index);
+            }
+        }
+        summary
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Health {
     /// 台帳で運用対象外。過去の分析と現在の対象範囲を混同しない。
@@ -61,6 +80,7 @@ pub struct NodeView {
     pub mem_avail_pct: Option<f64>,
     pub uptime_h: Option<f64>,
     pub findings: Vec<Finding>,
+    summary: FindingSummary,
     /// 直近の履歴（古い順）。画面の推移グラフ用
     pub score_trend: Vec<f64>,
     pub cpu_trend: Vec<f64>,
@@ -69,7 +89,30 @@ pub struct NodeView {
 
 impl NodeView {
     pub fn count(&self, s: Severity) -> usize {
-        self.findings.iter().filter(|f| f.severity == s).count()
+        self.summary.counts[s as usize]
+    }
+
+    pub fn card_time(&self, now: i64) -> String {
+        let label = match (&self.health, self.at_ms) {
+            (Health::Failed(_), Some(t)) if t <= now => format!("最終失敗 {}", ago(now, t)),
+            (Health::Failed(_), Some(_)) => "失敗時刻が未来".into(),
+            (Health::Failed(_), None) => "失敗時刻不明".into(),
+            (Health::Scored(_), Some(t)) if now.saturating_sub(t) > 7_200_000 => format!("古い観測 · {}", ago(now, t)),
+            (Health::Scored(_), Some(t)) if t <= now => format!("最終観測 {}", ago(now, t)),
+            (Health::Scored(_), Some(_)) => "観測時刻が未来".into(),
+            (Health::Scored(_), None) => "観測時刻不明".into(),
+            _ => return self.os.clone(),
+        };
+        format!("{} · {label}", self.os)
+    }
+
+    pub fn card_summary(&self) -> &str {
+        match &self.health {
+            Health::Failed(reason) if reason.is_empty() => "直近の分析に失敗",
+            Health::Failed(reason) | Health::Excluded(reason) => reason,
+            Health::Unobserved => "分析結果はまだありません",
+            Health::Scored(_) => self.summary.lead.map_or("保存した分析に所見なし", |i| self.findings[i].title.as_str()),
+        }
     }
 
     /// 並べ替えの鍵。要対応が多い順、次に注意、次にスコアの低い順
@@ -79,6 +122,57 @@ impl NodeView {
             _ => 0,
         };
         (matches!(self.health, Health::Excluded(_)), std::cmp::Reverse(self.count(Severity::Critical)), std::cmp::Reverse(self.count(Severity::Warn)), score)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FleetFilter {
+    #[default]
+    All,
+    Attention,
+    Missing,
+    Excluded,
+}
+
+impl FleetFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::Attention, Self::Missing, Self::Excluded];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全体",
+            Self::Attention => "要対応・注意",
+            Self::Missing => "未観測・失敗",
+            Self::Excluded => "運用対象外",
+        }
+    }
+
+    pub fn matches(self, node: &NodeView) -> bool {
+        match self {
+            Self::All => true,
+            Self::Attention => matches!(node.health, Health::Scored(_)) && node.count(Severity::Critical) + node.count(Severity::Warn) > 0,
+            Self::Missing => matches!(node.health, Health::Unobserved | Health::Failed(_)),
+            Self::Excluded => matches!(node.health, Health::Excluded(_)),
+        }
+    }
+}
+
+pub struct FleetOverview {
+    pub order: Vec<usize>,
+    pub node_counts: [usize; 4],
+    pub critical: usize,
+    pub warn: usize,
+}
+
+impl FleetOverview {
+    pub fn from_nodes(nodes: &[NodeView]) -> Self {
+        let mut order: Vec<_> = (0..nodes.len()).collect();
+        order.sort_by_key(|&i| nodes[i].urgency());
+        Self {
+            order,
+            node_counts: FleetFilter::ALL.map(|filter| nodes.iter().filter(|n| filter.matches(n)).count()),
+            critical: nodes.iter().map(|n| n.count(Severity::Critical)).sum(),
+            warn: nodes.iter().map(|n| n.count(Severity::Warn)).sum(),
+        }
     }
 }
 
@@ -122,7 +216,6 @@ pub fn build(ledger_nodes: &[Value], last: &[Value]) -> Vec<NodeView> {
             let id = str_of(n.get("id"));
             let r = last.iter().find(|r| r.get("node_id").and_then(Value::as_str) == Some(id.as_str()));
             let state = tune_core::nodes::op_state(n);
-            let data = state.active.then(|| r.and_then(|r| r.get("data"))).flatten();
             let health = if !state.active {
                 Health::Excluded(format!(
                     "{}{}",
@@ -136,8 +229,9 @@ pub fn build(ledger_nodes: &[Value], last: &[Value]) -> Vec<NodeView> {
                     Some(r) => Health::Scored(r.get("score").and_then(Value::as_u64).map_or(0, |s| s.min(100) as u32)),
                 }
             };
-            let findings = r
-                .filter(|_| state.active)
+            let data = r.filter(|_| matches!(health, Health::Scored(_))).and_then(|r| r.get("data"));
+            let findings: Vec<_> = r
+                .filter(|_| matches!(health, Health::Scored(_)))
                 .and_then(|r| r.get("findings"))
                 .and_then(Value::as_array)
                 .map(|a| a.iter().map(finding).collect())
@@ -151,6 +245,7 @@ pub fn build(ledger_nodes: &[Value], last: &[Value]) -> Vec<NodeView> {
                 cpu_busy: data.and_then(|d| d.get("cpu_busy")).and_then(Value::as_f64),
                 mem_avail_pct: data.and_then(|d| d.get("memory")).and_then(|m| m.get("available_pct")).and_then(Value::as_f64),
                 uptime_h: data.and_then(|d| d.get("host")).and_then(|h| h.get("uptime_h")).and_then(Value::as_f64),
+                summary: FindingSummary::new(&findings),
                 findings,
                 score_trend: Vec::new(),
                 cpu_trend: Vec::new(),
@@ -322,34 +417,56 @@ mod tests {
 
     #[test]
     fn urgency_puts_critical_first() {
-        let mk = |crit: usize, score| NodeView {
-            id: String::new(),
-            os: String::new(),
-            role: String::new(),
-            health: Health::Scored(score),
-            at_ms: None,
-            cpu_busy: None,
-            mem_avail_pct: None,
-            uptime_h: None,
-            score_trend: vec![],
-            cpu_trend: vec![],
-            mem_trend: vec![],
-            findings: (0..crit)
-                .map(|_| Finding {
-                    severity: Severity::Critical,
-                    title: String::new(),
-                    detail: String::new(),
-                    advice: String::new(),
-                    action: None,
-                    action_label: String::new(),
-                })
-                .collect(),
-        };
-        let mut v = [mk(0, 10), mk(2, 90), mk(1, 50)];
-        v.sort_by_key(NodeView::urgency);
-        assert_eq!(v.iter().map(|n| n.count(Severity::Critical)).collect::<Vec<_>>(), [2, 1, 0]);
+        let observations = [(0, 10), (2, 90), (1, 50)]
+            .into_iter()
+            .zip(ledger())
+            .map(|((count, score), n)| json!({"node_id":n["id"],"ok":true,"score":score,"findings":vec![json!({"severity":"critical"});count]}))
+            .collect::<Vec<_>>();
+        let nodes = build(&ledger(), &observations);
+        let index = FleetOverview::from_nodes(&nodes);
+        assert_eq!(index.order, [1, 2, 0]);
+        assert_eq!(index.node_counts, [3, 2, 0, 0]);
     }
 
+    #[test]
+    fn fleet_filters_show_the_reason_for_every_missing_or_excluded_node() {
+        let ledger = [
+            json!({"id":"good"}),
+            json!({"id":"attention"}),
+            json!({"id":"missing"}),
+            json!({"id":"failed"}),
+            json!({"id":"old","status":"retired","status_reason":"maintenance"}),
+        ];
+        let old = json!([{"title":"old","severity":"critical"}]);
+        let last = [
+            json!({"node_id":"good","ok":true,"score":95,"findings":[{"title":"info","severity":"info"}]}),
+            json!({"node_id":"attention","ok":true,"score":55,"findings":[
+                {"title":"warning","severity":"warn"},{"title":"first critical","severity":"critical"},{"title":"second critical","severity":"critical"}]}),
+            json!({"node_id":"failed","ok":false,"error":"unreachable","findings":old,"data":{"cpu_busy":0}}),
+            json!({"node_id":"old","ok":true,"score":10,"findings":old}),
+        ];
+        let nodes = build(&ledger, &last);
+        let index = FleetOverview::from_nodes(&nodes);
+        assert_eq!(index.node_counts, [5, 1, 2, 1]);
+        assert_eq!((index.critical, index.warn), (2, 1));
+        assert_eq!(nodes[1].card_summary(), "first critical");
+        assert_eq!(nodes[2].card_summary(), "分析結果はまだありません");
+        assert_eq!(nodes[3].card_summary(), "unreachable");
+        assert!(nodes[3].cpu_busy.is_none());
+        assert!(nodes[4].card_summary().contains("maintenance"));
+        assert_eq!(FleetOverview::from_nodes(&[]).node_counts, [0; 4]);
+    }
+
+    #[test]
+    fn saved_card_time_ages_without_reloading_and_failures_keep_their_attempt_time() {
+        let ledger = [json!({"id":"node","os":"macos"})];
+        let good = build(&ledger, &[json!({"node_id":"node","ok":true,"at":1000})]);
+        assert!(good[0].card_time(7_201_000).contains("最終観測"));
+        assert!(good[0].card_time(7_201_001).contains("古い観測"));
+        let failed = build(&ledger, &[json!({"node_id":"node","ok":false,"at":1000})]);
+        assert!(failed[0].card_time(7_201_001).contains("最終失敗"));
+        assert!(!failed[0].card_time(7_201_001).contains("観測"));
+    }
     #[test]
     fn series_skips_rows_without_the_value() {
         let rows = vec![json!({"score": 80}), json!({"score": null}), json!({"cpu": 3}), json!({"score": 60.5})];
