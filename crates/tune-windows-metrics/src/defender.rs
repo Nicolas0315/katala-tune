@@ -86,6 +86,49 @@ fn count_exclusions(value: &windows::Win32::System::Variant::VARIANT) -> Option<
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn exclusion_array_matches_powershell_filter_truthiness() {
+        use std::mem::ManuallyDrop;
+        use windows::{
+            Win32::System::{
+                Ole::{SafeArrayCreateVector, SafeArrayPutElement},
+                Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_ARRAY, VT_BSTR, VT_NULL},
+            },
+            core::BSTR,
+        };
+        let null = VARIANT { Anonymous: VARIANT_0 { Anonymous: ManuallyDrop::new(VARIANT_0_0 { vt: VT_NULL, ..Default::default() }) } };
+        assert_eq!(super::count_exclusions(&null), None);
+        assert_eq!(super::count_exclusions(&VARIANT::from(12u32)), None);
+        for (entries, expected) in [
+            (&[][..], None),
+            (&["unavailable N/A"], None),
+            (&["N/A", ""], None),
+            (&[""], None),
+            (&["", ""], Some(2)),
+            (&["N/A", "synthetic"], Some(2)),
+            (&["synthetic"], Some(1)),
+        ] {
+            // SAFETY: the variant owns the newly allocated single-dimension array;
+            // every nonempty string is copied by OLE, and empty BSTR slots start null.
+            let array = unsafe { SafeArrayCreateVector(VT_BSTR, 3, entries.len() as u32) };
+            assert!(!array.is_null());
+            let variant = VARIANT {
+                Anonymous: VARIANT_0 {
+                    Anonymous: ManuallyDrop::new(VARIANT_0_0 { vt: VT_ARRAY | VT_BSTR, Anonymous: VARIANT_0_0_0 { parray: array }, ..Default::default() }),
+                },
+            };
+            for (offset, entry) in entries.iter().enumerate() {
+                if !entry.is_empty() {
+                    let name = BSTR::from(*entry);
+                    unsafe { SafeArrayPutElement(array, &(3 + offset as i32), name.as_ptr().cast()) }.unwrap();
+                }
+            }
+            assert_eq!(super::count_exclusions(&variant), expected);
+        }
+    }
+
     #[test]
     fn ps_placeholder_is_a_case_insensitive_substring() {
         for (s, expected) in [("N/A", true), ("redacted n/A by provider", true), ("alpha", false), ("", false)] {
