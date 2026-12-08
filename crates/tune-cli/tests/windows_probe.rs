@@ -125,6 +125,26 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
             assert!(snapshot["memory"][field].as_u64().is_some());
         }
     }
+    let services = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+            $rows = @(foreach ($n in 'SysMain','WSearch','DiagTrack') {
+                $s = Get-Service $n -ErrorAction SilentlyContinue
+                if ($s) { @{name=$n;status=[string]$s.Status;start=[string]$s.StartType} }
+            })
+            $j=ConvertTo-Json -InputObject $rows -Compress
+            $b=[Text.Encoding]::UTF8.GetBytes($j);[Console]::OpenStandardOutput().Write($b,0,$b.Length)
+        "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(services.status.success());
+    let services: serde_json::Value = serde_json::from_slice(&services.stdout).unwrap();
+    assert_eq!(snapshot["services"], services);
+    assert_eq!(snapshot["section_implementations"]["fixed_services"], "rust");
     let defender = Command::new("powershell.exe")
         .args([
             "-NoProfile",

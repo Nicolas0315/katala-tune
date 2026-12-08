@@ -187,6 +187,7 @@ fn with_startup(bytes: &[u8], measurements: &mut tune_windows_metrics::snapshot_
             && value["probe"] == "windows"
             && value["probe_version"] == 2
         {
+            measurements.add_services(&mut value);
             measurements.add_defender(&mut value);
             measurements.add_power_plan(&mut value);
             measurements.add_startup(&mut value);

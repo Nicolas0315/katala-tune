@@ -33,17 +33,7 @@ const EXEMPT: [&str; 14] = [
     "cdpsvc",
 ];
 
-fn status(raw: u32) -> Option<&'static str> {
-    match raw {
-        SERVICE_STOPPED => Some("Stopped"),
-        SERVICE_START_PENDING => Some("StartPending"),
-        SERVICE_STOP_PENDING => Some("StopPending"),
-        SERVICE_CONTINUE_PENDING => Some("ContinuePending"),
-        SERVICE_PAUSE_PENDING => Some("PausePending"),
-        SERVICE_PAUSED => Some("Paused"),
-        _ => None,
-    }
-}
+use tune_windows_metrics::services::{ConfigBuffer, status};
 
 struct ScHandle(SC_HANDLE);
 impl Drop for ScHandle {
@@ -104,7 +94,7 @@ fn stopped(tx: &Observations) -> Option<()> {
     // The SCM accepts at most 256 KiB per enumeration and at most 8 KiB of
     // configuration per service. Both buffers are aligned and reused.
     let mut page = vec![ENUM_SERVICE_STATUS_PROCESSW::default(); 256 * 1024 / size_of::<ENUM_SERVICE_STATUS_PROCESSW>()];
-    let mut config = vec![QUERY_SERVICE_CONFIGW::default(); 8192usize.div_ceil(size_of::<QUERY_SERVICE_CONFIGW>())];
+    let mut config = ConfigBuffer::default();
     let bytes = size_of_val(page.as_slice());
     let mut resume = 0;
     loop {
@@ -160,11 +150,7 @@ fn stopped(tx: &Observations) -> Option<()> {
                 continue;
             }
             let service = ScHandle(raw);
-            let start = if unsafe { QueryServiceConfigW(service.0, config.as_mut_ptr(), 8192, &mut needed) } != 0 {
-                Some(config[0].dwStartType)
-            } else {
-                start_without_display_name(&name, unsafe { GetLastError() })
-            };
+            let start = unsafe { config.start(service.0) }.map(Some).unwrap_or_else(|error| start_without_display_name(&name, error));
             match start {
                 Some(SERVICE_AUTO_START) => tx.send(Observation::Service(name, state)).ok()?,
                 None => tx.send(Observation::Error).ok()?,
@@ -252,7 +238,7 @@ mod tests {
     #[test]
     fn states_match_service_controller_strings_and_exclusions_are_prefixes() {
         assert_eq!(status(SERVICE_PAUSE_PENDING), Some("PausePending"));
-        assert!(status(SERVICE_RUNNING).is_none());
+        assert_eq!(status(SERVICE_RUNNING), Some("Running"));
         assert!(EXEMPT.iter().any(|p| "cdpsvc_suffix".starts_with(p)));
         assert!(!EXEMPT.iter().any(|p| "mybitsservice".starts_with(p)));
     }
