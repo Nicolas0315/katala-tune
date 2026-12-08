@@ -788,7 +788,10 @@ $services = foreach ($s in @($allSvc | Where-Object { $_.PathName -and $_.PathNa
   [pscustomobject]@{ name = $s.Name; display = $s.DisplayName; state = ([string]$s.State).ToLower(); start = ([string]$s.StartMode).ToLower(); program = $exe }
 }
 
-$svc = foreach ($n in 'SysMain', 'WSearch', 'DiagTrack') { $s = Get-Service $n; if ($s) { [pscustomobject]@{ name = $n; status = [string]$s.Status; start = [string]$s.StartType } } }
+$svc = @()
+if (-not $physicalMemoryNative) {
+  $svc = foreach ($n in 'SysMain', 'WSearch', 'DiagTrack') { $s = Get-Service $n; if ($s) { [pscustomobject]@{ name = $n; status = [string]$s.Status; start = [string]$s.StartType } } }
+}
 $startup = $null
 if (-not $physicalMemoryNative) { $startup = @(Get-CimInstance Win32_StartupCommand -Property Name | Select-Object -ExpandProperty Name) }
 

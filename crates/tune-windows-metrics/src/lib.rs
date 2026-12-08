@@ -5,6 +5,7 @@ mod operating_system;
 mod power_plan;
 #[cfg(windows)]
 pub use operating_system::dmtf_datetime;
+pub mod services;
 pub mod snapshot_wmi;
 mod startup;
 #[cfg(windows)]

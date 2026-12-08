@@ -19,6 +19,8 @@ pub struct Report {
     power_plan: crate::power_plan::PowerPlan,
     #[serde(skip)]
     defender: crate::defender::Summary,
+    #[serde(skip)]
+    services: Vec<crate::services::Row>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     os: Option<crate::operating_system::OperatingSystem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -34,6 +36,10 @@ pub struct Report {
 pub const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
 
 impl Report {
+    pub fn add_services(&self, snapshot: &mut serde_json::Value) {
+        snapshot["services"] = serde_json::json!(&self.services);
+        snapshot["section_implementations"]["fixed_services"] = serde_json::json!("rust");
+    }
     pub fn add_defender(&self, snapshot: &mut serde_json::Value) {
         snapshot["defender"] = serde_json::json!(self.defender);
         snapshot["section_implementations"]["defender_summary"] = serde_json::json!("rust");
@@ -146,7 +152,7 @@ const MAX_FRAME: usize = 8192;
 #[cfg(any(test, windows))]
 const MAX_FINAL_FRAME: usize = MAX_SNAPSHOT_BYTES + MAX_FRAME;
 #[cfg(any(test, windows))]
-const MAX_STREAM: usize = MAX_FINAL_FRAME + 256 + 4 * (MAX_FRAME + 1) + MAX_FINAL_FRAME + 1;
+const MAX_STREAM: usize = MAX_FINAL_FRAME + 1280 + 4 * (MAX_FRAME + 1) + MAX_FINAL_FRAME + 1;
 
 #[cfg(any(test, windows))]
 fn last_report(bytes: &[u8]) -> Option<Report> {
@@ -161,12 +167,19 @@ fn last_report(bytes: &[u8]) -> Option<Report> {
         (None, bytes)
     };
     let mut defender = None;
+    let mut services = None;
     let mut report = bytes
         .split_inclusive(|b| *b == b'\n')
-        .take(6)
+        .take(7)
         .enumerate()
         .filter_map(|(index, line)| {
             let line = line.strip_suffix(b"\n")?;
+            if let Some(payload) = line.strip_prefix(br#"{"fixed_services":"#).and_then(|line| line.strip_suffix(b"}")) {
+                if payload.len() <= 1024 {
+                    services = serde_json::from_slice(payload).ok();
+                }
+                return None;
+            }
             if let Some(payload) = line.strip_prefix(br#"{"defender_summary":"#).and_then(|line| line.strip_suffix(b"}")) {
                 if payload.len() <= 128 {
                     defender = serde_json::from_slice(payload).ok();
@@ -179,6 +192,9 @@ fn last_report(bytes: &[u8]) -> Option<Report> {
             serde_json::from_slice::<Report>(line).ok().filter(|r| r.disks.len() <= 26)
         })
         .last();
+    if let Some(rows) = services {
+        report.get_or_insert_with(Report::default).services = rows;
+    }
     if let Some(summary) = defender {
         report.get_or_insert_with(Report::default).defender = summary;
     }
@@ -256,6 +272,12 @@ pub fn worker(scope: Scope) -> std::process::ExitCode {
     }
     if stream {
         use std::io::Write;
+        let services = crate::services::collect();
+        let mut out = std::io::stdout().lock();
+        if serde_json::to_writer(&mut out, &serde_json::json!({"fixed_services":services})).is_err() || writeln!(out).and_then(|()| out.flush()).is_err() {
+            return ExitCode::FAILURE;
+        }
+        drop(out);
         let summary = crate::defender::collect();
         let mut out = std::io::stdout().lock();
         if serde_json::to_writer(&mut out, &serde_json::json!({"defender_summary":summary})).is_err() || writeln!(out).and_then(|()| out.flush()).is_err() {
@@ -304,6 +326,20 @@ fn collect_disks(svc: &windows::Win32::System::Wmi::IWbemServices, read_deadline
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_service_and_unreadable_start_keep_the_old_row_shape_and_order() {
+        let rows = serde_json::json!([{"name":"SysMain","status":"Paused","start":""},{"name":"DiagTrack","status":"Stopped","start":"Manual"}]);
+        let frame = serde_json::json!({"fixed_services":rows});
+        let mut bytes = serde_json::to_vec(&frame).unwrap();
+        bytes.push(b'\n');
+        let mut snapshot = serde_json::json!({});
+        last_report(&bytes).unwrap().add_services(&mut snapshot);
+        assert_eq!(snapshot["services"], rows);
+        let mut unavailable = serde_json::json!({});
+        Report::default().add_services(&mut unavailable);
+        assert_eq!(unavailable["services"], serde_json::json!([]));
+    }
+
     #[test]
     fn defender_preserves_false_and_missing_independently_of_an_earlier_provider_failure() {
         let bytes = b"{\"disks\":[],\"complete\":false}\n{\"defender_summary\":{\"realtime\":false,\"exclusions\":null}}\n";
