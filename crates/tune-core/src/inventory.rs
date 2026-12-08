@@ -1,5 +1,5 @@
 //! 道具の棚卸し（lib/inventory.js と同じ）: 各機体に入っているソフトウェア（パッケージ・アプリ・開発ツール）を集め、
-//! 機体をまたいだ一覧（機体×道具）にする。読み取り専用。取得元はMacのネイティブcollectorとprobes/win_inventory.ps1
+//! 機体をまたいだ一覧（機体×道具）にする。Mac・Windowsのローカルは製品に含むRustコレクタ、遠隔Windowsの旧samplerはPowerShell互換取得
 //! （インストール先を直接読むだけ。パッケージマネージャもネットワークも使わない）。
 
 mod native;
@@ -43,9 +43,21 @@ pub async fn local_report() -> Result<Value, String> {
     valid_native_report(&data, "macos").then_some(data).ok_or_else(|| "invalid_inventory_report".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Run the read-only inventory embedded in this installed executable. An
+/// unresponsive filesystem remains inside the bounded, reaped child process.
+#[cfg(windows)]
 pub async fn local_report() -> Result<Value, String> {
-    Err("local Mac inventory is unavailable on this platform".into())
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let native = collect::run(&exe.to_string_lossy(), &["--local-windows-inventory".into()], None, Duration::from_secs(90)).await;
+    if native.code != Some(0) {
+        return Err(collect::classify_failure(&native).into());
+    }
+    last_json_line(&native.out).filter(|v| valid_native_report(v, "windows")).ok_or_else(|| "invalid_inventory_report".into())
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+pub async fn local_report() -> Result<Value, String> {
+    Err("local inventory is unavailable on this platform".into())
 }
 
 /// PS 5.1 のため BOM 付き ASCII。バイトのまま渡す
@@ -273,8 +285,12 @@ pub async fn inventory_node(node: &Node) -> Value {
         return json!({ "node_id": node.id, "ok": false, "skipped": true, "error": refused, "wall_s": 0.0, "at": crate::db::now_ms() });
     }
     let started = Instant::now();
-    if node.is_mac() {
-        let data = mac_report(node).await;
+    if node.is_mac() || (cfg!(windows) && node.is_windows() && node.local) {
+        let data = if node.local {
+            if node.os == std::env::consts::OS { local_report().await } else { Err("inventory platform mismatch".into()) }
+        } else {
+            mac_report(node).await
+        };
         let wall_s = started.elapsed().as_secs_f64();
         return match data {
             Ok(data) => report(&node.id, &data, wall_s),
@@ -332,9 +348,6 @@ pub async fn inventory_node(node: &Node) -> Value {
 }
 
 async fn mac_report(node: &Node) -> Result<Value, String> {
-    if node.local {
-        return local_report().await;
-    }
     let result = collect::run("ssh", &node_ssh_args(node, "exec ~/.katala-tune/bin/tune inventory-local"), None, Duration::from_secs(60)).await;
     // Some SSH login wrappers discard the old CLI exit status, leaving only its usage line.
     if matches!(result.code, Some(2 | 126 | 127)) || (result.out.trim().is_empty() && result.err.trim_start().starts_with("使い方: tune <")) {

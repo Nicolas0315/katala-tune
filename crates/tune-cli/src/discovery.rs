@@ -201,7 +201,7 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "inventory-local",
         arguments: &[],
-        summary: "このMacのインストール済みソフトを読み取り",
+        summary: "このMac・Windows機のインストール済みソフトを読み取り",
         format: "json",
         effects: 0,
         notes: "台帳やDBを開かず、パッケージマネージャを起動しない。",
