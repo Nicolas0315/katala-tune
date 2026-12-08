@@ -1,6 +1,7 @@
 //! Windows physical memory as visible to the OS, sampled once per snapshot.
 mod cpu_pagefile;
 mod operating_system;
+mod power_plan;
 #[cfg(windows)]
 pub use operating_system::dmtf_datetime;
 pub mod snapshot_wmi;

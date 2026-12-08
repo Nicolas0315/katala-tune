@@ -15,6 +15,8 @@ fn volume_budget(remaining: Duration) -> Duration {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct Report {
+    #[serde(skip)]
+    power_plan: crate::power_plan::PowerPlan,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     os: Option<crate::operating_system::OperatingSystem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -30,6 +32,15 @@ pub struct Report {
 pub const MAX_SNAPSHOT_BYTES: usize = 1_048_576;
 
 impl Report {
+    pub fn add_power_plan(&mut self, snapshot: &mut serde_json::Value) {
+        let plan = std::mem::take(&mut self.power_plan);
+        let (guid, name) = plan.active.unzip();
+        snapshot["power"]["plan_guid"] = serde_json::json!(guid);
+        snapshot["power"]["plan_name"] = serde_json::json!(name);
+        snapshot["power"]["plans"] = serde_json::json!(plan.plans);
+        snapshot["section_implementations"]["power_plan"] = serde_json::json!("rust");
+    }
+
     /// Merge names as JSON data, after PowerShell exits; never put private values in
     /// its generated script, command line, environment, or temporary script file.
     pub fn add_startup(&mut self, snapshot: &mut serde_json::Value) {
@@ -128,13 +139,21 @@ const MAX_FRAME: usize = 8192;
 #[cfg(any(test, windows))]
 const MAX_FINAL_FRAME: usize = MAX_SNAPSHOT_BYTES + MAX_FRAME;
 #[cfg(any(test, windows))]
-const MAX_STREAM: usize = 4 * (MAX_FRAME + 1) + MAX_FINAL_FRAME + 1;
+const MAX_STREAM: usize = MAX_FINAL_FRAME + 16 + 4 * (MAX_FRAME + 1) + MAX_FINAL_FRAME + 1;
 
 #[cfg(any(test, windows))]
 fn last_report(bytes: &[u8]) -> Option<Report> {
     // A partial final write is ignored. Only fully flushed, bounded frames are authoritative.
     let bytes = &bytes[..bytes.len().min(MAX_STREAM)];
-    bytes
+    // A separate frame keeps localized names out of both the PowerShell script
+    // and repeated WMI frames. A timed-out WMI provider cannot discard it.
+    let (power_plan, bytes) = if let Some(rest) = bytes.strip_prefix(b"{\"power_plan\":") {
+        let end = rest.iter().position(|b| *b == b'\n')?;
+        (rest[..end].strip_suffix(b"}").filter(|line| line.len() <= MAX_FINAL_FRAME).and_then(|line| serde_json::from_slice(line).ok()), &rest[end + 1..])
+    } else {
+        (None, bytes)
+    };
+    let mut report = bytes
         .split_inclusive(|b| *b == b'\n')
         .take(5)
         .enumerate()
@@ -145,7 +164,11 @@ fn last_report(bytes: &[u8]) -> Option<Report> {
             }
             serde_json::from_slice::<Report>(line).ok().filter(|r| r.disks.len() <= 26)
         })
-        .last()
+        .last();
+    if let Some(power_plan) = power_plan {
+        report.get_or_insert_with(Report::default).power_plan = power_plan;
+    }
+    report
 }
 
 #[cfg(windows)]
@@ -181,6 +204,17 @@ pub fn worker(scope: Scope) -> std::process::ExitCode {
     });
     let read_deadline = std::time::Instant::now() + MAX_WORKER_TIME - Duration::from_secs(3);
     let stream = scope == Scope::Full;
+    if stream {
+        use std::io::Write;
+        let mut plan = serde_json::to_vec(&crate::power_plan::collect()).unwrap_or_default();
+        if plan.len() > MAX_FINAL_FRAME {
+            plan = b"null".to_vec();
+        }
+        let mut out = std::io::stdout().lock();
+        if out.write_all(br#"{"power_plan":"#).and_then(|_| out.write_all(&plan)).and_then(|_| out.write_all(b"}\n")).and_then(|_| out.flush()).is_err() {
+            return ExitCode::FAILURE;
+        }
+    }
     let result = with_local_cim(|svc| {
         let mut report = Report::default();
         if scope != Scope::Disks {
@@ -242,6 +276,18 @@ fn collect_disks(svc: &windows::Win32::System::Wmi::IWbemServices, read_deadline
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn power_plan_survives_a_later_provider_timeout_and_preserves_order_and_package_fields() {
+        let frame = serde_json::json!({"power_plan":{"active":["b","節電 (試験)"],"plans":["b","a"]}});
+        let mut bytes = serde_json::to_vec(&frame).unwrap();
+        bytes.extend_from_slice(b"\n{not-yet-flushed");
+        let mut snapshot = serde_json::json!({"power":{"package_w":0}});
+        last_report(&bytes).unwrap().add_power_plan(&mut snapshot);
+        assert_eq!(snapshot["power"], serde_json::json!({"package_w":0,"plan_guid":"b","plan_name":"節電 (試験)","plans":["b","a"]}));
+        Report::default().add_power_plan(&mut snapshot);
+        assert_eq!(snapshot["power"], serde_json::json!({"package_w":0,"plan_guid":null,"plan_name":null,"plans":[]}));
+    }
+
     #[test]
     fn startup_fifth_frame_preserves_long_lists_partial_names_and_empty_success() {
         let earlier = b"{\"disks\":[],\"complete\":true}\n".repeat(4);

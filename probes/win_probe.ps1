@@ -320,12 +320,12 @@ if ($null -ne $nativePageFiles) {
 }
 
 # Power plan
-$scheme = (powercfg /getactivescheme) -join ' '
-$guid = $null; $planName = $null
-if ($scheme -match '([0-9a-fA-F-]{36})\s*\((.+)\)') { $guid = $Matches[1]; $planName = $Matches[2] }
-
-$plans = @()
-foreach ($line in (powercfg /list)) { if ($line -match '([0-9a-fA-F-]{36})') { $plans += $Matches[1].ToLower() } }
+$guid = $null; $planName = $null; $plans = @()
+if (-not $physicalMemoryNative) {
+  $scheme = (powercfg /getactivescheme) -join ' '
+  if ($scheme -match '([0-9a-fA-F-]{36})\s*\((.+)\)') { $guid = $Matches[1]; $planName = $Matches[2] }
+  foreach ($line in (powercfg /list)) { if ($line -match '([0-9a-fA-F-]{36})') { $plans += $Matches[1].ToLower() } }
+}
 
 # Defender
 $mp = Get-MpComputerStatus

@@ -125,6 +125,29 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
             assert!(snapshot["memory"][field].as_u64().is_some());
         }
     }
+    let power = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+            $scheme = (powercfg /getactivescheme) -join ' '
+            if ($LASTEXITCODE -ne 0 -or $scheme -notmatch '([0-9a-fA-F-]{36})\s*\((.+)\)') { exit 1 }
+            $guid = $Matches[1]; $name = $Matches[2]
+            $plans = @(foreach ($line in (powercfg /list)) { if ($line -match '([0-9a-fA-F-]{36})') { $Matches[1].ToLower() } })
+            if ($LASTEXITCODE -ne 0 -or $plans.Count -eq 0) { exit 1 }
+            $j = ConvertTo-Json -InputObject @{guid=$guid; name=$name; plans=$plans} -Compress
+            $b = [Text.Encoding]::UTF8.GetBytes($j); [Console]::OpenStandardOutput().Write($b,0,$b.Length)
+        "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(power.status.success(), "powercfg reference unavailable");
+    let power: serde_json::Value = serde_json::from_slice(&power.stdout).unwrap();
+    assert_eq!(snapshot["section_implementations"]["power_plan"], "rust");
+    assert!(snapshot["power"]["plan_guid"] == power["guid"], "active power scheme differs");
+    assert!(snapshot["power"]["plan_name"] == power["name"], "localized scheme name differs");
+    assert!(snapshot["power"]["plans"] == power["plans"], "power scheme enumeration order differs");
     let startup = Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",
         r#"$ErrorActionPreference='Stop';$items=@(Get-CimInstance Win32_StartupCommand -Property Name | Select-Object -ExpandProperty Name);$j=ConvertTo-Json -InputObject $items -Compress;$b=[Text.Encoding]::UTF8.GetBytes($j);[Console]::OpenStandardOutput().Write($b,0,$b.Length)"#]).output().unwrap();
     assert!(startup.status.success());

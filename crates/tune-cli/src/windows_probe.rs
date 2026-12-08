@@ -187,6 +187,7 @@ fn with_startup(bytes: &[u8], measurements: &mut tune_windows_metrics::snapshot_
             && value["probe"] == "windows"
             && value["probe_version"] == 2
         {
+            measurements.add_power_plan(&mut value);
             measurements.add_startup(&mut value);
             let budget = tune_windows_metrics::snapshot_wmi::MAX_SNAPSHOT_BYTES.saturating_sub(bytes.len() - line.len() + usize::from(line.ends_with(b"\n")));
             let mut encoded = serde_json::to_vec(&value).ok()?;
