@@ -9,6 +9,10 @@ pub use sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sy
 #[cfg(windows)]
 mod inventory_win;
 #[cfg(windows)]
+pub mod network_probe;
+#[cfg(windows)]
+mod network_win;
+#[cfg(windows)]
 pub use inventory_win::report as windows_inventory;
 #[cfg(windows)]
 mod sample_win;
@@ -57,6 +61,17 @@ pub fn run_local_sample_mode() {
             }
             println!("{}", windows_inventory());
             std::process::exit(0);
+        }
+        Some("--local-windows-network") => {
+            let rest: Vec<_> = args.collect();
+            let active = match rest.as_slice() {
+                [] => false,
+                [flag] if flag == "--probe" => true,
+                _ => std::process::exit(2),
+            };
+            let options = if active { vec!["--probe".into()] } else { vec![] };
+            let code = network_probe::main(&options);
+            std::process::exit(if code == std::process::ExitCode::SUCCESS { 0 } else { 1 });
         }
         Some("--local-windows-live-sample") => {}
         _ => return,
