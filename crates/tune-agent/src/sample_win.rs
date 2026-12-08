@@ -179,6 +179,43 @@ struct ProcRaw {
 }
 
 fn processes(buf: &mut Vec<u64>) -> Result<Vec<ProcRaw>, String> {
+    project_processes(buf, |pid, image, e| {
+        (pid != 0).then_some(ProcRaw {
+            pid,
+            ppid: e.inherited_from_unique_process_id as u32,
+            image,
+            cpu: ProcessCpu { created: e.create_time, ticks_100ns: e.user_time.saturating_add(e.kernel_time) },
+            ws: e.working_set_size as u64,
+        })
+    })
+}
+
+/// Local detailed reports share this single kernel observation across their
+/// parent, session, agent and socket-owner projections. It includes PID zero.
+pub fn fleet_process_snapshot() -> Result<Vec<FleetProcess>, String> {
+    let own = std::process::id();
+    project_processes(&mut vec![0; 256 * 1024 / 8], |pid, image, e| {
+        (pid != own).then(|| FleetProcess {
+            pid,
+            parent: e.inherited_from_unique_process_id as u32,
+            session: e.session_id,
+            image: if pid == 0 { "System Idle Process".into() } else { image },
+            created: e.create_time,
+            working_set: e.working_set_size as u64,
+        })
+    })
+}
+
+pub struct FleetProcess {
+    pub pid: u32,
+    pub parent: u32,
+    pub session: u32,
+    pub image: String,
+    pub created: i64,
+    pub working_set: u64,
+}
+
+fn project_processes<T>(buf: &mut Vec<u64>, mut select: impl FnMut(u32, String, &SpiHead) -> Option<T>) -> Result<Vec<T>, String> {
     use windows_sys::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
     let mut tries = 0;
     let len = loop {
@@ -187,7 +224,7 @@ fn processes(buf: &mut Vec<u64>) -> Result<Vec<ProcRaw>, String> {
         // SAFETY: buf は bytes バイトの書き込み先。need は書き込み先
         let st = unsafe { NtQuerySystemInformation(SystemProcessInformation, buf.as_mut_ptr().cast(), bytes, &mut need) };
         if st == 0 {
-            break bytes as usize;
+            break if need == 0 { bytes as usize } else { (need as usize).min(bytes as usize) };
         }
         tries += 1;
         if st != STATUS_INFO_LENGTH_MISMATCH || tries > 5 {
@@ -204,7 +241,7 @@ fn processes(buf: &mut Vec<u64>) -> Result<Vec<ProcRaw>, String> {
         // SAFETY: off + 大きさ <= len（buf の中）。境界は保証されないので read_unaligned
         let e = unsafe { std::ptr::read_unaligned(base.add(off).cast::<SpiHead>()) };
         let pid = e.unique_process_id as u32;
-        if pid != 0 {
+        {
             let p = e.image_name.Buffer as usize;
             let n = e.image_name.Length as usize;
             // 名前は buf の中を指しているはず。外を指していたら読まない
@@ -214,13 +251,9 @@ fn processes(buf: &mut Vec<u64>) -> Result<Vec<ProcRaw>, String> {
             } else {
                 String::new()
             };
-            out.push(ProcRaw {
-                pid,
-                ppid: e.inherited_from_unique_process_id as u32,
-                image,
-                cpu: ProcessCpu { created: e.create_time, ticks_100ns: e.user_time.saturating_add(e.kernel_time) },
-                ws: e.working_set_size as u64,
-            });
+            if let Some(row) = select(pid, image, &e) {
+                out.push(row);
+            }
         }
         if e.next_entry_offset == 0 {
             break;

@@ -9,7 +9,7 @@ pub use sample_mac::{memory, py_int, py_round, snapshot_cpu_busy, sysctl_i32, sy
 #[cfg(windows)]
 mod sample_win;
 #[cfg(windows)]
-pub use sample_win::nvidia_smi;
+pub use sample_win::{FleetProcess, fleet_process_snapshot, nvidia_smi};
 
 pub use sample::main as sample;
 

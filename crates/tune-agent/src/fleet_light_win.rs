@@ -16,6 +16,7 @@ use windows_sys::Win32::{
 };
 
 pub(super) mod network;
+pub(super) mod processes;
 pub(super) mod resources;
 pub(crate) mod services;
 pub(super) mod tasks;
