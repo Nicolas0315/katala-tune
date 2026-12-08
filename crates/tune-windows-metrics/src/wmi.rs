@@ -55,7 +55,7 @@ pub fn with_namespace<T>(name: &str, read: impl FnOnce(&IWbemServices) -> Result
 }
 
 #[allow(unsafe_code)]
-fn field(row: &IWbemClassObject, name: &str) -> Option<VARIANT> {
+pub(crate) fn field(row: &IWbemClassObject, name: &str) -> Option<VARIANT> {
     let field: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
     let mut value = VARIANT::default();
     // SAFETY: field is terminated and value owns initialized VARIANT storage.

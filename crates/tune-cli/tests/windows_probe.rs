@@ -125,6 +125,26 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
             assert!(snapshot["memory"][field].as_u64().is_some());
         }
     }
+    let defender = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"
+            $ErrorActionPreference = 'SilentlyContinue'
+            $mp = Get-MpComputerStatus
+            $excl = $null; $pref = Get-MpPreference
+            if ($pref -and $pref.ExclusionPath -and ($pref.ExclusionPath -notmatch 'N/A')) { $excl = @($pref.ExclusionPath).Count }
+            $j = ConvertTo-Json -InputObject @{realtime=$mp.RealTimeProtectionEnabled; exclusions=$excl} -Compress
+            $b = [Text.Encoding]::UTF8.GetBytes($j); [Console]::OpenStandardOutput().Write($b,0,$b.Length)
+        "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(defender.status.success());
+    let defender: serde_json::Value = serde_json::from_slice(&defender.stdout).unwrap();
+    assert_eq!(snapshot["section_implementations"]["defender_summary"], "rust");
+    assert_eq!(snapshot["defender"], defender);
     let power = Command::new("powershell.exe")
         .args([
             "-NoProfile",

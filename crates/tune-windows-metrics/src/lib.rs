@@ -1,5 +1,6 @@
 //! Windows physical memory as visible to the OS, sampled once per snapshot.
 mod cpu_pagefile;
+pub mod defender;
 mod operating_system;
 mod power_plan;
 #[cfg(windows)]
