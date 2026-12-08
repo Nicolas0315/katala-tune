@@ -38,16 +38,18 @@ fn rank(processes: &[FleetProcess], mut created: impl FnMut(u32) -> Option<i64>)
     let mut eligible = Vec::new();
     let mut missing = Vec::new();
     let mut tied = false;
+    // Match .NET Framework TimeSpan.TotalSeconds, including double precision ties.
+    let seconds = |ticks: i64| ticks as f64 * 1e-7;
     for p in rows {
         // A strictly lower census value cannot affect the top ten. Keep all
         // rows in the rare tied path because Windows PowerShell's sort is unstable.
-        if eligible.len() == 10 && !tied && p.cpu_ticks < eligible.last().map(|r: &(u32, i64)| r.1) {
+        if eligible.len() == 10 && !tied && p.cpu_ticks.map(seconds) < eligible.last().map(|r: &(u32, i64)| seconds(r.1)) {
             break;
         }
         if let Some(ticks) = p.cpu_ticks
             && created(p.pid) == Some(p.created)
         {
-            if eligible.len() <= 10 && eligible.last().is_some_and(|r| r.1 == ticks) {
+            if eligible.len() <= 10 && eligible.last().is_some_and(|r| seconds(r.1) == seconds(ticks)) {
                 tied = true;
             }
             eligible.push((p.pid, ticks));
@@ -88,6 +90,11 @@ mod tests {
         });
         assert_eq!(r["mode"], "top");
         assert_eq!(checked, 10);
+        many[19].cpu_ticks = Some(1 << 53);
+        many[18].cpu_ticks = Some((1 << 53) + 1);
+        assert_eq!(rank(&many, |_| Some(22))["mode"], "runtime_sort");
+        many[19].cpu_ticks = Some(20);
+        many[18].cpu_ticks = Some(19);
         many[0].cpu_ticks = Some(11);
         let r = rank(&many, |_| Some(22));
         assert_eq!(r["mode"], "runtime_sort");
