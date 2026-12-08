@@ -51,9 +51,17 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
     if node.get("connectivity") == Some(&Value::Bool(false)) || (!node.is_mac() && !node.is_windows()) {
         return json!({ "node_id": node.id, "at": at, "ok": false, "error": "disabled_or_unsupported" });
     }
-    let local_helper = node.local.then(crate::live::local_native_command);
+    let embedded_windows = cfg!(windows) && node.local && node.is_windows();
+    let local_helper = if embedded_windows {
+        match std::env::current_exe() {
+            Ok(exe) => Some(exe),
+            Err(_) => return json!({"node_id":node.id,"at":at,"ok":false,"error":"native_worker_unavailable"}),
+        }
+    } else {
+        node.local.then(crate::live::local_native_command)
+    };
     let mut result = if let Some(helper) = &local_helper {
-        let mut args = vec!["network-probe".into()];
+        let mut args = vec![if embedded_windows { "--local-windows-network" } else { "network-probe" }.into()];
         if active {
             args.push("--probe".into());
         }
@@ -75,7 +83,7 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
     };
     let unsupported =
         matches!(result.code, Some(2 | 126 | 127)) || (result.code.is_none() && local_helper.as_deref().is_some_and(crate::live::unavailable_native));
-    let legacy = node.is_windows() && unsupported;
+    let legacy = node.is_windows() && !embedded_windows && unsupported;
     if legacy {
         result = windows_legacy(runner, node, active, TIMEOUT.saturating_sub(started.elapsed())).await;
     }
@@ -199,7 +207,11 @@ mod tests {
             }
             let calls = fake.0.lock().unwrap();
             assert_eq!(calls.len(), 2);
-            assert!(calls[0].ends_with(&crate::helpers::exe("tune-agent")));
+            if cfg!(windows) && os == "windows" {
+                assert_eq!(std::path::Path::new(&calls[0]), std::env::current_exe().unwrap());
+            } else {
+                assert!(calls[0].ends_with(&crate::helpers::exe("tune-agent")));
+            }
             assert_eq!(calls[1], "ssh");
         }
     }
@@ -289,6 +301,38 @@ mod tests {
                         _ => None,
                     }
                 );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn embedded_windows_diagnosis_has_one_bounded_invocation_and_never_retries_an_active_error() {
+        struct Local {
+            active: bool,
+            code: i32,
+            calls: Mutex<usize>,
+        }
+        impl Runner for Local {
+            fn run<'a>(&'a self, cmd: &'a str, args: &'a [String], input: Option<&'a [u8]>, budget: Duration) -> RunFuture<'a> {
+                assert_eq!(std::path::Path::new(cmd), std::env::current_exe().unwrap());
+                let mut expected = vec!["--local-windows-network"];
+                if self.active {
+                    expected.push("--probe");
+                }
+                assert_eq!(args, expected);
+                assert!(input.is_none());
+                assert_eq!(budget, TIMEOUT);
+                *self.calls.lock().unwrap() += 1;
+                Box::pin(async { RunResult { code: Some(self.code), out: String::new(), err: String::new() } })
+            }
+        }
+        for active in [false, true] {
+            for code in [1, 2, 126, 127] {
+                let runner = Local { active, code, calls: Mutex::new(0) };
+                let result = check_one(&runner, &node("windows", true), active).await;
+                assert_eq!(result["ok"], false);
+                assert_eq!(*runner.calls.lock().unwrap(), 1);
             }
         }
     }

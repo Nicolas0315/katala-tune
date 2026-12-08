@@ -27,10 +27,10 @@ mod listen;
 mod logs_win;
 #[cfg(target_os = "macos")]
 mod network_mac;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 mod network_probe;
 #[cfg(windows)]
-mod network_win;
+use tune_agent::network_probe;
 mod otlp;
 #[cfg(not(target_os = "macos"))]
 mod probe;

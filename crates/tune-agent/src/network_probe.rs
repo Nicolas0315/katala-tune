@@ -5,12 +5,12 @@ use std::time::Duration;
 use tokio::process::Command;
 
 #[derive(Default)]
-pub(super) struct Output {
-    pub(super) status: Option<i32>,
-    pub(super) text: String,
+pub struct Output {
+    pub status: Option<i32>,
+    pub text: String,
 }
 
-pub(super) async fn run(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Output {
+pub async fn run(program: impl AsRef<std::ffi::OsStr>, args: &[&str]) -> Output {
     let mut command = Command::new(program);
     #[cfg(windows)]
     command.creation_flags(0x08000000);
@@ -72,7 +72,7 @@ async fn https(url: &str) -> Value {
     )
 }
 
-pub(super) async fn inspect(active: bool) -> Value {
+pub async fn inspect(active: bool) -> Value {
     #[cfg(windows)]
     let mut report = crate::network_win::inspect().await;
     #[cfg(target_os = "macos")]
