@@ -195,15 +195,21 @@ fn processes(buf: &mut Vec<u64>) -> Result<Vec<ProcRaw>, String> {
 pub fn fleet_process_snapshot() -> Result<Vec<FleetProcess>, String> {
     let own = std::process::id();
     project_processes(&mut vec![0; 256 * 1024 / 8], |pid, image, e| {
-        (pid != own).then(|| FleetProcess {
+        let parent = e.inherited_from_unique_process_id as u32;
+        (!report_observer(pid, parent, &image, own)).then(|| FleetProcess {
             pid,
-            parent: e.inherited_from_unique_process_id as u32,
+            parent,
             session: e.session_id,
             image: if pid == 0 { "System Idle Process".into() } else { image },
             created: e.create_time,
             working_set: e.working_set_size as u64,
         })
     })
+}
+
+// CREATE_NO_WINDOW can attach a short-lived console host to this sampler.
+fn report_observer(pid: u32, parent: u32, image: &str, own: u32) -> bool {
+    pid == own || (parent == own && (image.eq_ignore_ascii_case("conhost.exe") || image.eq_ignore_ascii_case("OpenConsole.exe")))
 }
 
 pub struct FleetProcess {
@@ -566,7 +572,11 @@ mod tests {
     fn detail_snapshot_keeps_idle_and_excludes_its_own_sampler() {
         let rows = fleet_process_snapshot().expect("read the kernel process snapshot");
         assert!(rows.iter().any(|p| p.pid == 0 && p.image == "System Idle Process"));
-        assert!(!rows.iter().any(|p| p.pid == std::process::id()));
+        let own = std::process::id();
+        assert!(!rows.iter().any(|p| report_observer(p.pid, p.parent, &p.image, own)));
+        assert!(report_observer(12, 11, "ConHost.exe", 11));
+        assert!(!report_observer(12, 10, "conhost.exe", 11));
+        assert!(!report_observer(12, 11, "another.exe", 11));
         assert!(rows.iter().any(|p| p.pid != 0 && !p.image.is_empty()));
     }
 
