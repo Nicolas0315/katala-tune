@@ -226,12 +226,17 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn worker_timeout_and_failure_confirm_child_exit_and_eof() {
-        for (script, budget, expected) in [
-            ("Start-Sleep -Seconds 30", Duration::from_millis(100), "timeout_cleanup_confirmed"),
-            ("[Console]::Out.Write('sensitive-fixture');exit 1", Duration::from_secs(10), "worker_failed"),
+        for (program, args, budget, expected) in [
+            (
+                "powershell.exe",
+                &["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"][..],
+                Duration::from_millis(100),
+                "timeout_cleanup_confirmed",
+            ),
+            ("cmd.exe", &["/d", "/c", "echo sensitive-fixture & exit /b 1"][..], Duration::from_secs(10), "worker_failed"),
         ] {
-            let mut cmd = Command::new("powershell.exe");
-            cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+            let mut cmd = Command::new(program);
+            cmd.args(args);
             let r = supervise_worker(cmd, budget).await;
             assert_eq!(r["lifecycle"], expected);
             assert_eq!(r["pipes_completed"], true);
