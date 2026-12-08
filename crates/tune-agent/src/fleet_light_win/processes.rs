@@ -52,6 +52,13 @@ fn servers(mut expected: HashSet<u32>, until: Instant) -> Option<u64> {
 }
 
 fn project(processes: Vec<tune_agent::FleetProcess>, until: Instant) -> Value {
+    // .NET Framework ProcessInfo uses these fields from the same NT records,
+    // including Idle and processes that cannot be opened for a CPU-time query.
+    let totals = (!processes.is_empty()).then(|| {
+        let threads: u64 = processes.iter().map(|p| u64::from(p.threads)).sum();
+        let handles: u64 = processes.iter().map(|p| u64::from(p.handles)).sum();
+        json!({"processes":processes.len(),"threads":threads,"handles":handles})
+    });
     let cpu = super::cpu_rank::collect(&processes);
     let mut herdr = HashSet::new();
     let mut data = Vec::with_capacity(processes.len());
@@ -74,14 +81,16 @@ fn project(processes: Vec<tune_agent::FleetProcess>, until: Instant) -> Value {
     }
     let complete = errors == 0;
     let count = complete.then(|| servers(herdr, until)).flatten();
-    json!({"schema":"fleet_light_windows_processes_v1","rows":data,"cpu_ranking":cpu,"complete":complete,"herdr_servers":count,"errors":errors + u64::from(complete && count.is_none())})
+    json!({"schema":"fleet_light_windows_processes_v1","rows":data,"totals":totals,"cpu_ranking":cpu,"complete":complete,"herdr_servers":count,"errors":errors + u64::from(complete && count.is_none())})
 }
 
 pub(crate) fn report() {
     let until = Instant::now() + Duration::from_secs(8);
     let data = match tune_agent::fleet_process_snapshot() {
         Ok(processes) => project(processes, until),
-        Err(_) => json!({"schema":"fleet_light_windows_processes_v1","rows":null,"cpu_ranking":null,"complete":false,"herdr_servers":null,"errors":1}),
+        Err(_) => {
+            json!({"schema":"fleet_light_windows_processes_v1","rows":null,"totals":null,"cpu_ranking":null,"complete":false,"herdr_servers":null,"errors":1})
+        }
     };
     println!("{data}");
 }
@@ -91,11 +100,22 @@ mod tests {
     use super::*;
     #[test]
     fn names_and_agent_only_fields_preserve_idle_without_emitting_command_lines() {
-        let row =
-            |pid, name: &str| tune_agent::FleetProcess { pid, parent: 0, session: 1, image: name.to_string(), created: 12, cpu_ticks: None, working_set: 34 };
+        let row = |pid, name: &str| tune_agent::FleetProcess {
+            pid,
+            parent: 0,
+            session: 1,
+            image: name.to_string(),
+            created: 12,
+            cpu_ticks: None,
+            threads: pid,
+            handles: u32::MAX,
+            working_set: 34,
+        };
         let d = project(vec![row(0, "System Idle Process"), row(9, "CoDeX.exe"), row(7, r"C:\unexpected.exe")], Instant::now());
         assert_eq!(d["rows"], json!([[0, 0, 1, "System Idle Process"], [9, 0, 1, "CoDeX.exe", 12, 34], [7, 0, 1, null]]));
         assert!(d["herdr_servers"].is_null());
         assert_eq!(d["errors"], 1);
+        assert_eq!(d["totals"], json!({"processes":3,"threads":16,"handles":3*u64::from(u32::MAX)}));
+        assert!(project(Vec::new(), Instant::now()).get("totals").unwrap().is_null());
     }
 }
