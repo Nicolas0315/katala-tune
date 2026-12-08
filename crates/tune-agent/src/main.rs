@@ -22,8 +22,6 @@ mod capabilities_mac;
 mod capabilities_win;
 #[cfg(windows)]
 mod fleet_light_win;
-#[cfg(windows)]
-mod inventory_win;
 mod listen;
 #[cfg(any(windows, test))]
 mod logs_win;
@@ -502,7 +500,7 @@ fn main() -> ExitCode {
     }
     #[cfg(windows)]
     if args.as_slice() == ["inventory"] {
-        println!("{}", inventory_win::report());
+        println!("{}", tune_agent::windows_inventory());
         return ExitCode::SUCCESS;
     }
     #[cfg(target_os = "macos")]
