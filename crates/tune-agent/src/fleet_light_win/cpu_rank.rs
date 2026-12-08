@@ -71,7 +71,17 @@ mod tests {
     use super::*;
     #[test]
     fn permissions_process_identity_and_measured_zero_are_independent() {
-        let p = |pid, t| FleetProcess { pid, parent: 0, session: 0, image: "fixture".into(), created: 22, cpu_ticks: Some(t), working_set: 0 };
+        let p = |pid, t| FleetProcess {
+            pid,
+            parent: 0,
+            session: 0,
+            image: "fixture".into(),
+            created: 22,
+            cpu_ticks: Some(t),
+            threads: 0,
+            handles: 0,
+            working_set: 0,
+        };
         let r = rank(&[p(1, 111), p(2, 88), p(3, 0)], |pid| match pid {
             1 => None,
             2 => Some(23),

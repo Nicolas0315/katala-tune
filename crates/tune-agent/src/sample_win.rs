@@ -202,6 +202,8 @@ pub fn fleet_process_snapshot() -> Result<Vec<FleetProcess>, String> {
             session: e.session_id,
             image: if pid == 0 { "System Idle Process".into() } else { image },
             created: e.create_time,
+            threads: e.number_of_threads,
+            handles: e.handle_count,
             cpu_ticks: e.kernel_time.checked_add(e.user_time).filter(|n| *n >= 0),
             working_set: e.working_set_size as u64,
         })
@@ -220,6 +222,8 @@ pub struct FleetProcess {
     pub image: String,
     pub created: i64,
     pub cpu_ticks: Option<i64>,
+    pub threads: u32,
+    pub handles: u32,
     pub working_set: u64,
 }
 
