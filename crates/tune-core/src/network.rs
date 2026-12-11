@@ -7,7 +7,6 @@ use crate::collect::{self, Runner, System};
 use crate::db::now_ms;
 use crate::nodes::Node;
 
-const MAC: &str = include_str!("../../../probes/mac_network.py");
 const WIN: &[u8] = include_bytes!("../../../probes/win_network.ps1");
 const TIMEOUT: Duration = Duration::from_secs(35);
 static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -52,16 +51,19 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
     if node.get("connectivity") == Some(&Value::Bool(false)) || (!node.is_mac() && !node.is_windows()) {
         return json!({ "node_id": node.id, "at": at, "ok": false, "error": "disabled_or_unsupported" });
     }
+    let mut local_helper = None;
     let result = if node.is_mac() {
         let suffix = if active { " --probe" } else { "" };
         if node.local {
-            let mut args = vec!["-".to_string()];
+            let helper = local_helper.insert(crate::live::local_native_command());
+            let mut args = vec!["network-probe".into()];
             if active {
                 args.push("--probe".into());
             }
-            runner.run("/usr/bin/python3", &args, Some(MAC.as_bytes()), TIMEOUT).await
+            runner.run(&helper.to_string_lossy(), &args, None, TIMEOUT).await
         } else {
-            runner.run("ssh", &collect::node_ssh_args(node, &format!("exec /usr/bin/python3 -{suffix}")), Some(MAC.as_bytes()), TIMEOUT).await
+            let command = format!("exec {} network-probe{suffix}", crate::live::NATIVE_REMOTE_MAC);
+            runner.run("ssh", &collect::node_ssh_args(node, &command), None, TIMEOUT).await
         }
     } else {
         let script = String::from_utf8_lossy(WIN).trim_start_matches('\u{feff}').to_string();
@@ -82,8 +84,12 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
             runner.run("ssh", &collect::node_ssh_args(node, &command), Some(payload.as_bytes()), TIMEOUT).await
         }
     };
-    let data = collect::last_json_line(&result.out).and_then(|v| sanitize(&v, node, active));
-    let error = if result.code != Some(0) {
+    let data = (result.code == Some(0)).then(|| collect::last_json_line(&result.out).and_then(|v| sanitize(&v, node, active))).flatten();
+    let unsupported =
+        matches!(result.code, Some(2 | 126 | 127)) || (result.code.is_none() && local_helper.as_deref().is_some_and(crate::live::unavailable_native));
+    let error = if node.is_mac() && unsupported {
+        Some("native_helper_update_required")
+    } else if result.code != Some(0) {
         Some(collect::classify_failure(&result))
     } else if data.is_none() {
         Some("invalid_report")
@@ -91,7 +97,11 @@ pub async fn check_one(runner: &dyn Runner, node: &Node, active: bool) -> Value 
         None
     };
     // 生の stdout/stderr は宛先や OS のパスを含む可能性があるため返さない。
-    json!({ "node_id": node.id, "at": at, "ok": error.is_none(), "wall_s": started.elapsed().as_secs_f64(), "data": data, "error": error })
+    let mut row = json!({ "node_id": node.id, "at": at, "ok": error.is_none(), "wall_s": started.elapsed().as_secs_f64(), "data": data, "error": error });
+    if node.is_mac() && error.is_none() {
+        row["implementation"] = json!("rust");
+    }
+    row
 }
 
 fn sanitize(v: &Value, node: &Node, active: bool) -> Option<Value> {
@@ -182,8 +192,67 @@ mod tests {
                 assert!(!r.to_string().contains("192.0.2.1"));
             }
         }
-        assert_eq!(*fake.0.lock().unwrap(), ["/usr/bin/python3", "ssh", "powershell.exe", "ssh"]);
+        let calls = fake.0.lock().unwrap();
+        assert!(calls[0].ends_with(&crate::helpers::exe("tune-agent")));
+        assert_eq!(calls[1..], ["ssh", "powershell.exe", "ssh"]);
     }
+    #[tokio::test]
+    async fn missing_helper_reports_upgrade_without_transferring_or_repeating_a_probe() {
+        struct Transport {
+            first_code: i32,
+            first_stderr: &'static str,
+            calls: Mutex<Vec<bool>>,
+        }
+        impl Runner for Transport {
+            fn run<'a>(&'a self, cmd: &'a str, args: &'a [String], input: Option<&'a [u8]>, timeout: Duration) -> RunFuture<'a> {
+                assert_eq!(cmd, "ssh");
+                assert!(timeout <= TIMEOUT);
+                assert_eq!(args.last().unwrap(), "exec ~/.katala-tune/bin/tune-agent network-probe --probe");
+                self.calls.lock().unwrap().push(input.is_some());
+                let (code, err) = (self.first_code, self.first_stderr);
+                Box::pin(async move {
+                    let out = json!({"schema":"katala_network_check.v1","platform":"darwin","active_probes":true,"https":{"named":{"state":"timed_out"},"fixed_ip":{"state":"dns_failed"}}});
+                    RunResult { code: Some(code), err: err.into(), out: out.to_string() }
+                })
+            }
+        }
+        for (code, stderr, expected, implementation) in [
+            (0, "", vec![false], Some("rust")),
+            (2, "", vec![false], None),
+            (126, "", vec![false], None),
+            (127, "", vec![false], None),
+            (78, "unexpected error", vec![false], None),
+            (255, "", vec![false], None),
+        ] {
+            let runner = Transport { first_code: code, first_stderr: stderr, calls: Mutex::default() };
+            let result = check_one(&runner, &node("macos", false), true).await;
+            assert_eq!(result["implementation"].as_str(), implementation);
+            if code != 0 {
+                assert!(result["data"].is_null());
+            }
+            if matches!(code, 2 | 126 | 127) {
+                assert_eq!(result["error"], "native_helper_update_required");
+            }
+            assert_eq!(*runner.calls.lock().unwrap(), expected);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_or_nonexecutable_agent_needs_an_update() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("kt-network-test-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let helper = dir.join("helper with space");
+        assert!(crate::live::unavailable_native(&helper));
+        std::fs::write(&helper, b"example").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(crate::live::unavailable_native(&helper));
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!crate::live::unavailable_native(&helper));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn selection_defaults_to_local_and_rejects_unknown_and_disabled() {
         let nodes = vec![node("macos", true)];

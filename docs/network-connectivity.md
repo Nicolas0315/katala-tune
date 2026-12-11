@@ -4,6 +4,10 @@ HTTPSのリダイレクト（Location）は追わない。3xxも到達したHTTP
 
 Tauriアプリの「ネットワーク」と `tune network [--probe] [機体ID ...]` は、機体で軽量な読み取り専用診断を実行する。Nodeランタイムは不要。機体IDを省略したCLIはこの機体だけを調べる。アプリの全機診断も1台ずつ進み、自動スキャンには追加しない。
 
+macOS の GPUI・Tauri・CLI と npm 互換CLIは `tune-agent network-probe --supported` が成功するhelperを必要とする。GPUIは自身の管理ディレクトリ、CLIは実行ファイルの隣または管理ディレクトリ、SSH先とnpm互換CLIは `~/.katala-tune/bin/tune-agent` を使う。古いhelperや欠落は `native_helper_update_required`（未取得）となり、外部照会を開始しない。
+
+アプリはこのサブコマンドを含む版に更新する。開発previewでは同じソースから `cargo build --release -p tune-agent` で作成できる。SSH先はその端末に対応する実行ファイルを `tune agent-push <機体ID> --file <tune-agent>` で配備する。ローカルでは対応版のapp・CLIに同梱されたhelper、npm互換CLIでは同じ版の管理ディレクトリのhelperを使用する。`tune network <機体ID>` の各行で `ok: true` と `implementation: "rust"` を確認する。Python版は比較テストのfixtureにだけ残している。
+
 基本診断は経路の存在、IP・DNS設定の有無、NIC状態だけを返す。IP、SSID、DNS名、通信本文、通信相手、ログ、サービス、ファイアウォール情報は返さない。取得失敗・未知の形式は `null`（未取得）で、正常や経路なしとは扱わない。
 
 `--probe` またはHTTPS診断ボタンでだけ、AppleのHTTPSページとCloudflareの固定IP HTTPSページに各1回リクエストを送る。curlの設定ファイルを読まず、HTTPS・TLS1.2以上、接続2秒・全体4秒の上限で本文を捨てる。継承されたプロキシ設定やVPNを通る場合もある。HTTPエラー応答でもTLS・HTTPの到達は確認できるため、HTTP statusを別表示する。これは帯域・アプリ速度・DNSサーバーの比較試験ではない。
