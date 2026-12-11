@@ -55,20 +55,26 @@ function probeHttps(run = execute) {
   };
   return { named: one('https://www.apple.com/'), fixed_ip: one('https://1.1.1.1/cdn-cgi/trace') };
 }
-// The compatibility CLI retains its public summary and timestamp; the agent owns the Mac observations.
-function macReport(active, run = execute) {
-  const report = { platform: 'darwin' };
-  const flags = ['default_route_present', 'ip_address_present', 'dns_configured', 'interface_up', 'link_active'];
+// Preserve the compatibility CLI summary while the native agent owns OS observations.
+function nativeReport(platform, active, run = execute) {
+  const report = { platform };
+  const flags = ['default_route_present', 'ip_address_present', 'dns_configured', ...(platform === 'darwin' ? ['interface_up', 'link_active'] : ['gateway_configured'])];
+  if (platform === 'win32') report.interfaces_up = null;
   for (const key of flags) report[key] = null;
   if (!active) report.active_probes = false;
-  const helper = join(homedir(), '.katala-tune', 'bin', 'tune-agent');
+  const helper = join(homedir(), '.katala-tune', 'bin', platform === 'win32' ? 'tune-agent.exe' : 'tune-agent');
   const result = run(helper, active ? ['network-probe', '--probe'] : ['network-probe'], 35000);
   if ([2, 126, 127].includes(result.status) || ['ENOENT', 'EACCES'].includes(result.error?.code)) return { ...report, error: 'native_helper_update_required' };
   if (result.status !== 0) return { ...report, error: 'unavailable' };
   let data;
   try { data = JSON.parse(result.stdout); } catch { return { ...report, error: 'invalid_report' }; }
-  if (data?.schema !== 'katala_network_check.v1' || data.platform !== 'darwin' || data.active_probes !== active) return { ...report, error: 'invalid_report' };
+  if (data?.schema !== 'katala_network_check.v1' || data.platform !== platform || data.active_probes !== active) return { ...report, error: 'invalid_report' };
   for (const key of flags) if (typeof data[key] === 'boolean') report[key] = data[key];
+  if (platform === 'win32') {
+    if (Number.isSafeInteger(data.interfaces_up) && data.interfaces_up >= 0 && data.interfaces_up <= 10000) report.interfaces_up = data.interfaces_up;
+    // The legacy standalone CLI only reported a positively identified default route.
+    if (!report.default_route_present) report.default_route_present = null;
+  }
   if (active) {
     report.https = {};
     for (const key of ['named', 'fixed_ip']) {
@@ -90,8 +96,10 @@ if (require.main === module) {
     process.exitCode = 2;
   } else {
     const active = args.includes('--probe');
-    const fields = process.platform === 'darwin' ? macReport(active) : inspect();
-    if (process.platform !== 'darwin') {
+    let fields;
+    if (['darwin', 'win32'].includes(process.platform)) fields = nativeReport(process.platform, active);
+    if (!fields || (process.platform === 'win32' && fields.error === 'native_helper_update_required')) {
+      fields = inspect();
       if (active) fields.https = probeHttps();
       else fields.active_probes = false;
     }
@@ -99,4 +107,4 @@ if (require.main === module) {
     console.log(JSON.stringify(value));
   }
 }
-module.exports = { inspect, probeHttps, macReport };
+module.exports = { inspect, probeHttps, nativeReport };

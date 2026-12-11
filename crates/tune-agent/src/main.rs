@@ -19,6 +19,10 @@
 mod listen;
 #[cfg(target_os = "macos")]
 mod network_mac;
+#[cfg(any(target_os = "macos", windows))]
+mod network_probe;
+#[cfg(windows)]
+mod network_win;
 mod otlp;
 mod probe;
 mod sample;
@@ -386,9 +390,9 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if args.first().map(String::as_str) == Some("network-probe") {
-        return network_mac::main(&args[1..]);
+        return network_probe::main(&args[1..]);
     }
     // サンプラーは 1 本のスレッドで足りる（tokio の作業スレッドをコアの数だけ作らない）
     if args.first().map(String::as_str) == Some("sample") {
