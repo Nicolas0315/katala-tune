@@ -2927,12 +2927,14 @@ pub fn run(options: startup::Options) {
                                         if receipt.failed != 0 || receipt.complete + receipt.partial != 1 {
                                             return Err(format!("maintenance read failed: {}", receipt.summary()));
                                         }
-                                        Ok::<_, String>((panel.rows.len(), job.maintenance.len(), app.detail_scroll.max_offset(), receipt.partial))
+                                        let observed_date = panel.facts.iter().any(|(key, _)| key == "ファームウェア日付");
+                                        let missing_date = panel.facts.iter().any(|(key, value)| key == "未取得項目" && value.split('、').any(|field| field == "ファームウェア日付"));
+                                        Ok::<_, String>((panel.rows.len(), job.maintenance.len(), app.detail_scroll.max_offset(), receipt.partial, observed_date, missing_date))
                                     })
                                 })
                                 .map_err(|e| e.to_string())?;
                             if let Some(result) = state {
-                                let (rows, targets, range, partial) = result?;
+                                let (rows, targets, range, partial, observed_date, missing_date) = result?;
                                 if rows != 7 || targets != 1 || range.width > px(1.) {
                                     return Err(format!("unexpected maintenance layout rows={rows} targets={targets} range={range:?}"));
                                 }
@@ -2948,7 +2950,7 @@ pub fn run(options: startup::Options) {
                                     if offset >= px(0.) {
                                         return Err("maintenance detail failed to scroll".into());
                                     }
-                                    println!("selftest maintenance rows={rows} targets={targets} read=1 partial={partial} scroll={offset:?}");
+                                    println!("selftest maintenance rows={rows} targets={targets} read=1 partial={partial} scroll={offset:?} bios_date_observed={observed_date} bios_date_missing={missing_date}");
                                     complete = true;
                                     break;
                                 }
