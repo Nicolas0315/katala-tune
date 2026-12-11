@@ -45,17 +45,20 @@ fn plan_is_never_executable_even_with_successful_evidence() {
     assert_eq!(p["read_only_refresh_available"], true);
 }
 #[test]
-fn transport_uses_stdin_strict_hosts_and_no_helper() {
+fn transport_uses_strict_hosts_and_sends_only_the_windows_script() {
     for os in ["macos", "windows"] {
         for local in [true, false] {
             let (cmd, args, input) = capabilities::transport(&node(os, local));
-            assert!(!input.is_empty());
+            assert_eq!(input.is_empty(), os == "macos");
             assert!(args.iter().map(String::len).sum::<usize>() < 1200);
             if !local {
                 assert_eq!(cmd, "ssh");
                 assert!(args.contains(&"StrictHostKeyChecking=yes".into()));
             }
-            assert!(!args.iter().any(|a| a.contains("helper") || a.contains("scp")));
+            assert!(!args.iter().any(|a| a.contains("scp")));
+            if os == "macos" {
+                assert!(args.iter().any(|a| a.contains("capabilities-probe")));
+            }
             if os == "windows" {
                 assert!(input.is_ascii());
                 assert_eq!(input.iter().filter(|b| **b == b'\n').count(), 1);
@@ -100,14 +103,6 @@ fn ssh_alias_cannot_inject_options() {
 }
 
 #[test]
-fn mac_python_is_isolated_and_resolved_from_path() {
-    let (cmd, args, _) = capabilities::transport(&node("macos", true));
-    assert_eq!(cmd, "/usr/bin/env");
-    assert_eq!(args, ["python3", "-I", "-"]);
-    let (_, args, _) = capabilities::transport(&node("macos", false));
-    assert!(args.last().unwrap().contains("python3 -I -"));
-}
-#[test]
 fn action_matrix_has_specific_evidence_and_recovery() {
     let p = capabilities::maintenance_plan(
         &json!({"nodes":[{"node_id":"sample","at":123,"ok":true,"data":{"platform":"darwin","source":"system_profiler","model":"Model","bios_version":"1"}}]}),
@@ -129,36 +124,17 @@ fn action_matrix_has_specific_evidence_and_recovery() {
     assert_ne!(actions[0]["recovery_conditions"], actions[1]["recovery_conditions"]);
 }
 
-#[cfg(unix)]
 #[test]
-fn isolated_python_ignores_cwd_and_pythonpath_traps() {
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
-    let root = std::env::temp_dir().join(format!("kt-cap-isolated-{}-{}", std::process::id(), tune_core::db::now_ms()));
-    std::fs::create_dir_all(&root).unwrap();
-    let marker = root.join("loaded");
-    let trap = format!("open({:?}, 'w').write('loaded')\nraise RuntimeError('module trap')\n", marker.to_str().unwrap());
-    for name in ["json.py", "subprocess.py", "sitecustomize.py"] {
-        std::fs::write(root.join(name), &trap).unwrap();
-    }
-    let (cmd, args, _) = capabilities::transport(&node("macos", true));
-    let mut child = Command::new(cmd)
-        .args(args)
-        .current_dir(&root)
-        .env("PYTHONPATH", &root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(b"import json,subprocess\nprint(json.dumps({'isolated':True}))\n").unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(!marker.exists(), "cwd/PYTHONPATH trap ran before isolation");
-    assert!(out.status.success());
-    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()["isolated"], true);
-    std::fs::remove_dir_all(root).unwrap();
+fn mac_capabilities_uses_a_single_managed_command_with_no_shell_or_script_payload() {
+    let (cmd, args, input) = capabilities::transport(&node("macos", true));
+    assert!(std::path::Path::new(&cmd).is_absolute());
+    assert!(cmd.ends_with(&tune_core::helpers::exe("tune-agent")));
+    assert_eq!(args, ["capabilities-probe"]);
+    assert!(input.is_empty());
+    let (cmd, args, input) = capabilities::transport(&node("macos", false));
+    assert_eq!(cmd, "ssh");
+    assert_eq!(args.last().unwrap(), "exec ~/.katala-tune/bin/tune-agent capabilities-probe");
+    assert!(input.is_empty());
 }
 
 #[cfg(unix)]

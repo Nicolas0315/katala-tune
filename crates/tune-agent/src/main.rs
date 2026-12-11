@@ -16,6 +16,8 @@
 //! 置き場所（--dir）の既定は `~/.katala-tune/agent`（`KATALA_TUNE_AGENT_DIR` で差し替えられる）。
 //! 常駐としての登録（launchd・タスク スケジューラ）と、Claude Code・Codex の設定の書き換えはしない（手順は docs）。
 
+#[cfg(target_os = "macos")]
+mod capabilities_mac;
 mod listen;
 #[cfg(target_os = "macos")]
 mod network_mac;
@@ -386,6 +388,10 @@ fn usage() -> ExitCode {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(target_os = "macos")]
+    if args == ["capabilities-probe"] {
+        return capabilities_mac::main();
+    }
     #[cfg(target_os = "macos")]
     if args.first().map(String::as_str) == Some("network-probe") {
         return network_mac::main(&args[1..]);
