@@ -9,6 +9,7 @@ pub struct Options {
     pub hidden: bool,
     pub open: Option<String>,
     pub live_id: Option<String>,
+    pub maintenance_id: Option<String>,
     pub logs: bool,
     /// --selftest 用: 確認欄を出して「やめる」で終える（何も実行しない）
     pub confirm_demo: bool,
@@ -56,6 +57,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     let (mut resident, mut hidden) = (false, false);
     let mut review: Option<PathBuf> = None;
     let mut shutdown_check = None;
+    let mut maintenance_id = None;
     let mut args = values.into_iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -74,14 +76,18 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
             }
             Some("--logs") if !logs => logs = true,
             Some("--confirm-demo") if !confirm_demo => confirm_demo = true,
-            Some("--open" | "--live") => {
+            Some("--open" | "--live" | "--maintenance-plan") => {
                 let name = arg.to_str().unwrap();
                 let value = args
                     .next()
                     .and_then(|v| v.into_string().ok())
                     .filter(|v| !v.is_empty() && !v.starts_with('-'))
                     .ok_or_else(|| format!("{name} requires a target"))?;
-                let target = if name == "--open" { &mut open } else { &mut live_id };
+                let target = match name {
+                    "--open" => &mut open,
+                    "--live" => &mut live_id,
+                    _ => &mut maintenance_id,
+                };
                 if target.replace(value).is_some() {
                     return Err(format!("duplicate option: {name}"));
                 }
@@ -118,8 +124,8 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     if shutdown_check.is_some() && !selftest {
         return Err("--shutdown-check requires --selftest with explicit --config and --data".into());
     }
-    if (live_id.is_some() || logs || confirm_demo) && !selftest {
-        return Err("--live, --logs and --confirm-demo require --selftest".into());
+    if (maintenance_id.is_some() || live_id.is_some() || logs || confirm_demo) && !selftest {
+        return Err("--maintenance-plan, --live, --logs and --confirm-demo require --selftest".into());
     }
     Ok(Some(Options {
         config: config.unwrap_or_else(tune_core::nodes::user_config_path),
@@ -130,6 +136,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
         hidden,
         open,
         live_id,
+        maintenance_id,
         logs,
         confirm_demo,
         review,

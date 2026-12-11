@@ -2,7 +2,7 @@
 //!
 //! 実行: `katala-tune-gpui [--config 台帳.json] [--data データdir] [--selftest]`
 //! `--selftest` は保存データの全ルートを読み、終了する（収集はしない）。
-//! `--selftest --live <id>` だけは指定機体を一度ストリームし、3 CPU 点以上を確認する。
+//! 明示した `--live <id>` は指定機体のストリーム、`--maintenance-plan <id>` は1台の読取とスクロールを確認する。
 
 #[path = "sampler_install.rs"]
 mod sampler_install;
@@ -34,6 +34,7 @@ use tune_core::engine::Engine;
 use tune_core::live::{Live, Owner, ProcessRoute, Stop};
 use tune_core::nodes;
 
+actions!(tune, [ReadMaintenancePlan]);
 actions!(tune, [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord]);
 
 #[cfg(target_os = "macos")]
@@ -459,6 +460,7 @@ struct TuneApp {
     rt: Arc<tokio::runtime::Runtime>,
     dirty: Arc<AtomicBool>,
     nodes: Vec<NodeView>,
+    detail_scroll: gpui::ScrollHandle,
     selected: Option<String>,
     page: Page,
     reader: Reader,
@@ -558,6 +560,7 @@ impl TuneApp {
             rt,
             dirty,
             nodes: model::build(&ledger, &[]),
+            detail_scroll: gpui::ScrollHandle::new(),
             selected: None,
             page: Page::Overview,
             reader,
@@ -716,6 +719,7 @@ impl TuneApp {
 
     fn navigate(&mut self, page: Page, selected: Option<String>, cx: &mut Context<Self>) {
         if self.selected != selected || self.page != page {
+            self.detail_scroll = gpui::ScrollHandle::new();
             self.live.stop(Stop::User);
         }
         self.live_notice = None;
@@ -1166,6 +1170,56 @@ impl TuneApp {
             .when_some(proposal, |d, p| d.child(div().flex().child(p)))
     }
 
+    fn maintenance_panel(&self, node: &NodeView) -> gpui::Div {
+        let job = self.collection.borrow();
+        let mut panel = div().flex_none().min_w_0().flex().flex_col().gap_2().p_3().rounded_md().bg(palette::card());
+        let mut header = div().flex().flex_wrap().items_center().gap_2().child("保守計画");
+        if node.shared {
+            header = header.child(chip("共用機", palette::warn()));
+        }
+        if let Health::Excluded(reason) = &node.health {
+            return panel.child(header).child(format!("読取対象外 · {reason}"));
+        }
+        if job.running.is_none() && !self.probing {
+            header = header.child(
+                div()
+                    .id("read-maintenance-plan")
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .bg(palette::panel())
+                    .border_1()
+                    .border_color(palette::line())
+                    .cursor_pointer()
+                    .child("この機体の保守情報を読む（Alt+M）")
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| window.dispatch_action(Box::new(ReadMaintenancePlan), cx)),
+            );
+        } else {
+            header = header.child(chip(if job.maintenance_target.as_deref() == Some(&node.id) { "読取中…" } else { "ほかの収集が実行中" }, palette::accent()));
+        }
+        panel = panel.child(header);
+        match job.maintenance.get(&node.id) {
+            None => panel.child(div().text_sm().text_color(palette::muted()).child("未取得。機器情報を手動で読み取ると、対応状況と復旧条件を確認できます。")),
+            Some(Err(error)) => panel.child(div().text_sm().text_color(palette::crit()).child(error.clone())),
+            Some(Ok(report)) => {
+                for (key, value) in &report.facts {
+                    panel = panel.child(div().text_sm().child(format!("{key}　{value}")));
+                }
+                for row in &report.rows {
+                    panel = panel.child(
+                        div()
+                            .flex_none()
+                            .border_t_1()
+                            .border_color(palette::line())
+                            .pt_2()
+                            .child(div().flex().flex_wrap().gap_2().child(row.title.clone()).child(chip(row.badge.clone(), palette::muted())))
+                            .child(div().text_sm().text_color(palette::muted()).child(row.detail.clone())),
+                    );
+                }
+                panel.child(div().text_sm().child(report.note.clone()))
+            }
+        }
+    }
     fn detail(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(n) = self.nodes.iter().find(|n| n.id == id) else {
             return div().id("detail").p_5().child("機体が見つかりません");
@@ -1255,6 +1309,8 @@ impl TuneApp {
             .when_some(live_panel, |d, p| d.child(p))
             .child(trends)
             .child(body)
+            .track_scroll(&self.detail_scroll)
+            .child(self.maintenance_panel(n))
     }
     fn monitor_command(&mut self, command: &'static str, patch: Option<serde_json::Value>) {
         let (host, engine, result, records, dirty) =
@@ -2189,7 +2245,7 @@ impl Render for TuneApp {
             None => self.record_panel(cx).into_any_element(),
         };
         let root = div()
-            .key_context("Browser")
+            .key_context(if self.selected.is_some() { "Browser NodeDetail" } else { "Browser" })
             .track_focus(&self.focus)
             .on_action(cx.listener(|app, _: &Quit, _, cx| {
                 app.close_ui();
@@ -2203,6 +2259,20 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &NextPage, window, cx| app.cycle_page(1, window, cx)))
             .on_action(cx.listener(|app, _: &PreviousPage, window, cx| app.cycle_page(-1, window, cx)))
+            .on_action(cx.listener(|app, _: &ReadMaintenancePlan, _, cx| {
+                let Some(id) = app.selected.clone() else { return };
+                if app.probing || !app.nodes.iter().any(|node| node.id == id && !matches!(node.health, Health::Excluded(_))) {
+                    return;
+                }
+                let mut job = app.collection.borrow_mut();
+                if job.running.is_some() {
+                    return;
+                }
+                if let Err(error) = app.monitor.start_maintenance(&mut job, id.clone(), &app.gate) {
+                    job.maintenance.insert(id, Err(error));
+                }
+                cx.notify();
+            }))
             .on_action(cx.listener(|app, _: &Refresh, _, cx| app.reload(cx)))
             .on_action(cx.listener(|app, _: &FocusSearch, window, cx| {
                 if app.selected.is_none() && !matches!(app.page, Page::Overview | Page::Dashboard | Page::Network) {
@@ -2482,7 +2552,8 @@ fn finish_shutdown(rt: &tokio::runtime::Runtime, host: &crate::monitor_host::Mon
 }
 
 pub fn run(options: startup::Options) {
-    let startup::Options { config, data, selftest, resident, hidden, open, live_id, logs, confirm_demo, review: review_path, shutdown_check } = options;
+    let startup::Options { config, data, selftest, resident, hidden, open, live_id, maintenance_id, logs, confirm_demo, review: review_path, shutdown_check } =
+        options;
     // No Engine, DB, runtime producer, OS permission or tray exists in a secondary.
     let instance = if selftest {
         None
@@ -2576,6 +2647,7 @@ pub fn run(options: startup::Options) {
     application.run(move |cx: &mut App| {
         input::bind_keys(cx);
         cx.bind_keys([
+            KeyBinding::new("alt-m", ReadMaintenancePlan, Some("NodeDetail && !SearchInput")),
             KeyBinding::new("alt-down", NextPage, Some("Browser")),
             KeyBinding::new("alt-up", PreviousPage, Some("Browser")),
             KeyBinding::new("f5", Refresh, Some("Browser")),
@@ -2818,6 +2890,72 @@ pub fn run(options: startup::Options) {
                         }
                         if visit % 2 == 1 {
                             count += 1;
+                        }
+                    }
+                    if let Some(id) = maintenance_id {
+                        window
+                            .update(cx, |app, win, cx| {
+                                app.navigate(Page::Overview, Some(id.clone()), cx);
+                                win.resize(size(px(900.), px(640.)));
+                            })
+                            .map_err(|e| e.to_string())?;
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        let idle = window
+                            .update(cx, |app, _, _| {
+                                let job = app.collection.borrow();
+                                job.running.is_none() && job.maintenance.is_empty()
+                            })
+                            .map_err(|e| e.to_string())?;
+                        if !idle {
+                            return Err("opening detail started maintenance collection".into());
+                        }
+                        let key = gpui::Keystroke::parse("alt-m").map_err(|e| e.to_string())?;
+                        let handled =
+                            gpui::AnyWindowHandle::from(window).update(cx, |_, win, cx| win.dispatch_keystroke(key, cx)).map_err(|e| e.to_string())?;
+                        if !handled {
+                            return Err("maintenance shortcut was not handled".into());
+                        }
+                        let mut complete = false;
+                        for _ in 0..250 {
+                            cx.background_executor().timer(Duration::from_millis(200)).await;
+                            let state = window
+                                .update(cx, |app, _, _| {
+                                    let job = app.collection.borrow();
+                                    job.maintenance.get(&id).map(|result| {
+                                        let panel = result.as_ref().map_err(Clone::clone)?;
+                                        let receipt = job.result.as_ref().ok_or("missing maintenance receipt")?;
+                                        if receipt.failed != 0 || receipt.complete + receipt.partial != 1 {
+                                            return Err(format!("maintenance read failed: {}", receipt.summary()));
+                                        }
+                                        Ok::<_, String>((panel.rows.len(), job.maintenance.len(), app.detail_scroll.max_offset(), receipt.partial))
+                                    })
+                                })
+                                .map_err(|e| e.to_string())?;
+                            if let Some(result) = state {
+                                let (rows, targets, range, partial) = result?;
+                                if rows != 7 || targets != 1 || range.width > px(1.) {
+                                    return Err(format!("unexpected maintenance layout rows={rows} targets={targets} range={range:?}"));
+                                }
+                                if range.height > px(0.) {
+                                    window
+                                        .update(cx, |app, _, cx| {
+                                            app.detail_scroll.set_offset(point(px(0.), -range.height));
+                                            cx.notify()
+                                        })
+                                        .map_err(|e| e.to_string())?;
+                                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                                    let offset = window.update(cx, |app, _, _| app.detail_scroll.offset().y).map_err(|e| e.to_string())?;
+                                    if offset >= px(0.) {
+                                        return Err("maintenance detail failed to scroll".into());
+                                    }
+                                    println!("selftest maintenance rows={rows} targets={targets} read=1 partial={partial} scroll={offset:?}");
+                                    complete = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if !complete {
+                            return Err("maintenance diagnostic did not complete with a scrollable result".into());
                         }
                     }
                     if let Some(id) = live_id {
