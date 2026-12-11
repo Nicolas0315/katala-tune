@@ -634,12 +634,6 @@ pub(super) fn live_ssh_args(node: &Node, remote: &str) -> Vec<String> {
     a
 }
 
-/// 標準入力の先頭 n バイトをスクリプトとして動かし、残りの標準入力は開いたままにする python3 -c の中身。
-/// シングルクォートを含めない（リモートのシェルで '…' に包むため）
-pub(super) fn python_boot(n: usize) -> String {
-    format!("import sys;exec(compile(sys.stdin.buffer.read({n}),\"live_mac.py\",\"exec\"))")
-}
-
 pub(super) fn secs(d: Duration) -> String {
     let s = d.as_secs_f64();
     if s.fract() == 0.0 { format!("{}", s as u64) } else { format!("{s}") }
@@ -682,9 +676,31 @@ pub(super) fn local_native() -> Option<PathBuf> {
     [beside, Some(managed)].into_iter().flatten().find(|p| p.is_file())
 }
 
-/// native 指定では固定のサンプラーに直接つなぎ、auto では既存のスクリプト fallback を使う。
+/// native 指定では固定のサンプラーに直接つなぎ、auto は Mac では Rust、Windows では既存の PowerShell 代替を使う。
 /// どちらも stdin を EOF 監視用に開き、停止時に閉じる。SSH は多重化しない。
 pub fn launch(node: &Node, o: &Opts) -> Result<Launch, String> {
+    let mut launch = sampler_launch(node, o)?;
+    if node.local
+        && node.is_mac()
+        && let Some(bin) = crate::helpers::bound_bin_dir()
+    {
+        // Old official samplers discover macmon via HOME and then PATH. Limit those as
+        // well as passing the exact directory to current samplers (including paths with ":").
+        let search = std::env::join_paths([bin]).unwrap_or_else(|_| "/dev/null".into());
+        let mut args = vec![
+            "HOME=/dev/null".into(),
+            format!("PATH={}", search.to_string_lossy()),
+            format!("KATALA_TUNE_MAC_SENSOR_BIN={}", bin.display()),
+            launch.program,
+        ];
+        args.append(&mut launch.args);
+        launch.program = "/usr/bin/env".into();
+        launch.args = args;
+    }
+    Ok(launch)
+}
+
+fn sampler_launch(node: &Node, o: &Opts) -> Result<Launch, String> {
     if let Some(refused) = node.refusal() {
         return Err(refused);
     }
@@ -698,38 +714,46 @@ pub fn launch(node: &Node, o: &Opts) -> Result<Launch, String> {
         };
         let args = native_args(o);
         if node.local {
-            let exe = local_native().ok_or_else(|| "native-sampler-unavailable: このデータ領域に tune-agent がありません".to_string())?;
+            let exe = local_native().ok_or_else(|| {
+                "native-sampler-unavailable: このデータ領域に tune-agent がありません。Preview はツール画面から公式配布物のサンプラーを導入してください"
+                    .to_string()
+            })?;
             return Ok(Launch { program: exe.to_string_lossy().into_owned(), args, keep_stdin: true, ..Launch::default() });
         }
-        let remote = format!("[ -x {path} ] || {{ echo native-sampler-unavailable >&2; exit 127; }}; exec {path} {}", args.join(" "));
+        let remote = format!(
+            "[ -x {path} ] || {{ echo 'native-sampler-unavailable: use tune agent-push to install tune-agent' >&2; exit 127; }}; exec {path} {}",
+            args.join(" ")
+        );
         if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
             return Err(format!("台帳の SSH シェルが cmd のため、ライブ表示を開始できません（reason={}）", refusal.token()));
         }
         return Ok(Launch { program: "ssh".into(), args: live_ssh_args(node, &remote), keep_stdin: true, ..Launch::default() });
     }
     if node.is_mac() {
-        let a = format!("interval={} procs={} max={} watch=1", secs(o.interval), secs(o.procs_every), secs(o.sampler_max_age));
-        let boot = python_boot(MAC_LIVE.len());
-        let stdin = MAC_LIVE.as_bytes().to_vec();
-        // ネイティブ（tune-agent sample）を先に使い、置いていない・起動できない（古い版・合わないアーキテクチャ）なら
-        // Python 版。ネイティブは起動に失敗するとき標準入力を読まずに終わるので、Python 版はそのままスクリプトを読める。
-        // ネイティブが動いたときは、標準入力のスクリプトを読み捨てる
-        let native = native_args(o).join(" ");
+        let mut args = native_args(o);
         if node.local {
-            if let Some(exe) = local_native() {
-                // パスは引数で渡す（空白を含む .app の中でも引用符を組み立てない）
-                let script = format!("\"$0\" {native} || exec /usr/bin/env python3 -c '{boot}' {a}");
-                let args = vec!["-c".to_string(), script, exe.to_string_lossy().into_owned()];
-                return Ok(Launch { program: "/bin/sh".into(), args, stdin, keep_stdin: true, cleanup: None });
+            let embedded = std::env::current_exe().map_err(|e| e.to_string())?;
+            let sensor_dir = crate::helpers::bound_bin_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(helper) = local_native() {
+                // A stale or incompatible optional helper can fail before producing a frame.
+                // Keep the fallback inside this binary and preserve stdin for EOF shutdown.
+                let script = r#"embedded=$1; sensors=$2; shift 2; "$0" sample "$@" || exec "$embedded" --local-live-sample "$sensors" "$@""#;
+                let mut command = vec!["-c".into(), script.into(), helper.to_string_lossy().into_owned(), embedded.to_string_lossy().into_owned(), sensor_dir];
+                command.extend(args.into_iter().skip(1));
+                return Ok(Launch { program: "/bin/sh".into(), args: command, keep_stdin: true, ..Launch::default() });
             }
-            let mut args = vec!["python3".to_string(), "-c".to_string(), boot];
-            args.extend(a.split(' ').map(str::to_string));
-            return Ok(Launch { program: "/usr/bin/env".into(), args, stdin, keep_stdin: true, cleanup: None });
+            args[0] = "--local-live-sample".into();
+            args.insert(1, sensor_dir);
+            return Ok(Launch { program: embedded.to_string_lossy().into_owned(), args, keep_stdin: true, ..Launch::default() });
         }
         let remote = format!(
-            "[ -x {NATIVE_REMOTE_MAC} ] && {NATIVE_REMOTE_MAC} {native} || {{ command -v python3 >/dev/null && exec python3 -c '{boot}' {a} || exec /usr/bin/python3 -c '{boot}' {a}; }}"
+            "if [ -x {NATIVE_REMOTE_MAC} ]; then {NATIVE_REMOTE_MAC} {} && exit 0; fi; echo 'native-sampler-unavailable: use tune agent-push to install or update tune-agent' >&2; exit 127",
+            args.join(" ")
         );
-        return Ok(Launch { program: "ssh".into(), args: live_ssh_args(node, &remote), stdin, keep_stdin: true, cleanup: None });
+        if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
+            return Err(format!("ライブ表示を開始できません（reason={}）", refusal.token()));
+        }
+        return Ok(Launch { program: "ssh".into(), args: live_ssh_args(node, &remote), keep_stdin: true, ..Launch::default() });
     }
     if node.is_windows() {
         let params = format!("-Interval {} -ProcEvery {} -MaxSeconds {} -WatchStdin", secs(o.interval), secs(o.procs_every), secs(o.sampler_max_age));
