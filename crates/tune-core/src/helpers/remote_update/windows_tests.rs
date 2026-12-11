@@ -347,6 +347,14 @@ public static class Ktu2Fixture {{
         internal string Root={root}; internal int Count=0; internal bool Armed=false;
         [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int kind);
         internal List<Ktu2.Owned> Extras=new List<Ktu2.Owned>();
+        void ChangeTime(Ktu2.Chain chain,string name) {{
+            Ktu2.State before=Ktu2.ReadLeaf(chain,name);
+            long previous=before.ChangeTime;
+            Ktu2.PinBackup(chain,name,before);
+            Ktu2.State after=Ktu2.ReadLeaf(chain,name);
+            Ktu2.Need(after.ChangeTime!=previous && before.Same(after,false));
+            File.WriteAllText(Path.Combine(Root,"change-time-observed"),name);
+        }}
         internal override void Hit(string label,Ktu2.Chain chain) {{
             if(label=="opened"){{{opened}}}
             {ops}
@@ -518,8 +526,8 @@ public static class Ktu2Fixture {{
                 "stage_read_close"=>r#"if(label=="after_lock")Armed=true;if(Armed&&label=="close:read"&&++Count==1)throw new Ktu2.Failure("Io");"#.to_string(),
                 "backup_read_close"=>r#"if(label=="before_backup_verify")Armed=true;if(Armed&&label=="close:read"&&++Count==1)throw new Ktu2.Failure("Io");"#.to_string(),
                 "stage_delete_pending"=>r#"if(label=="flush")throw new Ktu2.Failure("Io");if(label=="cleanup"){string name=Path.GetFileName(Directory.GetFiles(chain.Account.Profile+"\\.katala-tune\\bin",".tune-agent-stage-*")[0]);Extras.Add(Ktu2.Open(chain.Bin,name,Ktu2.Read|Ktu2.Control,5,1,false,false,null,this));}"#.to_string(),
-                "backup_time"=>r#"if(label=="after_backup"){string path=Directory.GetFiles(chain.Account.Profile+"\\.katala-tune\\bin",".tune-agent-backup-*")[0];FileAttributes original=File.GetAttributes(path);File.SetAttributes(path,original|FileAttributes.ReadOnly);File.SetAttributes(path,original);}"#.to_string(),
-                "target_time"=>r#"if(label=="final_verify"){string path=chain.Account.Profile+"\\.katala-tune\\bin\\tune-agent.exe";FileAttributes original=File.GetAttributes(path);File.SetAttributes(path,original|FileAttributes.ReadOnly);File.SetAttributes(path,original);}"#.to_string(),
+                "backup_time"=>r#"if(label=="after_backup"){string path=Directory.GetFiles(chain.Account.Profile+"\\.katala-tune\\bin",".tune-agent-backup-*")[0];ChangeTime(chain,Path.GetFileName(path));}"#.to_string(),
+                "target_time"=>r#"if(label=="final_verify")ChangeTime(chain,"tune-agent.exe");"#.to_string(),
                 "rollback_collision"=>r#"if(label=="after_final_rename")throw new Ktu2.Failure("Io");if(label=="before_rollback")File.WriteAllBytes(chain.Account.Profile+"\\.katala-tune\\bin\\tune-agent.exe",Encoding.ASCII.GetBytes("third-party"));"#.to_string(),
                 "response_loss"=>r#"if(label=="final_verify")Ktu2.Need(Ktu2.CloseHandle(GetStdHandle(-11)));"#.to_string(),
                 "rollback_close"=>r#"if(label=="after_backup")throw new Ktu2.Failure("Io");if(label=="before_rollback")Armed=true;if(Armed&&label=="close:mutation"&&++Count==1)throw new Ktu2.Failure("Io");"#.to_string(),
@@ -530,6 +538,10 @@ public static class Ktu2Fixture {{
             let facts = f.facts();
             let bytes = std::fs::read(&target).ok();
             let names = std::fs::read_dir(f.bin()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+            if matches!(fault, "target_time" | "backup_time") {
+                let changed = std::fs::read_to_string(f.root.join("change-time-observed")).expect("the fixture must observe the NTFS change-time edit");
+                assert!(if fault == "target_time" { changed == "tune-agent.exe" } else { changed.starts_with(".tune-agent-backup-") }, "{fault}: {changed}");
+            }
             assert!(result.reply.local_settled && result.reply.hash.is_none(), "{fault}");
             assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel");
             assert_eq!(identity(&sentinel), sentinel_id, "{fault}");
