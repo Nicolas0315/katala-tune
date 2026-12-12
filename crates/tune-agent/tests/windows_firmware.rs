@@ -21,10 +21,11 @@ fn native_firmware_matches_the_existing_provider_on_this_host() {
     assert!(old.status.success() && native.status.success());
     let old: Value = serde_json::from_slice(&old.stdout).unwrap();
     let native: Value = serde_json::from_slice(&native.stdout).unwrap();
-    for result in [&old, &native] {
-        assert_eq!(result["lifecycle"], "completed");
-        assert_eq!(result["worker_exit_confirmed"], true);
-        assert_eq!(result["pipes_completed"], true);
+    // Identify which worker failed without printing host or firmware data.
+    for (provider, result) in [("PowerShell reference", &old), ("native", &native)] {
+        assert_eq!(result["lifecycle"], "completed", "{provider} lifecycle");
+        assert_eq!(result["worker_exit_confirmed"], true, "{provider} exit");
+        assert_eq!(result["pipes_completed"], true, "{provider} pipes");
     }
     let a = &old["report"];
     let b = &native["report"];
