@@ -94,7 +94,7 @@ impl NodeView {
         self.summary.counts[s as usize]
     }
 
-    pub fn card_time(&self, now: i64) -> String {
+    pub fn observation_time(&self, now: i64) -> Option<String> {
         let label = match (&self.health, self.at_ms) {
             (Health::Failed(_), Some(t)) if t <= now => format!("最終失敗 {}", ago(now, t)),
             (Health::Failed(_), Some(_)) => "失敗時刻が未来".into(),
@@ -103,9 +103,13 @@ impl NodeView {
             (Health::Scored(_), Some(t)) if t <= now => format!("最終観測 {}", ago(now, t)),
             (Health::Scored(_), Some(_)) => "観測時刻が未来".into(),
             (Health::Scored(_), None) => "観測時刻不明".into(),
-            _ => return self.os.clone(),
+            _ => return None,
         };
-        format!("{} · {label}", self.os)
+        Some(label)
+    }
+
+    pub fn card_time(&self, now: i64) -> String {
+        self.observation_time(now).map_or_else(|| self.os.clone(), |time| format!("{} · {time}", self.os))
     }
 
     pub fn card_summary(&self) -> &str {
