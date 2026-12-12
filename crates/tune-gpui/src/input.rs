@@ -91,7 +91,11 @@ impl SearchInput {
                 return;
             }
         }
-        self.buffer.replace(range, text, mark);
+        if self.masked {
+            self.buffer.replace_secret(range, text, mark);
+        } else {
+            self.buffer.replace(range, text, mark);
+        }
     }
     fn index_at(&self, point: Point<Pixels>) -> usize {
         if self.buffer.content.is_empty() {
@@ -287,11 +291,19 @@ impl Render for SearchInput {
             .text_sm()
             .line_height(px(20.))
             .on_action(cx.listener(|this, _: &Backspace, _, cx| {
-                this.buffer.delete(true);
+                if this.masked {
+                    this.buffer.delete_secret(true)
+                } else {
+                    this.buffer.delete(true)
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Delete, _, cx| {
-                this.buffer.delete(false);
+                if this.masked {
+                    this.buffer.delete_secret(false)
+                } else {
+                    this.buffer.delete(false)
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Left, _, cx| {
