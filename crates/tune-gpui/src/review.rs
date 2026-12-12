@@ -585,6 +585,7 @@ pub fn panel(source: &Source, doc: &Document) -> Panel {
             tone: if warnings > 0 { Tone::Warning } else { Tone::Normal },
             agent: None,
             undo: None,
+            process_history_node: None,
         });
     }
     let c = &doc.coverage;
@@ -617,10 +618,17 @@ pub fn panel(source: &Source, doc: &Document) -> Panel {
             tone: if flagged { Tone::Warning } else { Tone::Normal },
             agent: None,
             undo: None,
+            process_history_node: None,
         });
     } else {
         p.rows.push(Row {
-            title: "対象範囲".into(), detail: "対象範囲未記載".into(), badge: "未記載".into(), tone: Tone::Muted, agent: None, undo: None
+            title: "対象範囲".into(),
+            detail: "対象範囲未記載".into(),
+            badge: "未記載".into(),
+            tone: Tone::Muted,
+            agent: None,
+            undo: None,
+            process_history_node: None,
         });
     }
     p.note = "task-completion.v1 の申告の一時表示です。ここでは検証・受入・完了を判定せず、外部参照の取得も保存もしません。\

@@ -148,6 +148,7 @@ impl Receipt {
             // 収集の結果の行は元に戻せない（元に戻せるのは実行記録の行だけ）
             agent: None,
             undo: None,
+            process_history_node: None,
         });
     }
     pub async fn link_pair(dir: &std::path::Path, addr: String, code: tune_link::pair::Code, confirm: tune_core::engine::Confirm) -> Self {
