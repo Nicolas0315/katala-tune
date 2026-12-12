@@ -119,6 +119,14 @@ const COMMANDS: &[Command] = &[
         notes: "新規DB専用。省略時は全運用対象。除外数を別に報告し、対象0台・収集や保存・取り込み元の失敗は終了コード1。台帳と既存DBを変更せず、監視・更新・helper配布を開始しない。GUI操作・配布・更新受入は別途確認する。",
     },
     Command {
+        name: "import-legacy-db",
+        arguments: &["--source <old-data-directory>", "--destination <new-data-directory>"],
+        summary: "旧 SQLite DB のスナップショットを GPUI 用の新規領域に複製",
+        format: "json",
+        effects: DB | WRITE_DB,
+        notes: "SQLite の読み取り専用接続でコピーし、既存の保存先には書き込まない。旧版の終了後に実行する。台帳・鍵・helper は含めない。詳しくは docs/gpui-preview.md。",
+    },
+    Command {
         name: "logs",
         arguments: &["[--db <dir>]", "[node ...]"],
         summary: "ログを DB に取り込む",

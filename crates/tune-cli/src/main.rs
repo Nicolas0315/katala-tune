@@ -53,6 +53,7 @@
 mod agent;
 mod discovery;
 mod e2e;
+mod legacy_import;
 mod specs;
 mod storage;
 mod topology_native;
@@ -384,7 +385,13 @@ fn main() -> ExitCode {
     let started = std::time::Instant::now();
     // Keep child command arguments in their native encoding.
     let mut native = std::env::args_os().skip(1);
-    if native.next().as_deref() == Some(std::ffi::OsStr::new("storage-run")) {
+    let command = native.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("import-legacy-db")) {
+        let rest: Vec<_> = native.collect();
+        if !(rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h")) {
+            return legacy_import::main(&rest);
+        }
+    } else if command.as_deref() == Some(std::ffi::OsStr::new("storage-run")) {
         let rest: Vec<_> = native.collect();
         if !(rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h")) {
             return storage::main(&rest);
