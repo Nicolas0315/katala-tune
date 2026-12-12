@@ -136,7 +136,7 @@ fn run_once(sha256: String, benchmark: bool, network: bool, observe_wsl: bool, h
         Ok(shell) => shell,
         Err(_) => return false,
     };
-    let volumes = tune_windows_metrics::snapshot_wmi::collect(backend_end.saturating_duration_since(Instant::now()));
+    let mut volumes = tune_windows_metrics::snapshot_wmi::collect(backend_end.saturating_duration_since(Instant::now()));
     let Some(payload) = powershell_payload(benchmark, network, observe_wsl, &volumes) else { return false };
     let Some(input) = powershell_stdin(&payload) else { return false };
     let mut command = Command::new(shell);
@@ -149,8 +149,14 @@ fn run_once(sha256: String, benchmark: bool, network: bool, observe_wsl: bool, h
         Ok(runtime) => runtime,
         Err(_) => return false,
     };
-    let result =
-        runtime.block_on(run_standalone_windows_bounded(&command, StandaloneWindowsEnvironment::new(&environment), &input, backend_end, 1_048_576, 65_536));
+    let result = runtime.block_on(run_standalone_windows_bounded(
+        &command,
+        StandaloneWindowsEnvironment::new(&environment),
+        &input,
+        backend_end,
+        tune_windows_metrics::snapshot_wmi::MAX_SNAPSHOT_BYTES,
+        65_536,
+    ));
     let accepted = result.code == Some(0)
         && !result.timed_out
         && !result.output_limited
@@ -161,15 +167,82 @@ fn run_once(sha256: String, benchmark: bool, network: bool, observe_wsl: bool, h
         return false;
     }
     let mut output = std::io::stdout().lock();
-    if output.write_all(&result.stdout).is_err() || output.flush().is_err() {
+    let Some(bytes) = with_startup(&result.stdout, &mut volumes) else { return false };
+    if output.write_all(&bytes).is_err() || output.flush().is_err() {
         return false;
     }
     true
 }
 
+/// The probe emits one compressed JSON record. Preserve any prefix and the
+/// optional benchmark suffix byte-for-byte; only the snapshot record is changed.
+#[cfg(any(windows, test))]
+fn with_startup(bytes: &[u8], measurements: &mut tune_windows_metrics::snapshot_wmi::Report) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut found = false;
+    for (index, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+        let record = if index == 0 { line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line) } else { line };
+        if !found
+            && let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(record)
+            && value["probe"] == "windows"
+            && value["probe_version"] == 2
+        {
+            measurements.add_startup(&mut value);
+            let budget = tune_windows_metrics::snapshot_wmi::MAX_SNAPSHOT_BYTES.saturating_sub(bytes.len() - line.len() + usize::from(line.ends_with(b"\n")));
+            let mut encoded = serde_json::to_vec(&value).ok()?;
+            if encoded.len() > budget {
+                // A very large optional list must not suppress the other observations.
+                tune_windows_metrics::snapshot_wmi::Report::default().add_startup(&mut value);
+                encoded = serde_json::to_vec(&value).ok()?;
+            }
+            if encoded.len() <= budget {
+                out.extend_from_slice(&encoded);
+                if line.ends_with(b"\n") {
+                    out.push(b'\n');
+                }
+            } else {
+                // Even the status fields would exceed the existing output contract.
+                // The bound script already emitted null for the skipped observation.
+                out.extend_from_slice(line);
+            }
+            found = true;
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    (found && out.len() <= tune_windows_metrics::snapshot_wmi::MAX_SNAPSHOT_BYTES).then_some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_startup_only_loses_that_section() {
+        let snapshot = br#"{"probe":"windows","probe_version":2,"host":{"cores":8},"startup_items":null}"#;
+        let mut measurements = serde_json::from_value(serde_json::json!({"disks":[],"complete":true,
+            "startup":{"names":["a".repeat(tune_windows_metrics::snapshot_wmi::MAX_SNAPSHOT_BYTES)],"complete":true}}))
+        .unwrap();
+        let output = with_startup(snapshot, &mut measurements).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(v["host"]["cores"], 8);
+        assert!(v["startup_items"].is_null());
+        assert_eq!(v["startup_availability"], "unavailable");
+    }
+
+    #[test]
+    fn native_startup_names_are_data_and_the_optional_benchmark_stays_separate() {
+        let source = b"\xef\xbb\xbf{\"probe\":\"windows\",\"probe_version\":2,\"startup_items\":null}\r\n@@KATALA_TUNE_BENCH@@\r\n{\"median_ms\":2}\r\n";
+        let mut report = serde_json::from_value(serde_json::json!({"disks":[],"complete":true,
+            "startup":{"names":["$() \"quotes\"","日本語","same","same"],"complete":true}}))
+        .unwrap();
+        let output = with_startup(source, &mut report).unwrap();
+        let (first, rest) = output.split_at(output.iter().position(|b| *b == b'\n').unwrap());
+        let value: serde_json::Value = serde_json::from_slice(first).unwrap();
+        assert_eq!(value["startup_items"], serde_json::json!(["$() \"quotes\"", "日本語", "same", "same"]));
+        assert_eq!(value["section_implementations"]["startup_items"], "rust");
+        assert_eq!(rest, b"\n@@KATALA_TUNE_BENCH@@\r\n{\"median_ms\":2}\r\n");
+    }
 
     #[test]
     fn arguments_are_closed_and_fixed() {

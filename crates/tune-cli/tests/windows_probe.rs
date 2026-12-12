@@ -125,6 +125,14 @@ fn native_embedded_probe_collects_a_real_snapshot_without_application_state() {
             assert!(snapshot["memory"][field].as_u64().is_some());
         }
     }
+    let startup = Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-Command",
+        r#"$ErrorActionPreference='Stop';$items=@(Get-CimInstance Win32_StartupCommand -Property Name | Select-Object -ExpandProperty Name);$j=ConvertTo-Json -InputObject $items -Compress;$b=[Text.Encoding]::UTF8.GetBytes($j);[Console]::OpenStandardOutput().Write($b,0,$b.Length)"#]).output().unwrap();
+    assert!(startup.status.success());
+    let reference: Vec<String> = serde_json::from_slice(&startup.stdout).unwrap();
+    let native: Vec<String> = serde_json::from_value(snapshot["startup_items"].clone()).unwrap();
+    assert!(native == reference, "startup names/count/order differ"); // Never emit private names in CI logs.
+    assert_eq!(snapshot["startup_availability"], "available");
+    assert_eq!(snapshot["section_implementations"]["startup_items"], "rust");
     // Free pages change during a full probe. Compare the stable OS-visible
     // total to the original CIM field, and validate the same-sample ratio.
     let baseline = Command::new("powershell.exe")
