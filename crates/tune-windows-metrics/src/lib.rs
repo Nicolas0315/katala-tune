@@ -1,6 +1,7 @@
 //! Windows physical memory as visible to the OS, sampled once per snapshot.
+mod cpu_pagefile;
 mod operating_system;
-pub mod volumes;
+pub mod snapshot_wmi;
 #[cfg(windows)]
 pub mod wmi;
 
@@ -37,6 +38,11 @@ pub fn bind_physical_memory(script: &str, memory: Option<PhysicalMemory>) -> Opt
     let values =
         format!("total_gb={};free_gb={};available_pct={}", literal(total.map(|n| n / gib_kib)), literal(available.map(|n| n / gib_kib)), literal(ratio));
     Some(format!("{before}$physicalMemory = @{{{values}}}{after}"))
+}
+
+// Only numeric UTF-16 units enter the generated PowerShell source.
+fn powershell_text(value: Option<&str>) -> String {
+    value.map(|s| format!("(-join [char[]]@({}))", s.encode_utf16().map(|u| u.to_string()).collect::<Vec<_>>().join(","))).unwrap_or_else(|| "$null".into())
 }
 
 #[cfg(test)]

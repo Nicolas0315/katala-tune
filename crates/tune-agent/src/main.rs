@@ -410,11 +410,15 @@ fn main() -> ExitCode {
     }
     #[cfg(windows)]
     if args == ["windows-volume-worker"] {
-        return tune_windows_metrics::volumes::worker(false);
+        return tune_windows_metrics::snapshot_wmi::worker(tune_windows_metrics::snapshot_wmi::Scope::Disks);
     }
     #[cfg(windows)]
     if args == ["windows-snapshot-wmi-worker"] {
-        return tune_windows_metrics::volumes::worker(true);
+        return tune_windows_metrics::snapshot_wmi::worker(tune_windows_metrics::snapshot_wmi::Scope::DisksAndOs);
+    }
+    #[cfg(windows)]
+    if args == ["windows-snapshot-wmi-stream"] {
+        return tune_windows_metrics::snapshot_wmi::worker(tune_windows_metrics::snapshot_wmi::Scope::Full);
     }
     #[cfg(windows)]
     if matches!(args.first().map(String::as_str), Some("logs-events" | "logs-logons")) {

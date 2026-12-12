@@ -115,11 +115,11 @@ async fn windows_probe() -> Result<Value, String> {
     let physical = None;
     let body = tune_windows_metrics::bind_physical_memory(script, physical).ok_or("invalid embedded Windows probe")?;
     #[cfg(windows)]
-    let volumes = tokio::task::spawn_blocking(move || tune_windows_metrics::volumes::collect(Duration::from_secs(120).saturating_sub(started.elapsed())))
+    let volumes = tokio::task::spawn_blocking(move || tune_windows_metrics::snapshot_wmi::collect(Duration::from_secs(120).saturating_sub(started.elapsed())))
         .await
         .map_err(|_| "volume worker unavailable")?;
     #[cfg(not(windows))]
-    let volumes = tune_windows_metrics::volumes::Volumes::default();
+    let volumes = tune_windows_metrics::snapshot_wmi::Report::default();
     let body = volumes.bind(&body).ok_or("invalid embedded Windows volume section")?;
     std::fs::write(&f, body).map_err(|e| e.to_string())?;
     let path = f.to_string_lossy().into_owned();

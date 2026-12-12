@@ -47,11 +47,7 @@ impl OperatingSystem {
         let (before, after) = script.split_once("$nativeOs = $null # standalone operating system")?;
         // PowerShell sees only numeric UTF-16 code units, including for quotes,
         // newlines, $(), and non-ASCII captions. No provider text becomes code.
-        let label = self
-            .label
-            .as_ref()
-            .map(|s| format!("(-join [char[]]@({}))", s.encode_utf16().map(|unit| unit.to_string()).collect::<Vec<_>>().join(",")))
-            .unwrap_or_else(|| "$null".into());
+        let label = crate::powershell_text(self.label.as_deref());
         let number = |n: Option<f64>| n.map(|v| v.to_string()).unwrap_or_else(|| "$null".into());
         let status = if self.complete {
             "available"
@@ -70,11 +66,8 @@ impl OperatingSystem {
 
 #[cfg(windows)]
 pub(super) fn collect(svc: &windows::Win32::System::Wmi::IWbemServices) -> Option<OperatingSystem> {
-    use windows::{Win32::System::Wmi::*, core::BSTR};
     let sql = "SELECT Caption,BuildNumber,LastBootUpTime,TotalVirtualMemorySize,FreeVirtualMemory FROM Win32_OperatingSystem";
-    // SAFETY: the query and its single object remain in the worker's own apartment.
-    #[allow(unsafe_code)]
-    let rows = unsafe { svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from(sql), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None) }.ok()?;
+    let rows = crate::wmi::query(svc, sql).ok()?;
     let mut item = [None];
     let mut count = 0;
     #[allow(unsafe_code)]
