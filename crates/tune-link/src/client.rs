@@ -58,7 +58,12 @@ pub async fn pair(addr: &str, code: &Code, dir: &Path, my_name: &str) -> Result<
     let (me, _) = DeviceKeys::load_or_create(dir)?;
     let p = pair::initiate(&mut t, code, &me, my_name).await?;
     let peer = Peer { role: Role::Agent, card: p.card, paired_at: crate::now_ms(), addr: Some(format!("{host}:{}", p.run_port)) };
-    PeerStore::new(dir).add(peer.clone())?;
+    // 相手は既に登録済み。ローカル保存の失敗は再試行だけで解決しない。
+    save_confirmed_peer(peer, |peer| PeerStore::new(dir).add(peer))
+}
+
+fn save_confirmed_peer(peer: Peer, save: impl FnOnce(Peer) -> Result<()>) -> Result<Peer> {
+    save(peer.clone()).map_err(|_| Error::PairLocalStoreUnknown)?;
     Ok(peer)
 }
 
@@ -126,6 +131,22 @@ pub async fn hello(peer: &Peer, dir: &Path, my_name: &str) -> Result<HelloReadin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_save_failure_after_ack_reports_remote_registration() {
+        let keys = DeviceKeys::generate().unwrap();
+        let peer = Peer { role: Role::Agent, card: keys.card("fixture"), paired_at: 0, addr: None };
+        let result = save_confirmed_peer(peer, |_| Err(Error::Store("synthetic".into())));
+        assert!(matches!(result, Err(Error::PairLocalStoreUnknown)));
+    }
+
+    #[test]
+    fn pair_failure_display_has_reconciliation_guidance() {
+        for error in [Error::PairOutcomeUnknown, Error::PairLocalStoreUnknown] {
+            let displayed = error.to_string();
+            assert!(displayed.contains("再試行前に双方のペア台帳を確認"));
+        }
+    }
 
     #[test]
     fn hello_requires_signed_name_protocol_operation_and_bounded_labels() {

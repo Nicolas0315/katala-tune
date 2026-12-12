@@ -197,6 +197,76 @@ impl<T: Transport> Transport for FailSendFrom<T> {
 }
 
 #[tokio::test]
+async fn failure_before_card_send_is_not_registration_unknown() {
+    let (_, console) = (DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap());
+    let (a, _b) = tokio::io::duplex(1024);
+    let mut sender = FailSendFrom { inner: Framed::new(a), from: 1, sent: 0 };
+    let result = pair::initiate(&mut sender, &code("123456"), &console, "console").await;
+    assert!(matches!(result, Err(Error::Io(_))));
+}
+
+#[tokio::test]
+async fn failed_card_send_is_registration_unknown() {
+    let (agent, console) = (DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap());
+    let mut window = PairWindow::new(code("123456"), Instant::now());
+    let (a, b) = tokio::io::duplex(1 << 20);
+    let mut agent_side = Framed::new(a);
+    let mut sender = FailSendFrom { inner: Framed::new(b), from: 3, sent: 0 };
+    let (remote, local) = tokio::join!(pair::respond(&mut agent_side, &mut window, &agent, "agent", 47231, |_, _| Ok(())), async {
+        let result = pair::initiate(&mut sender, &code("123456"), &console, "console").await;
+        drop(sender);
+        result
+    },);
+    assert!(remote.is_err());
+    assert!(matches!(local, Err(Error::PairOutcomeUnknown)));
+}
+
+#[tokio::test]
+async fn registration_rejection_after_card_send_is_conservatively_unknown() {
+    let (agent, console) = (DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap());
+    let mut window = PairWindow::new(code("123456"), Instant::now());
+    let (mut agent_side, _, mut console_side) = pipe();
+    let console_code = code("123456");
+    let (remote, local) = tokio::join!(
+        pair::respond(&mut agent_side, &mut window, &agent, "agent", 47231, |_, _| Err(Error::Store("synthetic".into()))),
+        pair::initiate(&mut console_side, &console_code, &console, "console"),
+    );
+    assert!(remote.is_err());
+    assert!(matches!(local, Err(Error::PairOutcomeUnknown)));
+}
+
+struct HangAck<T> {
+    inner: T,
+    reads: usize,
+}
+
+impl<T: Transport> Transport for HangAck<T> {
+    async fn send(&mut self, frame: &[u8]) -> std::io::Result<()> {
+        self.inner.send(frame).await
+    }
+    async fn recv(&mut self) -> std::io::Result<Vec<u8>> {
+        self.reads += 1;
+        if self.reads == 3 { std::future::pending().await } else { self.inner.recv().await }
+    }
+}
+
+#[tokio::test]
+async fn ack_timeout_after_registration_is_unknown() {
+    let (agent, console) = (DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap());
+    let mut window = PairWindow::new(code("123456"), Instant::now());
+    let (agent_side, _, console_side) = pipe();
+    let mut agent_side = agent_side;
+    let mut console_side = HangAck { inner: console_side, reads: 0 };
+    let console_code = code("123456");
+    let (remote, local) = tokio::join!(
+        pair::respond(&mut agent_side, &mut window, &agent, "agent", 47231, |_, _| Ok(())),
+        pair::initiate(&mut console_side, &console_code, &console, "console"),
+    );
+    assert!(remote.is_ok());
+    assert!(matches!(local, Err(Error::PairOutcomeUnknown)));
+}
+
+#[tokio::test]
 async fn code_is_used_up_even_if_the_ack_cannot_be_sent_after_registering() {
     let (agent, console1, console2) = (DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap(), DeviceKeys::generate().unwrap());
     let mut w = PairWindow::new(code("271828"), Instant::now());
@@ -222,7 +292,7 @@ async fn code_is_used_up_even_if_the_ack_cannot_be_sent_after_registering() {
         pair::initiate(&mut console_side, &c, &console1, "console-1"),
     );
     assert_eq!(registered.load(Ordering::Relaxed), 1, "台帳には足された");
-    assert!(b.is_err(), "操作卓は確認を受け取れない");
+    assert!(matches!(&b, Err(Error::PairOutcomeUnknown)), "操作卓は登録状態不明として扱う: {b:?}");
     // 台帳は変わっているので、結果は登録済みとして扱う（相手は誰かが分かっている）
     assert_eq!(a.unwrap().identity, console1.identity());
     assert_eq!(w.check(Instant::now()), Err(Refusal::Used), "ACK が届かなくても 1 回限りのコードは使用済み");
