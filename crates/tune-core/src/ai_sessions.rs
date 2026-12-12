@@ -1,45 +1,22 @@
-//! AI エージェント（Claude Code・Codex）のセッションの取り込み。各機体で probes/ai_sessions.py を流す（読み取り専用）。
-//! - macOS: python3（この機体ならローカル、それ以外は ssh で標準入力へ）
-//! - Windows: python3 → python → py の順に、動くものを探して使う（Microsoft Store の案内だけの python は動かないので飛ばす）。
-//!   どれも無ければ「python が無い」と状態に出す
-//! - 続きの位置（ファイルごとのバイト位置）は DB が覚えて、スクリプトの `KT_STATE = {}` を置き換えて毎回渡す。機体には何も書かない
-//! - 1回は 25 秒で区切る（スクリプトの KT_BUDGET_S）。続きは次の回に読む
-//! - 続きの位置と一緒に、位置の手前の指紋（出どころの台帳の区間から）を渡す。調査は指紋が合わなければ最初から読み直す
-//! - 同じスクリプトの KT_VERIFY に区間を入れると、取り込まずに元ファイルの区間を読み直して指紋だけを返す（検算。[`verify_script`]）
-//!
-//! 取り出すのは数・名前・時刻・モデル・トークン・PR の URL だけ。会話の本文・ツールの入出力は取り出さない・保存しない。
-
+//! Incremental, metadata-only Claude and Codex accounting through a local or managed Rust collector.
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::{Map, Value, json};
-
-use crate::collect::{self, RunResult, last_json_line, node_ssh_args};
-use crate::js;
+use crate::collect;
 use crate::nodes::Node;
+use serde_json::{Value, json};
+pub use tune_ai_sessions::from_stdin as local_from_stdin;
+pub const AI_PROBE_NAME: &str = "crates/tune-ai-sessions/src/lib.rs";
 
-pub const AI_PROBE: &str = include_str!("../../../probes/ai_sessions.py");
-/// 出どころの台帳に残す調査スクリプトの名前
-pub const AI_PROBE_NAME: &str = "probes/ai_sessions.py";
-/// 機体に動く python が無いときの印（Windows の ssh で出す）
-pub const NO_PYTHON: &str = "@@KATALA_TUNE_NO_PYTHON@@";
 /// 既定の取り込みの間隔（分）。日ごとの集計には 30 分の鮮度で足り、各機体のファイルを全部 stat する負荷を抑える。
 /// 初回など続きがあるとき（25 秒で区切った）は [`CATCH_UP_MINUTES`] で続きを読む
 pub const DEFAULT_AI_MINUTES: i64 = 30;
 pub const CATCH_UP_MINUTES: i64 = 2;
 const TIMEOUT: Duration = Duration::from_secs(150);
 
-/// スクリプトの中の `NAME = "..."` の値（版の読み取り）
-pub fn script_const(src: &str, name: &str) -> Option<String> {
-    let line = src.lines().find(|l| l.starts_with(&format!("{name} = \"")))?;
-    let rest = &line[name.len() + 4..];
-    Some(rest[..rest.find('"')?].to_string())
-}
-
-/// 調査スクリプト（続きの位置を埋め込む前のひな形）の SHA-256 と版。出どころの台帳に残す
 pub fn probe_meta() -> &'static (String, Option<String>) {
-    static META: LazyLock<(String, Option<String>)> = LazyLock::new(|| (crate::db::sha256_hex(AI_PROBE.as_bytes()), script_const(AI_PROBE, "KT_VERSION")));
+    static META: LazyLock<(String, Option<String>)> = LazyLock::new(|| (tune_ai_sessions::digest().into(), Some(tune_ai_sessions::VERSION.into())));
     &META
 }
 
@@ -60,146 +37,140 @@ pub fn run_meta(node_id: &str, started_at: i64, finished_at: i64) -> crate::db::
     }
 }
 
-/// 続きの位置を埋め込んだスクリプト。state は {"files": {鍵: 数}, "anchors": {鍵: [数, 16 進]}}（[`crate::db::Store::ai_state`]）。
-/// 数と文字列と配列だけなので、JSON がそのまま Python の辞書として読める（形の違う値は落とす）
-pub fn script(state: &Value) -> String {
-    let files: Map<String, Value> = state
-        .get("files")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter(|(_, v)| v.is_u64() || v.is_i64())
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    let anchors: Map<String, Value> = state
-        .get("anchors")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter(|(_, v)| {
-            let a = js::arr(Some(v));
-            a.len() == 2 && a[0].is_u64() && a[1].as_str().is_some_and(|s| crate::db::is_lower_hex(s, 64))
-        })
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    // 旧 cursor だけの Claude ファイルを一度だけ全量 replace で読み直す対象（応答 ID の台帳を作るため）
-    let replay = state.get("claude_replay").and_then(Value::as_array).cloned().unwrap_or_default();
-    let state = json!({ "files": files, "anchors": anchors, "claude_replay": replay }).to_string();
-    // 文字列の JSON として埋め込み、機体の Python で json.loads する（鍵に引用符などが入っても壊れない）
-    let literal = serde_json::to_string(&state).unwrap_or_else(|_| "\"{}\"".into());
-    AI_PROBE.replacen("KT_STATE = {}", &format!("KT_STATE = json.loads({literal})"), 1)
-}
-
-/// 検算のスクリプト: 区間（鍵, 開始, 終了）を元ファイルから読み直して指紋だけを返す（取り込まない）。最大 50 区間
-pub fn verify_script(items: &[(String, i64, i64)]) -> String {
-    let list: Vec<Value> = items.iter().take(50).map(|(k, a, b)| json!([k, a, b])).collect();
-    AI_PROBE.replacen("KT_VERIFY = []", &format!("KT_VERIFY = {}", Value::Array(list)), 1)
-}
-
-/// Windows（ssh の既定シェルは Git Bash）で動く python を探して実行する。無ければ印を出す
-fn windows_remote() -> String {
-    format!(
-        "for c in python3 python py; do if command -v \"$c\" >/dev/null 2>&1 && \"$c\" -c \"import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)\" >/dev/null 2>&1 </dev/null; then exec \"$c\" -X utf8 -; fi; done; echo {NO_PYTHON}"
-    )
-}
-
-/// 調査の結果
 #[derive(Debug, Clone)]
 pub enum Fetched {
     Ok(Value),
-    NoPython(String),
     Error(String),
 }
 
-pub(crate) fn missing_python(r: &RunResult) -> bool {
-    let e = format!("{}\n{}", r.err, r.out);
-    r.out.contains(NO_PYTHON)
-        || (r.code.is_none() && e.contains("Error: spawn"))
-        || r.code == Some(9009)
-        || e.contains("Python was not found")
-        || e.contains("xcode-select: note: no developer tools")
-        || (e.contains("env: python3") && e.contains("No such file"))
-}
-
-/// 出力を結果にする
-pub fn parse(r: &RunResult) -> Fetched {
-    if let Some(v) = last_json_line(&r.out).filter(|v| v.get("sessions").is_some_and(Value::is_array)) {
-        return Fetched::Ok(v);
+async fn observe(node: &Node, request: Value) -> Result<Value, String> {
+    if let Some(reason) = node.refusal() {
+        return Err(reason);
     }
-    if missing_python(r) {
-        return Fetched::NoPython("python が無い（python 3.8 以上を入れると取り込める）".into());
+    if !enabled(node) {
+        return Err("AI セッションは台帳で対象外です".into());
     }
-    let e = if !r.err.trim().is_empty() {
-        r.err.clone()
-    } else if !r.out.trim().is_empty() {
-        r.out.clone()
+    if node.local {
+        return tokio::task::spawn_blocking(move || tune_ai_sessions::local(&request))
+            .await
+            .map_err(|_| "AI session worker unavailable")?
+            .map_err(String::from);
+    }
+    if let Some(reason) = collect::fixed_command_refusal(node) {
+        return Err(reason.token().into());
+    }
+    let remote = if node.is_mac() {
+        "exec ~/.katala-tune/bin/tune ai-sessions-local".into()
+    } else if collect::remote_shell(node) == collect::RemoteShell::PowerShell {
+        let script = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[Console]::InputEncoding; $OutputEncoding=[Console]::InputEncoding; [Console]::In.ReadToEnd() | & $p ai-sessions; exit $LASTEXITCODE"#;
+        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", crate::logs::base64(&bytes))
     } else {
-        format!("exit {}", r.code_str())
+        format!("exec {} ai-sessions", crate::live::NATIVE_REMOTE)
     };
-    Fetched::Error(js::slice16_tail(js::trim(&e), 800))
+    let input = serde_json::to_vec(&request).map_err(|_| "invalid AI cursor request")?;
+    let result = collect::run_bounded("ssh", &collect::node_ssh_args(node, &remote), &input, TIMEOUT, 32 * 1024 * 1024, 4096).await;
+    if result.timed_out || result.code.is_none() {
+        return Err("AI session collector unreachable".into());
+    }
+    if result.output_limited || result.code != Some(0) {
+        return Err("AI session collector unavailable".into());
+    }
+    let report: Value = serde_json::from_slice(&result.stdout).map_err(|_| "invalid AI session collector response")?;
+    if report["collector_sha256"] != tune_ai_sessions::digest() || report["version"] != tune_ai_sessions::VERSION || report["implementation"] != "rust" {
+        return Err("AI session collector update required".into());
+    }
+    Ok(report)
 }
 
-/// 1台を調べる。state は [`script`] と同じ
+fn valid_collection(v: &Value) -> bool {
+    let key = |s: &str| {
+        s.split_once(':').is_some_and(|(tool, path)| {
+            matches!(tool, "claude" | "codex") && !path.is_empty() && !path.starts_with('/') && !path.split('/').any(|part| matches!(part, "." | ".."))
+        })
+    };
+    let valid_session = |row: &Value| {
+        let file = row["file"].as_str().unwrap_or("");
+        key(file)
+            && row["tool"].as_str() == file.split_once(':').map(|(tool, _)| tool)
+            && matches!(row["mode"].as_str(), Some("add" | "replace"))
+            && crate::db::provenance::SpanIn::from_probe(file, row.get("span")).is_some()
+            && ["session_id", "parent_id", "cwd", "version", "origin", "model"].iter().all(|k| row[k].is_null() || row[k].is_string())
+            && matches!(row["tokens_mode"].as_str(), Some("add" | "max"))
+            && ["prompts", "assistant_msgs", "tool_calls", "tool_errors", "turn_errors", "hook_errors", "api_errors"].iter().all(|k| row[k].is_u64())
+            && ["in", "out", "cache_read", "cache_write", "reasoning"].iter().all(|k| row["tokens"][k].is_u64())
+            && ["first_ts", "last_ts"].iter().all(|k| row.get(k).is_some_and(|v| v.is_null() || v.is_i64()))
+            && ["tool_counts", "tool_error_counts"].iter().all(|k| row[k].as_object().is_some_and(|m| m.values().all(Value::is_u64)))
+            && row["hours"].as_object().is_some_and(|m| m.values().all(|b| b.as_array().is_some_and(|a| a.len() == 7 && a.iter().all(Value::is_u64))))
+            && row["prs"].as_array().is_some_and(|a| a.iter().all(Value::is_string))
+    };
+    let error = |msg: &Value| {
+        msg.as_str().and_then(|s| s.rsplit_once(": ")).is_some_and(|(file, reason)| {
+            (matches!(file, "claude" | "codex") && reason == "directory unavailable")
+                || (key(file)
+                    && (matches!(reason, "file unavailable" | "file metadata unavailable" | "metadata event budget exceeded; metadata unavailable")
+                        || reason.split_once(' ').is_some_and(|(n, reason)| {
+                            n.parse::<u64>().is_ok()
+                                && matches!(reason, "invalid metadata field(s); metadata unavailable" | "line(s) exceeds 1048576 bytes; metadata unavailable")
+                        })))
+        })
+    };
+    ["files_total", "files_changed", "bytes_pending", "bytes_read"].iter().all(|k| v[k].is_u64())
+        && v["truncated"].is_boolean()
+        && v["elapsed_s"].is_number()
+        && v["sessions"].as_array().is_some_and(|a| a.iter().all(valid_session))
+        && v["gone"].as_array().is_some_and(|a| a.iter().all(|s| s.as_str().is_some_and(key)))
+        && v["errors"].as_array().is_some_and(|a| a.iter().all(error))
+        && v["cursors"].as_object().is_some_and(|m| m.iter().all(|(k, off)| key(k) && off.is_u64()))
+        && ["claude_usage", "claude_tools", "claude_errors"].iter().all(|k| {
+            v[k].as_array().is_some_and(|a| {
+                a.iter().all(|e| {
+                    e["file"].as_str().is_some_and(key)
+                        && e["id"].is_string()
+                        && (e["hour"].is_null() || e["hour"].is_i64())
+                        && match *k {
+                            "claude_usage" => {
+                                e["cw1h"].is_u64()
+                                    && (e["model"].is_null() || e["model"].is_string())
+                                    && e["usage"].as_array().is_some_and(|nums| nums.len() == 5 && nums.iter().all(Value::is_u64))
+                            }
+                            "claude_tools" => e["name"].is_string(),
+                            _ => true,
+                        }
+                })
+            })
+        })
+}
+
 pub async fn fetch(node: &Node, state: &Value) -> (Fetched, f64) {
     let started = Instant::now();
-    let res = run_python(node, &script(state), TIMEOUT).await;
-    (parse(&res), started.elapsed().as_secs_f64())
+    let result = match observe(node, json!({"op":"collect","state":state})).await {
+        Ok(v) if valid_collection(&v) => Fetched::Ok(v),
+        Ok(_) => Fetched::Error("invalid AI session collector response".into()),
+        Err(e) => Fetched::Error(e),
+    };
+    (result, started.elapsed().as_secs_f64())
 }
 
-/// 検算（[`verify_script`]）。{ verify: [{ file, start, end, state, sha256, lines }] } か、失敗の理由
 pub async fn verify(node: &Node, items: &[(String, i64, i64)]) -> Result<Vec<Value>, String> {
-    let r = run_python(node, &verify_script(items), TIMEOUT).await;
-    if let Some(v) = last_json_line(&r.out).and_then(|v| v.get("verify").and_then(Value::as_array).cloned()) {
-        return Ok(v);
+    let items = &items[..items.len().min(50)];
+    let report = observe(node, json!({"op":"verify","items":items})).await?;
+    let rows = report["verify"].as_array().ok_or("invalid AI verification response")?;
+    if rows.len() != items.len()
+        || !rows.iter().zip(items).all(|(r, (key, start, end))| {
+            r["file"] == key.as_str()
+                && r["start"] == *start
+                && r["end"] == *end
+                && match r["state"].as_str() {
+                    Some("gone" | "short") => true,
+                    Some("ok") => r["sha256"].as_str().is_some_and(|h| crate::db::is_lower_hex(h, 64)) && r["lines"].is_u64(),
+                    _ => false,
+                }
+        })
+    {
+        return Err("invalid AI verification response".into());
     }
-    Err(match parse(&r) {
-        Fetched::NoPython(m) | Fetched::Error(m) => m,
-        Fetched::Ok(_) => "検算の結果が無い".into(),
-    })
-}
-
-/// macOS で標準入力のスクリプトを動かす python。`python3 -` でソースとして読ませると、macOS 標準の Python 3.9 は
-/// 約 1 KB を超える行のあとの多バイト文字で SyntaxError（Non-UTF-8 code）になる（実機で再現）。live.rs と同じくバイト列で読んで compile する
-const MAC_BOOT: &str = "import sys;exec(compile(sys.stdin.buffer.read(),\"ai_sessions.py\",\"exec\"))";
-
-/// (プログラム, 引数)。ローカルは env 経由、リモートは ssh の先のシェルで '…' に包む（MAC_BOOT にシングルクォートを含めない）
-fn mac_python(local: bool, alias: &str) -> (String, Vec<String>) {
-    if local {
-        ("/usr/bin/env".into(), ["python3", "-X", "utf8", "-c", MAC_BOOT].map(String::from).to_vec())
-    } else {
-        let remote = format!("command -v python3 >/dev/null && exec python3 -X utf8 -c '{MAC_BOOT}' || exec /usr/bin/python3 -X utf8 -c '{MAC_BOOT}'");
-        ("ssh".into(), collect::ssh_args(alias, &remote))
-    }
-}
-
-/// python の標準ライブラリだけのスクリプトを、機体で（この機体ならローカル、ほかは ssh で）標準入力に渡して動かす
-pub async fn run_python(node: &Node, src: &str, timeout: Duration) -> RunResult {
-    if let Some(err) = node.refusal() {
-        return RunResult { code: None, out: String::new(), err };
-    }
-    let input = Some(src.as_bytes());
-    if node.is_mac() {
-        let (prog, args) = mac_python(node.local, &node.alias);
-        collect::run(&prog, &args, input, timeout).await
-    } else if node.local {
-        let mut last = RunResult::default();
-        for py in ["python3", "python", "py"] {
-            let r = collect::run(py, &["-X".into(), "utf8".into(), "-".into()], input, timeout).await;
-            if !missing_python(&r) {
-                last = r;
-                break;
-            }
-            last = RunResult { out: NO_PYTHON.into(), ..r };
-        }
-        last
-    } else {
-        let remote = windows_remote();
-        if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
-            let err = format!("台帳の SSH シェルが cmd のため、AI セッションを取得できません（reason={}）", refusal.token());
-            return RunResult { code: Some(9), out: String::new(), err };
-        }
-        collect::run("ssh", &node_ssh_args(node, &remote), input, timeout).await
-    }
+    Ok(rows.clone())
 }
 
 /// AI セッションを取り込む機体か。台帳の "ai_sessions" が true / false ならそれに従う。
@@ -217,108 +188,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn malformed_remote_results_do_not_replace_previous_accounting() {
+        let mut report = json!({"files_total":0,"files_changed":0,"bytes_pending":0,"bytes_read":0,"truncated":false,
+            "elapsed_s":0.0,"sessions":[],"gone":[],"errors":[],"cursors":{},"claude_usage":[],"claude_tools":[],"claude_errors":[]});
+        assert!(valid_collection(&report));
+        let row = json!({"tool":"claude","file":"claude:a.jsonl","mode":"replace","span":{"start":0,"end":3,"lines":1,"used":1,"skipped":0,"sha256":"a".repeat(64)},"tokens_mode":"add","tokens":{"in":3,"out":0,"cache_read":0,"cache_write":0,"reasoning":0},"prompts":0,"assistant_msgs":1,"tool_calls":0,"tool_errors":0,"turn_errors":0,"hook_errors":0,"api_errors":0,"tool_counts":{},"tool_error_counts":{},"first_ts":null,"last_ts":null,"hours":{},"prs":[]});
+        report["sessions"] = json!([row]);
+        assert!(valid_collection(&report));
+        for field in
+            ["tokens_mode", "prompts", "assistant_msgs", "tool_calls", "tool_errors", "turn_errors", "hook_errors", "api_errors", "first_ts", "last_ts"]
+        {
+            let mut malformed = report.clone();
+            malformed["sessions"][0].as_object_mut().unwrap().remove(field);
+            assert!(!valid_collection(&malformed), "{field}");
+        }
+        for field in ["in", "out", "cache_read", "cache_write", "reasoning"] {
+            let mut malformed = report.clone();
+            malformed["sessions"][0]["tokens"].as_object_mut().unwrap().remove(field);
+            assert!(!valid_collection(&malformed), "{field}");
+        }
+        report["sessions"] = json!([]);
+        for (field, value) in [
+            ("sessions", json!([null])),
+            ("errors", json!([{"message":"private fixture"}])),
+            ("errors", json!(["raw stderr from unrelated command"])),
+            ("cursors", json!({"unknown:field":1})),
+            ("claude_usage", json!([{"file":"claude:f.jsonl","id":"r","usage":["wrong"]}])),
+        ] {
+            let previous = report[field].clone();
+            report[field] = value;
+            assert!(!valid_collection(&report));
+            report[field] = previous;
+        }
+    }
+
+    #[test]
     fn shared_nodes_are_off_unless_opted_in() {
         let n = |v: Value| crate::nodes::Node::from_value(&v, "other-host");
         assert!(enabled(&n(json!({ "id": "a", "alias": "a", "os": "macos" }))));
         assert!(!enabled(&n(json!({ "id": "a", "alias": "a", "os": "macos", "ai_sessions": false }))));
         assert!(!enabled(&n(json!({ "id": "s", "alias": "s", "os": "windows", "shared": true }))));
         assert!(enabled(&n(json!({ "id": "s", "alias": "s", "os": "windows", "shared": true, "ai_sessions": true }))));
-    }
-
-    #[test]
-    fn state_is_embedded_as_python_dict() {
-        let sha = crate::db::sha256_hex(b"x");
-        let state = json!({ "files": { "claude:~-work/a \"b\".jsonl": 12, "bad": "x" },
-                            "anchors": { "claude:~-work/a \"b\".jsonl": [12, sha], "c": [1, "NOT-HEX"], "d": [1] },
-                            "claude_replay": ["claude:~-work/a \"b\".jsonl"] });
-        let s = script(&state);
-        assert!(s.contains("KT_STATE = json.loads("));
-        assert!(s.contains("\\\"files\\\":{\\\"claude:~-work/a"), "{}", &s[..2000]);
-        assert!(s.contains(&sha) && s.contains("claude_replay"));
-        assert!(!s.contains("KT_STATE = {}"));
-        assert!(!s.contains("\"bad\"") && !s.contains("NOT-HEX"));
-        assert!(s.contains("KT_VERIFY = []"), "取り込みのときは検算しない");
-        let v = verify_script(&[("codex:2026/r.jsonl".into(), 0, 10)]);
-        assert!(v.contains("KT_VERIFY = [[\"codex:2026/r.jsonl\",0,10]]") && v.contains("KT_STATE = {}"));
-    }
-
-    #[test]
-    fn probe_meta_has_version_and_sha() {
-        let (sha, ver) = probe_meta();
-        assert_eq!(sha.len(), 64);
-        assert!(ver.as_deref().is_some_and(|v| !v.is_empty()));
-        assert_eq!(script_const("A = \"1.2\" # x\n", "A").as_deref(), Some("1.2"));
-    }
-
-    #[test]
-    fn parse_outcomes() {
-        let ok = RunResult { code: Some(0), out: "{\"sessions\":[],\"cursors\":{}}".into(), err: String::new() };
-        assert!(matches!(parse(&ok), Fetched::Ok(_)));
-        let none = RunResult { code: Some(0), out: format!("{NO_PYTHON}\n"), err: String::new() };
-        assert!(matches!(parse(&none), Fetched::NoPython(_)));
-        let spawn = RunResult { code: None, out: String::new(), err: "Error: spawn python3 No such file".into() };
-        assert!(matches!(parse(&spawn), Fetched::NoPython(_)));
-        let ssh = RunResult { code: Some(255), out: String::new(), err: "ssh: connect to host x port 22: Operation timed out\n".into() };
-        assert!(matches!(parse(&ssh), Fetched::Error(e) if e.starts_with("ssh: connect")));
-    }
-
-    #[test]
-    fn windows_command_looks_for_a_working_python() {
-        let c = windows_remote();
-        assert!(c.contains("for c in python3 python py") && c.contains("-X utf8 -") && c.ends_with(NO_PYTHON));
-        // PowerShell を通さない（シングルクォートを含めない）
-        assert!(!c.contains('\''));
-    }
-
-    #[tokio::test]
-    async fn mac_boot_runs_long_state_with_non_ascii() {
-        if cfg!(windows) || std::process::Command::new("python3").arg("--version").output().is_err() {
-            return;
-        }
-        assert!(!MAC_BOOT.contains('\''));
-        // 続きの位置の行を 1 KB より十分長くし、そのあとに日本語のコメント行が来る形（実機で落ちた形）
-        let files: Map<String, Value> = (0..200).map(|i| (format!("claude:~-作業/{i}.jsonl"), json!(0))).collect();
-        let src = script(&json!({ "files": files }));
-        assert!(src.lines().any(|l| l.starts_with("KT_STATE = ") && l.len() > 4096));
-        let home = std::env::temp_dir().join(format!("kt-ai-boot-{}-{}", std::process::id(), crate::db::now_ms()));
-        std::fs::create_dir_all(&home).unwrap();
-        let (prog, args) = mac_python(true, "unused");
-        let remote = mac_python(false, "unused").1.last().unwrap().clone();
-        // ローカルの形と、リモートのシェルに渡る文字列（sh -c で引用を確かめる）の両方
-        for (p, a) in [(prog, args), ("sh".to_string(), vec!["-c".to_string(), remote])] {
-            let mut c = collect::command(&p);
-            c.args(&a).env("HOME", &home).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-            let mut child = c.spawn().unwrap();
-            use tokio::io::AsyncWriteExt;
-            let mut si = child.stdin.take().unwrap();
-            si.write_all(src.as_bytes()).await.unwrap();
-            drop(si);
-            let o = child.wait_with_output().await.unwrap();
-            let r = RunResult { code: o.status.code(), out: String::from_utf8_lossy(&o.stdout).into(), err: String::from_utf8_lossy(&o.stderr).into() };
-            assert!(matches!(parse(&r), Fetched::Ok(_)), "{p}: {r:?}");
-        }
-        let _ = std::fs::remove_dir_all(&home);
-    }
-
-    #[tokio::test]
-    async fn probe_runs_locally_on_an_empty_home() {
-        if cfg!(windows) || std::process::Command::new("python3").arg("--version").output().is_err() {
-            return;
-        }
-        // 架空のホーム（空）で動かすと、何も読まずに終わる
-        let home = std::env::temp_dir().join(format!("kt-ai-empty-{}-{}", std::process::id(), crate::db::now_ms()));
-        std::fs::create_dir_all(&home).unwrap();
-        let mut c = collect::command("python3");
-        c.args(["-X", "utf8", "-"]).env("HOME", &home).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
-        let mut child = c.spawn().unwrap();
-        use tokio::io::AsyncWriteExt;
-        let mut si = child.stdin.take().unwrap();
-        si.write_all(script(&json!({})).as_bytes()).await.unwrap();
-        drop(si);
-        let o = child.wait_with_output().await.unwrap();
-        let r = RunResult { code: o.status.code(), out: String::from_utf8_lossy(&o.stdout).into(), err: String::new() };
-        let Fetched::Ok(v) = parse(&r) else { panic!("{r:?}") };
-        assert_eq!((v["files_total"].clone(), v["truncated"].clone()), (json!(0), json!(false)));
-        let _ = std::fs::remove_dir_all(&home);
     }
 }

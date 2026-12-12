@@ -1,0 +1,24 @@
+[package]
+name = "tune-ai-sessions"
+description = "Read-only, incremental Claude and Codex session usage accounting"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+sha2 = "0.11"
+hex = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+dirs = "7"
+indexmap = "2"
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

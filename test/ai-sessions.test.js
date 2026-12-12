@@ -1,5 +1,5 @@
 'use strict';
-// probes/ai_sessions.py を架空のホームで動かす。本文が出ないこと・数え方・続きからの読み込みを確かめる
+// 旧版と Rust 収集器を架空のホームで動かす。本文が出ないこと・数え方・続きからの読み込みを確かめる
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -8,7 +8,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 
-const PROBE = fs.readFileSync(path.join(__dirname, '..', 'probes', 'ai_sessions.py'), 'utf8');
+const PROBE = fs.readFileSync(path.join(__dirname, 'fixtures', 'reference', 'ai_sessions.py'), 'utf8');
 const PY = ['python3', 'python'].find((c) => spawnSync(c, ['--version']).status === 0);
 const SECRET = ['TOP', 'SECRET', 'PROMPT'].join('-');
 const MAX_LINE_BYTES = 1024 * 1024;
@@ -17,7 +17,28 @@ function run(home, state = {}) {
   const src = PROBE.replace('KT_STATE = {}', `KT_STATE = ${JSON.stringify(state)}`);
   const r = spawnSync(PY, ['-X', 'utf8', '-'], { input: src, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
-  return { raw: r.stdout, out: JSON.parse(r.stdout) };
+  const out = JSON.parse(r.stdout);
+  if (process.env.KATALA_TEST_AI_CLI) {
+    const actual = native(home, { op: 'collect', state });
+    const accounting = ({ version, elapsed_s, implementation, collector_sha256, ...fields }) => fields;
+    assert.deepEqual(accounting(actual), accounting(out));
+  }
+  return { raw: r.stdout, out };
+}
+
+function native(home, request) {
+  assert.equal(path.dirname(home), os.tmpdir());
+  assert.ok(path.basename(home).startsWith('kt-ai-'));
+  const result = spawnSync(process.env.KATALA_TEST_AI_CLI, ['ai-sessions-local'], {
+    input: JSON.stringify(request), env: { ...process.env, HOME: home, USERPROFILE: home },
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!result.stdout.includes(SECRET));
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.implementation, 'rust');
+  assert.match(report.collector_sha256, /^[a-f0-9]{64}$/);
+  return report;
 }
 
 const jl = (rows) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
@@ -53,6 +74,10 @@ function fixture() {
     { timestamp: '2026-10-01T01:00:02Z', type: 'event_msg', payload: { type: 'token_count', info: 'not-an-object' } },
     { timestamp: '2026-10-01T01:00:03Z', type: 'event_msg', payload: { type: 'task_complete', error: 'boom' } },
   ]));
+  // Identical mtimes exercise the previous full-path tie break on every filesystem.
+  for (const file of [path.join(proj, 's1.jsonl'), path.join(proj, 's1', 'subagents', 'agent-x.jsonl')]) {
+    fs.utimesSync(file, 1790812800, 1790812800);
+  }
   return { home, proj, cdx };
 }
 
@@ -350,11 +375,13 @@ test('AI セッション: 検算モードは区間を読み直して指紋だけ
   const { home, proj } = fixture();
   const p = path.join(proj, 's1.jsonl');
   const size = fs.statSync(p).size;
-  const src = PROBE.replace('KT_VERIFY = []', `KT_VERIFY = ${JSON.stringify([['claude:-work-demo/s1.jsonl', 0, size], ['claude:-work-demo/s1.jsonl', 10, size + 99], ['claude:gone/x.jsonl', 0, 5], ['claude:../escape', 0, 1]])}`);
+  const items = [['claude:-work-demo/s1.jsonl', 0, size], ['claude:-work-demo/s1.jsonl', 10, size + 99], ['claude:gone/x.jsonl', 0, 5], ['claude:../escape', 0, 1]];
+  const src = PROBE.replace('KT_VERIFY = []', `KT_VERIFY = ${JSON.stringify(items)}`);
   const r = spawnSync(PY, ['-'], { input: src, env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   assert.ok(!r.stdout.includes(SECRET));
   const v = JSON.parse(r.stdout);
+  if (process.env.KATALA_TEST_AI_CLI) assert.deepEqual(native(home, {op: 'verify', items}).verify, v.verify);
   assert.equal(v.sessions, undefined, '取り込みはしない');
   assert.deepEqual(v.verify.map((x) => x.state), ['ok', 'short', 'gone', 'gone']);
   assert.equal(v.verify[0].sha256, sha(fs.readFileSync(p)));
