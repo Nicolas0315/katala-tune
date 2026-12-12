@@ -107,7 +107,7 @@ pub async fn dispatch(agent: &Agent, req: Request) -> Response {
             #[cfg(any(target_os = "macos", windows))]
             {
                 let Ok(_guard) = agent.probe_lock.try_lock() else { return Response::err(req.id, "別の診断が実行中です") };
-                Response::ok(req.id, crate::network_probe::inspect(false).await)
+                Response::ok(req.id, crate::network_probe::passive().await)
             }
             #[cfg(not(any(target_os = "macos", windows)))]
             Response::err(req.id, "このOSは受動確認に未対応です")

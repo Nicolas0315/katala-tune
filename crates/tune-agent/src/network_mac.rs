@@ -1,6 +1,4 @@
 //! Passive macOS network observations.
-#[cfg(test)]
-use crate::network_probe::https_result;
 use crate::network_probe::{Output, run};
 use serde_json::{Value, json};
 use std::net::IpAddr;
@@ -125,10 +123,5 @@ mod tests {
         assert_eq!(dns_state(&ok("unknown")), None);
         assert_eq!(dns_state(&ok("No DNS configuration available")), Some(false));
         assert_eq!(dns_state(&ok("  nameserver[0] : 192.0.2.2")), Some(true));
-        assert_eq!(
-            https_result(ok("403 0.001 0.002 0.003 0.004 0.005")),
-            json!({"state":"reachable","http_status":403,"timings":{"dns_ms":1.0,"connect_ms":2.0,"tls_ms":3.0,"first_byte_ms":4.0,"total_ms":5.0}})
-        );
-        assert_eq!(https_result(Output { status: Some(60), text: "private error".into() }), json!({"state":"tls_certificate_failed"}));
     }
 }

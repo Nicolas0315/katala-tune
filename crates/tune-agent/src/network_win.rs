@@ -1,20 +1,12 @@
 //! Passive, local IP Helper API observations. Addresses never enter the serialized report.
 #![allow(unsafe_code)] // Win32 calls and traversal of their owned address/route buffers; invariants are documented at each call.
 use serde_json::{Value, json};
-use std::{ffi::OsString, mem::size_of, net::IpAddr, os::windows::ffi::OsStringExt, path::PathBuf, ptr, time::Duration};
+use std::{mem::size_of, net::IpAddr, ptr, time::Duration};
 use windows_sys::Win32::{
     Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA, NO_ERROR},
     NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp},
     Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6, SOCKET_ADDRESS},
-    System::SystemInformation::GetSystemDirectoryW,
 };
-
-pub(super) fn system_curl() -> Option<PathBuf> {
-    let mut buf = [0u16; 32768];
-    // The Win32 function writes at most buf.len() UTF-16 units.
-    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
-    (len > 0 && len < buf.len()).then(|| PathBuf::from(OsString::from_wide(&buf[..len])).join("curl.exe"))
-}
 
 fn usable(ip: IpAddr) -> bool {
     match ip.to_canonical() {
