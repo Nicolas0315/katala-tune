@@ -1,4 +1,4 @@
-//! Windows のサンプラーの取得部分（sample.rs から使う）。値の定義は probes/live_win.ps1 と同じ:
+//! Windows のサンプラーの取得部分（sample.rs から使う）。値の定義は test/fixtures/live_win.ps1 と同じ:
 //!
 //! - CPU・コア・ディスク・ネットワーク・CPU パッケージ電力: 性能カウンタ（PDH、英語名なので日本語版でも同じ）
 //! - メモリ: used = 1 - Available Bytes / 物理メモリ、commit = Committed Bytes / Commit Limit

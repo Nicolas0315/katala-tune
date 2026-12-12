@@ -14,6 +14,7 @@ members = [
     "crates/tune-link",
     "crates/tune-agent",
     "crates/tune-gpui",
+    "crates/gpui-cargo",
 ]
 exclude = ["vendor/glib-0.18.5", "test/glib-variant-regression"]
 

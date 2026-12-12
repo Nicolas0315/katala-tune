@@ -6,8 +6,8 @@ const steps = [
   [process.execPath, ['--test', ...require('node:fs').readdirSync('test').filter(f => f.endsWith('.test.js')).map(f => `test/${f}`)]],
   [process.execPath, ['scripts/oss-check.js']],
   ['cargo', ['fmt', '--all', '--check']],
-  [process.execPath, ['scripts/gpui-cargo.js', 'clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']],
-  [process.execPath, ['scripts/gpui-cargo.js', 'test', '--workspace', '--locked', ...(process.platform === 'win32' ? ['--exclude', 'katala-tune'] : [])]],
+  ['cargo', ['gpui', 'clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']],
+  ['cargo', ['gpui', 'test', '--workspace', '--locked', ...(process.platform === 'win32' ? ['--exclude', 'katala-tune'] : [])]],
 ];
 for (const [command, args] of steps) {
   const result = spawnSync(command, args, { stdio: 'inherit' });

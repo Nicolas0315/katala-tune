@@ -639,13 +639,6 @@ pub(super) fn secs(d: Duration) -> String {
     if s.fract() == 0.0 { format!("{}", s as u64) } else { format!("{s}") }
 }
 
-/// スクリプト長だけ読む。残りの stdin は EOF 監視に残し、実行先にファイルを作らない。
-pub(super) fn windows_boot(n: usize, params: &str) -> String {
-    format!(
-        "[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false);$i=[Console]::OpenStandardInput();$b=New-Object byte[] {n};$p=0;while($p -lt {n}){{$r=$i.Read($b,$p,({n}-$p));if($r -eq 0){{exit 2}};$p+=$r}};$s=[Text.Encoding]::UTF8.GetString($b);. ([ScriptBlock]::Create($s)) {params}"
-    )
-}
-
 /// 各機体に置くネイティブのサンプラー（`tune-agent sample`。置き方は docs/architecture.md）
 pub const NATIVE_REMOTE: &str = "~/.katala-tune/bin/tune-agent.exe";
 
@@ -694,7 +687,7 @@ pub(crate) fn unavailable_native(path: &std::path::Path) -> bool {
     }
 }
 
-/// native 指定では固定のサンプラーに直接つなぎ、auto は Mac では Rust、Windows では既存の PowerShell 代替を使う。
+/// native 指定と遠隔 Windows は固定の Rust サンプラー、ローカル auto はアプリ内の Rust 収集器を使える。
 /// どちらも stdin を EOF 監視用に開き、停止時に閉じる。SSH は多重化しない。
 pub fn launch(node: &Node, o: &Opts) -> Result<Launch, String> {
     let mut launch = sampler_launch(node, o)?;
@@ -722,7 +715,7 @@ fn sampler_launch(node: &Node, o: &Opts) -> Result<Launch, String> {
     if let Some(refused) = node.refusal() {
         return Err(refused);
     }
-    if node.native_live() {
+    if node.native_live() || (node.is_windows() && !node.local) {
         let path = if node.is_mac() {
             NATIVE_REMOTE_MAC
         } else if node.is_windows() {
@@ -774,31 +767,12 @@ fn sampler_launch(node: &Node, o: &Opts) -> Result<Launch, String> {
         return Ok(Launch { program: "ssh".into(), args: live_ssh_args(node, &remote), keep_stdin: true, ..Launch::default() });
     }
     if node.is_windows() {
-        let params = format!("-Interval {} -ProcEvery {} -MaxSeconds {} -WatchStdin", secs(o.interval), secs(o.procs_every), secs(o.sampler_max_age));
-        let script = WIN_LIVE.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(WIN_LIVE);
-        let boot = windows_boot(script.len(), &params);
-        let utf16: Vec<u8> = boot.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let encoded = crate::logs::base64(&utf16);
-        let stdin = script.to_vec();
-        let native = native_args(o);
-        if node.local {
-            // 同じ版のサンプラー（アプリの隣・~/.katala-tune/bin）があればそれを、無ければ PowerShell 版を動かす
-            if let Some(exe) = local_native() {
-                return Ok(Launch { program: exe.to_string_lossy().into_owned(), args: native, stdin: Vec::new(), keep_stdin: true, cleanup: None });
-            }
-            let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded].iter().map(|s| s.to_string()).collect();
-            return Ok(Launch { program: "powershell.exe".into(), args, stdin, keep_stdin: true, cleanup: None });
-        }
-        // 既定シェルは Git Bash（collect.rs と同じ）。置いてあるネイティブのサンプラーを先に使い、無ければ PowerShell 版。
-        // どちらになっても標準入力には PowerShell 版を送る（ネイティブは読み捨てる）
-        let remote = format!(
-            "if [ -x {NATIVE_REMOTE} ]; then exec {NATIVE_REMOTE} {}; else exec powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}; fi",
-            native.join(" ")
-        );
-        if let Some(refusal) = collect::remote_command_refusal(node, &remote) {
-            return Err(format!("台帳の SSH シェルが cmd のため、ライブ表示を開始できません（reason={}）", refusal.token()));
-        }
-        return Ok(Launch { program: "ssh".into(), args: live_ssh_args(node, &remote), stdin, keep_stdin: true, cleanup: None });
+        // Remote Windows nodes took the managed route above. For local auto the running
+        // application carries the same sampler, including before installation or after an upgrade.
+        let mut args = native_args(o);
+        args[0] = "--local-windows-live-sample".into();
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        return Ok(Launch { program: exe.to_string_lossy().into_owned(), args, keep_stdin: true, ..Launch::default() });
     }
     Err(format!("この OS（{}）はライブ表示に対応していない", node.os))
 }

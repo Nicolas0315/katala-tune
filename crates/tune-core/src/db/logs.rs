@@ -280,8 +280,11 @@ mod tests {
         assert_eq!(db.cursor("node", "mac_diag").unwrap().unwrap()["cursor"], "1234");
         let stored = db.query_logs(&json!({})).unwrap();
         assert_eq!(stored.len(), 2);
-        assert!(!stored.iter().any(|r| r["uid"] == original));
-        assert!(stored.iter().any(|r| r["uid"] == hashed));
+        // The public projection intentionally excludes internal log identifiers.
+        assert!(stored.iter().all(|r| r.get("uid").is_none()));
+        let mut stmt = db.conn().prepare("SELECT uid FROM logs WHERE node_id='node' AND source='mac_diag' ORDER BY uid").unwrap();
+        let ids = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        assert_eq!(ids, [hashed, "ordinary.crash".to_owned()]);
         assert_eq!(db.signatures(&json!({"since":0})).unwrap()[0]["total"], 2);
     }
 

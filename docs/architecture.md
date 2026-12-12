@@ -51,7 +51,7 @@
 
 | 層 | 中身 | 置き場所 |
 |---|---|---|
-| サンプラー | macOS は Rust で sysctl・mach・libproc・IOKit を読み取る。ローカルの auto は同梱・管理済みサンプラーを優先し、未導入・起動失敗時はアプリ自身の同じ読み取り専用コードで採取する。遠隔 Mac は固定の `~/.katala-tune/bin/tune-agent` が必要。Windows の auto は Rust を優先し、未導入時は PowerShell を使う。すべてのライブ経路は標準入力を閉じると終了する。 | `crates/tune-agent/src/sample*.rs`・`probes/live_win.ps1` |
+| サンプラー | macOSはRustでCPU・ディスク・ネットワーク・メモリなどを読む。WindowsはPDH、Win32、任意のnvidia-smiを使う。遠隔のauto/nativeは固定のサンプラーを直接起動し、スクリプト送信は0バイト。ローカルautoは導入前もアプリ内のRust収集器を使える。 | `crates/tune-agent/src/sample*.rs` |
 | 取得の経路 | 今は子プロセス（この機体はローカル、ほかは SSH）。将来は tune-agent の暗号化通信に差し替える | `tune-core::live::Route` |
 | 解析・保持 | 行を読んで範囲に収め、機体ごとに直近 300 点を Rust 側に持つ | `tune-core::live`（`parse_line`・`Ring`） |
 | 管理 | 開始・停止、画面からの合図（liveStart の呼び直し）が 2 分途切れたら自動停止、同時に 6 台まで、続けての失敗は 3 回までつなぎ直す、アプリの終了・ウィンドウを閉じたときの停止 | `tune-core::live::Live`、`src-tauri/src/live.rs` |
@@ -69,7 +69,7 @@
 - この機体: アプリは起動のたびに、隣に同梱した `tune`・`tune-agent` を `~/.katala-tune/bin` へ写す（Mac の .app は universal の `tune-agent` を同梱）
 - 同じ OS のほかの機体: 常時監視のハブが、hello の版が古い・ネイティブが無い機体へ同梱のサンプラーを SSH の標準入力で送り、SHA-256 を確かめてから入れ替える（1 機体 1 時間に 1 回まで）
 - 違う OS の機体（Windows のハブから Mac など）: `tune agent-push <機体> --file <その OS 用の tune-agent>` で手で送る。中身がその OS の実行ファイル（PE・Mach-O）でなければ送らない。除外・SSH 禁止の機体へは送らない
-- 台帳の `live_sampler` を省略または `auto` にすると、ローカル Mac は追加導入なしで Rust による採取を続ける。遠隔 Mac は上記の `tune agent-push` で固定サンプラーを導入・更新する。Windows は live_win.ps1 を代替に使える。
+- 台帳の `live_sampler` を省略または `auto` にすると、ローカル Mac は追加導入なしで Rust による採取を続ける。遠隔 Mac は上記の `tune agent-push` で固定サンプラーを導入・更新する。Windowsのローカルautoは起動中のCLI・GUIに内蔵した同版Rustサンプラーを使う。遠隔auto/nativeは固定の `~/.katala-tune/bin/tune-agent.exe` を直接起動し、未導入の端末は明示の `tune agent-push <機体> --file <Windows用tune-agent.exe>` で復旧する。既存のcmdシェル拒否はどちらのモードも維持する。
 - `live_sampler: "native"` は固定の tune-agent を直接起動し、stdin のスクリプト本文は0バイト。接続中は stdin を開き、停止は従来どおり EOF を伝える。欠損時は Live にエラーが出る。SSH の接続・コマンド・サンプル出力の転送は発生する。
 
 ## 電力・Clockと手動の接続診断

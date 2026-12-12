@@ -42,7 +42,7 @@ mod text;
 mod tray;
 
 fn main() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     tune_agent::run_local_sample_mode();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(target_os = "windows")]
