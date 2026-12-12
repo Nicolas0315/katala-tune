@@ -46,6 +46,19 @@ node scripts/inspect-gpui-artifact.js --source C:/absolute/extracted/gpui-previe
 
 検査はdownload・展開・外部問い合わせ・実行・署名検査・DB操作・配置を行わず、余分なdirectory entryも読んだり変更したりしない。sourceや配置先へbytesを書き込まない。CI全成功、配布元とsourceTreeの出所、OS/arch、Mac署名・quarantine・実行、Windows Defender・実行の確認は操作者の別ゲートとして残る。通常起動時のdata/bin限定探索とWindows専用helper承認の契約も変わらない。
 
+macOS arm64 では、Cargo を起動せずに、出所を照合済みの v2 CI 成果物からローカル検証用の `Katala Tune GPUI CI Preview.app` を作成できます。macOS の arm64 Node 24 で、展開先・作業領域にある未使用の出力パス・別途控えた manifest の SHA-256 を明示してください。出力パスの親は作成済みである必要があります。
+
+```sh
+node scripts/package-gpui-ci-macos.js \
+  --source /absolute/path/to/extracted-artifact \
+  --out-dir /absolute/path/to/new-package-output \
+  --manifest-sha256 <verified-lowercase-sha256>
+```
+
+GUI・診断 CLI・サンプラーのステージング内容を再検査し、arm64 Mach-O のヘッダーを確認します。3本とアプリにアドホック署名し、バンドルと各実行ファイルの厳格検証を通してから出力します。結果の JSON には署名後の各ファイルのバイト数と SHA-256 を記録します。元の manifest は `Contents/Resources/source-manifest.json` に保存するため、そこに記録された SHA-256 は署名前のバイナリに対する値です。失敗時は出力先にステージングが残ることがあります。再実行には新しい出力先を指定してください。出力先には、他のプロセスと共有しない信頼済みローカル作業領域の新規ディレクトリを指定してください。同一ユーザーによる並行ファイル・ディレクトリの差し替えは防げません。
+
+検証用バンドルの識別子は `org.katala.tune.gpui.ci-preview` です。この識別子で台帳やデータのパスは分離されません。Finder から通常起動すると、GPUI の既存の既定パスを使います。現用データに接続しない起動試験では、バンドル内の GUI に合成台帳と隔離したデータパスの `--selftest --config … --data …` を渡してください。成果物の公式署名・公証、自動更新は別途必要です。
+
 道具（Tools）の「収集ヘルパーを導入…」から、展開済みのv2配布フォルダをOS標準の選択画面で一つ指定できる。ZIPの展開やダウンロードは行わない。導入先、旧・新SHA-256、版とCI情報を確認欄に表示し、「実行する」で進む。フォルダ選択の取消や確認の取消・時間切れ・置換・受理前のウィンドウ終了では配置しない。承認後も配布元を再検査し、最初に表示した配布物と導入先のidentityが変わっていれば拒否して再確認を求める。
 
 導入できるのは、この起動中に収集・診断を一度も受理していない場合だけである。Liveの準備中、Network診断、監視・自動スキャン・手動収集も含む。停止・Pause・接続失敗・画面の再表示では導入可能へ戻らない。必要ならアプリを終了し、収集・診断を始めずに開き直す。導入処理中は新しい収集・診断を受け付けない。受理済みの導入はウィンドウを閉じても続け、Quitは配置または復元の終了まで待つ。結果は道具画面に読み取り専用で表示し、常駐中の再表示でも保持する。復元やcloseの完了を確認できない場合は収集と再導入を止め、回復用情報を残す。自動更新・自動回復は行わない。
