@@ -10,6 +10,31 @@ use std::{
 };
 use tune_core::db::Store;
 
+const FAKE_SSH: &str = r#"#!/usr/bin/python3
+import json, os, pathlib, sys, time
+root = pathlib.Path(os.environ['TUNE_SHUTDOWN_GATE'])
+parent = os.getppid()
+size = len(sys.stdin.buffer.read())
+ready = root / 'child-ready.tmp'
+ready.write_text(json.dumps({'pid':os.getpid(),'parent':parent,'stdin_bytes':size}))
+ready.replace(root / 'child-ready')
+end = time.monotonic() + 30
+while not (root / 'release').exists():
+    if time.monotonic() >= end:
+        (root / 'child-timeout').touch()
+        sys.exit(3)
+    if os.getppid() != parent:
+        (root / 'parent-gone').touch()
+        sys.exit(4)
+    time.sleep(0.02)
+print(json.dumps({'probe':'mac','host':{'cpu':'Synthetic CPU','cores':4},'cpu_busy':2,'memory':{'total_gb':16,'available_pct':75},'disk':[],'processes':{'top_cpu':[]}}), flush=True)
+(root / 'child-complete').touch()
+"#;
+
+fn ledger() -> String {
+    json!({"nodes":[{"id":"example-shutdown","alias":"example.invalid","os":"macos","benchmark":false,"network":false,"connectivity":false}]}).to_string()
+}
+
 struct Fixture {
     dir: PathBuf,
     app: Option<Child>,
@@ -66,42 +91,17 @@ fn run_case(mode: &str, fail_journal: bool) {
     std::fs::create_dir_all(&gate).unwrap();
     std::fs::create_dir(&bin).unwrap();
     let config = fixture.dir.join("nodes.json");
-    std::fs::write(
-        &config,
-        json!({"nodes":[{"id":"example-shutdown","alias":"example.invalid","os":"macos","benchmark":false,"network":false,"connectivity":false}]}).to_string(),
-    )
-    .unwrap();
+    std::fs::write(&config, ledger()).unwrap();
     let ssh = bin.join("ssh");
-    std::fs::write(&ssh, r#"#!/usr/bin/python3
-import json, os, pathlib, sys, time
-root = pathlib.Path(os.environ['TUNE_SHUTDOWN_GATE'])
-parent = os.getppid()
-size = len(sys.stdin.buffer.read())
-ready = root / 'child-ready.tmp'
-ready.write_text(json.dumps({'pid':os.getpid(),'parent':parent,'stdin_bytes':size}))
-ready.replace(root / 'child-ready')
-end = time.monotonic() + 30
-while not (root / 'release').exists():
-    if time.monotonic() >= end:
-        (root / 'child-timeout').touch()
-        sys.exit(3)
-    if os.getppid() != parent:
-        (root / 'parent-gone').touch()
-        sys.exit(4)
-    time.sleep(0.02)
-print(json.dumps({'probe':'mac','host':{'cpu':'Synthetic CPU','cores':4},'cpu_busy':2,'memory':{'total_gb':16,'available_pct':75},'disk':[],'processes':{'top_cpu':[]}}), flush=True)
-(root / 'child-complete').touch()
-"#).unwrap();
+    std::fs::write(&ssh, FAKE_SSH).unwrap();
     std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
     let stdout = std::fs::File::create(fixture.dir.join("stdout")).unwrap();
     let stderr = std::fs::File::create(fixture.dir.join("stderr")).unwrap();
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     fixture.app = Some(
-        Command::new(env!("CARGO_BIN_EXE_katala-tune-gpui"))
-            .args(["--selftest", "--shutdown-check", mode, "--config"])
-            .arg(&config)
-            .arg("--data")
-            .arg(&data)
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--fixture-child", mode])
+            .arg(&fixture.dir)
             .env("PATH", path)
             .env("TUNE_SHUTDOWN_GATE", &gate)
             .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -156,24 +156,43 @@ print(json.dumps({'probe':'mac','host':{'cpu':'Synthetic CPU','cores':4},'cpu_bu
     assert!(complete);
     assert_eq!(after, 1, "native termination must follow the real snapshot commit");
 }
-#[test]
-#[ignore = "requires a native macOS GPU session; owned synthetic child only"]
-fn last_window_close_drains_before_native_termination() {
-    run_case("close", false);
-}
-#[test]
-#[ignore = "requires a native macOS GPU session; owned synthetic child only"]
-fn quit_action_drains_before_native_termination() {
-    run_case("quit", false);
-}
-#[test]
-#[ignore = "requires a native macOS GPU session; owned synthetic child only"]
-fn native_quit_drains_before_native_termination() {
-    run_case("native-quit", false);
+pub(crate) fn run_from_cargo(args: &[String]) {
+    let cases = [
+        ("last_window_close_drains_before_native_termination", "close", false),
+        ("quit_action_drains_before_native_termination", "quit", false),
+        ("native_quit_drains_before_native_termination", "native-quit", false),
+        ("native_quit_reports_missing_journal_ack_as_failure", "native-quit", true),
+    ];
+    if args.iter().any(|arg| arg == "--list") {
+        for (name, _, _) in cases {
+            println!("{name}: test");
+        }
+        return;
+    }
+    if !args.iter().any(|arg| arg == "--ignored" || arg == "--include-ignored") {
+        return;
+    }
+    let filter = args.iter().find(|arg| !arg.starts_with('-'));
+    for (name, mode, fail) in cases {
+        if filter.is_none_or(|arg| name.contains(arg)) {
+            run_case(mode, fail);
+            println!("test {name} ... ok");
+        }
+    }
 }
 
-#[test]
-#[ignore = "requires a native macOS GPU session; owned synthetic child only"]
-fn native_quit_reports_missing_journal_ack_as_failure() {
-    run_case("native-quit", true);
+pub(crate) fn run_child(mode: &str, fixture: &Path) {
+    assert!(matches!(mode, "close" | "quit" | "native-quit"));
+    assert_eq!(fixture.parent(), Some(std::env::temp_dir().as_path()));
+    assert!(fixture.file_name().unwrap().to_string_lossy().starts_with("gpui-native-shutdown-"));
+    let config = fixture.join("nodes.json");
+    let data = fixture.join("data");
+    assert!(std::fs::symlink_metadata(&data).unwrap().is_dir());
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), ledger());
+    let bin = fixture.join("bin");
+    assert_eq!(std::env::split_paths(&std::env::var_os("PATH").unwrap()).next().as_ref(), Some(&bin));
+    assert_eq!(std::fs::read(bin.join("ssh")).unwrap(), FAKE_SSH.as_bytes());
+    let args = [std::ffi::OsString::from("--selftest"), "--shutdown-check".into(), mode.into(), "--config".into(), config.into(), "--data".into(), data.into()];
+    let options = crate::startup::parse(args).unwrap().unwrap();
+    crate::native::run(crate::startup::prepare(options).unwrap());
 }

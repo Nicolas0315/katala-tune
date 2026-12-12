@@ -20,6 +20,7 @@ use crate::{
     review, startup,
 };
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,6 +34,37 @@ use tune_core::db::now_ms;
 use tune_core::engine::Engine;
 use tune_core::live::{Live, Owner, ProcessRoute, Stop};
 use tune_core::nodes;
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = tune, no_json)]
+struct MonitorControl(MonitorOperation);
+#[derive(Clone, PartialEq)]
+enum MonitorOperation {
+    Enable(bool),
+    Start,
+    Pause,
+    EditTargets,
+    Toggle(String),
+    MoveTarget(i32),
+    ToggleFocused,
+    LocalOnly,
+    SaveTargets,
+    FollowLedger,
+    Cancel,
+}
+
+fn monitor_button(id: impl Into<gpui::ElementId>, text: impl Into<gpui::SharedString>, op: MonitorOperation) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .bg(palette::card())
+        .text_sm()
+        .cursor_pointer()
+        .child(text.into())
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| window.dispatch_action(Box::new(MonitorControl(op.clone())), cx))
+}
 
 actions!(tune, [ReadMaintenancePlan, ToggleNodeLive, InspectNodeLive]);
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -499,6 +531,11 @@ struct TuneApp {
     dashboard: Option<Result<DashboardView, String>>,
     dashboard_minutes: i64,
     dashboard_details: bool,
+    monitor_target_draft: Option<BTreeSet<String>>,
+    target_cursor: usize,
+    target_save_seq: u64,
+    rejected_target_save: Arc<Mutex<Option<u64>>>,
+    pending_monitor_targets: Option<serde_json::Value>,
     dashboard_clock: Instant,
     query: String,
     log_level: LogLevel,
@@ -603,6 +640,11 @@ impl TuneApp {
             dashboard: None,
             dashboard_minutes: 60,
             dashboard_details: false,
+            monitor_target_draft: None,
+            target_cursor: 0,
+            target_save_seq: 0,
+            rejected_target_save: Arc::new(Mutex::new(None)),
+            pending_monitor_targets: None,
             dashboard_clock: Instant::now(),
             query: String::new(),
             log_level: LogLevel::All,
@@ -636,6 +678,14 @@ impl TuneApp {
                             cx.notify();
                         }
                         if app.live_dirty.swap(false, Ordering::AcqRel) {
+                            let rejected = app.rejected_target_save.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                            if rejected == Some(app.target_save_seq)
+                                && let Some(scope) = app.pending_monitor_targets.take()
+                                && app.page == Page::Dashboard
+                                && app.monitor_target_draft.is_none()
+                            {
+                                app.monitor_target_draft = Some(serde_json::from_value(scope).unwrap_or_default());
+                            }
                             cx.notify();
                         }
                         // Age/source labels and brief() are memory-only. SQLite
@@ -690,6 +740,11 @@ impl TuneApp {
                                 }
                                 app.panel = next;
                                 app.dashboard = response.dashboard;
+                                if let (Some(Ok(view)), Some(expected)) = (&app.dashboard, &app.pending_monitor_targets)
+                                    && &view.saved["monitor"]["targets"] == expected
+                                {
+                                    app.pending_monitor_targets = None;
+                                }
                                 if app.page == Page::Review && app.selected.is_none() {
                                     app.panel = Some(Ok(app.review_panel()));
                                 }
@@ -772,6 +827,7 @@ impl TuneApp {
         self.clear_pair_form(cx);
         self.page = page;
         self.selected = selected;
+        self.monitor_target_draft = None;
         self.query.clear();
         self.panel = None;
         self.dashboard = None;
@@ -1396,6 +1452,10 @@ impl TuneApp {
         // Chain this UI's submissions before moving blocking settings IO off
         // the main thread. A fast Start→Pause keeps click order on Tokio too.
         let admission = self.gate.clone();
+        let scope_save = (command == "save" && patch.as_ref().and_then(|p| p.get("targets")).is_some()).then(|| {
+            self.target_save_seq += 1;
+            (self.target_save_seq, self.rejected_target_save.clone())
+        });
         let previous = self.monitor_command_tail.take();
         self.monitor_command_tail = Some(self.rt.spawn(async move {
             if let Some(previous) = previous {
@@ -1406,7 +1466,7 @@ impl TuneApp {
                     return;
                 }
                 let outcome = match command {
-                    "start" => host.start_monitor_from_ui(&admission),
+                    "start" => host.start_monitor_for_targets_from_ui(&admission, patch.as_ref()),
                     "pause" => host.pause_monitor(),
                     "pull" => host.request_pull_from_ui(&admission),
                     "save" => host.save_monitor_settings(patch.unwrap_or_default()),
@@ -1423,6 +1483,11 @@ impl TuneApp {
                     }
                     _ => unreachable!(),
                 };
+                if outcome.is_err()
+                    && let Some((seq, rejected)) = scope_save
+                {
+                    *rejected.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(seq);
+                }
                 *result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(match outcome {
                     Ok(()) => "操作を受け付けました。状態欄で完了を確認できます".into(),
                     Err(error) => error,
@@ -1504,7 +1569,8 @@ impl TuneApp {
                                 .flex_col()
                                 .gap_1()
                                 .child(div().text_xs().text_color(palette::muted()).child("GPU 使用率"))
-                                .child(div().text_xl().font_weight(FontWeight::BOLD).child(live_percent(l.latest_gpu))),
+                                .child(div().text_xl().font_weight(FontWeight::BOLD).child(live_percent(l.latest_gpu)))
+                                .when_some(l.gpu_util_source, |d, source| d.child(div().text_xs().text_color(palette::muted()).child(source))),
                         )
                         .child(trend(&l.gpu, 100.0, palette::ok(), 48.0)),
                 )
@@ -1554,6 +1620,137 @@ impl TuneApp {
             .child(chips)
             .when_some(active, |d, id| d.child(self.live_panel(&id)))
     }
+    fn handle_monitor_control(&mut self, op: &MonitorOperation, cx: &mut Context<Self>) {
+        if self.page != Page::Dashboard || self.selected.is_some() {
+            return;
+        }
+        let Some(Ok(view)) = &self.dashboard else { return };
+        use MonitorOperation::*;
+        match op {
+            Enable(enabled) => self.monitor_command("save", Some(serde_json::json!({"enabled":enabled}))),
+            Start => {
+                if self.monitor_target_draft.is_some() {
+                    *self.action_result.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some("監視対象を保存するか、編集をキャンセルしてください".into());
+                } else {
+                    let expected = self.pending_monitor_targets.clone().unwrap_or_else(|| view.saved["monitor"]["targets"].clone());
+                    self.monitor_command("start", Some(expected));
+                }
+            }
+            Pause => self.monitor_command("pause", None),
+            EditTargets => {
+                self.target_cursor = 0;
+                self.monitor_target_draft =
+                    Some(view.saved["monitor"]["targets"].as_array().into_iter().flatten().filter_map(|id| id.as_str().map(str::to_owned)).collect());
+            }
+            MoveTarget(_) | ToggleFocused => {
+                let Some(ids) = self.monitor_target_draft.as_ref() else { return };
+                let choices = self.monitor_choices(ids);
+                if choices.is_empty() {
+                    return;
+                }
+                let mut cursor = self.target_cursor.min(choices.len() - 1);
+                if let MoveTarget(step) = op {
+                    cursor = cursor.saturating_add_signed(*step as isize).min(choices.len() - 1);
+                } else {
+                    let id = choices[cursor].to_owned();
+                    self.handle_monitor_control(&Toggle(id), cx);
+                }
+                self.target_cursor = cursor;
+            }
+            Toggle(id) => {
+                if let Some(ids) = &mut self.monitor_target_draft
+                    && !ids.remove(id)
+                {
+                    ids.insert(id.clone());
+                }
+            }
+            LocalOnly => {
+                if let Some(ids) = &mut self.monitor_target_draft {
+                    *ids =
+                        self.engine.config().nodes.into_iter().filter(|n| n.local && n.is_active() && (n.is_mac() || n.is_windows())).map(|n| n.id).collect();
+                }
+            }
+            SaveTargets => {
+                if let Some(ids) = self.monitor_target_draft.take() {
+                    self.pending_monitor_targets = Some(serde_json::json!(&ids));
+                    self.monitor_command("save", Some(serde_json::json!({"targets":ids})));
+                }
+            }
+            FollowLedger => {
+                if self.monitor_target_draft.take().is_some() {
+                    self.pending_monitor_targets = Some(serde_json::Value::Null);
+                    self.monitor_command("save", Some(serde_json::json!({"targets":null})));
+                }
+            }
+            Cancel => self.monitor_target_draft = None,
+        }
+        cx.notify();
+    }
+
+    fn monitor_choices<'a>(&'a self, ids: &'a BTreeSet<String>) -> Vec<&'a str> {
+        let mut missing: BTreeSet<&String> = ids.iter().collect();
+        let mut choices = Vec::new();
+        for node in &self.nodes {
+            let selected = missing.remove(&node.id);
+            if selected || (!matches!(node.health, Health::Excluded(_)) && matches!(node.os.as_str(), "macos" | "windows")) {
+                choices.push(node.id.as_str());
+            }
+        }
+        choices.extend(missing.into_iter().map(String::as_str));
+        choices
+    }
+
+    fn monitor_target_editor(&self, ids: &BTreeSet<String>) -> gpui::Stateful<gpui::Div> {
+        use MonitorOperation::*;
+        let keyboard_choices = self.monitor_choices(ids);
+        let focused = keyboard_choices.get(self.target_cursor.min(keyboard_choices.len().saturating_sub(1))).copied();
+        let mut choices = div().flex().flex_wrap().gap_2();
+        for (index, node) in self.nodes.iter().enumerate() {
+            let selected = ids.contains(&node.id);
+            let blocked = match &node.health {
+                Health::Excluded(reason) => Some(reason.as_str()),
+                _ if node.os != "macos" && node.os != "windows" => Some("未対応OS"),
+                _ => None,
+            };
+            let status = blocked.map(|reason| format!(" · {reason}")).unwrap_or_default();
+            let label = format!("{}{} {}{status}", if focused == Some(node.id.as_str()) { "▶ " } else { "" }, if selected { "☑" } else { "☐" }, node.id);
+            choices = if blocked.is_none() || selected {
+                choices.child(monitor_button(("monitor-target", index), label, Toggle(node.id.clone())))
+            } else {
+                choices.child(div().px_3().py_2().text_sm().text_color(palette::muted()).child(label))
+            };
+        }
+        for (index, id) in ids.iter().filter(|id| !self.nodes.iter().any(|n| &n.id == *id)).enumerate() {
+            choices = choices.child(monitor_button(
+                ("missing-target", index),
+                format!("{}☑ {id} · 台帳から削除済み", if focused == Some(id.as_str()) { "▶ " } else { "" }),
+                Toggle(id.clone()),
+            ));
+        }
+        div()
+            .id("monitor-target-editor")
+            .max_h(px(240.))
+            .overflow_y_scroll()
+            .px_5()
+            .py_2()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(format!("個別の監視対象を選択（未保存 {} 台） · ↑↓で移動、Spaceで切替 · {}", ids.len(), focused.unwrap_or("選択可能な機体なし")))
+            .child(choices)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(monitor_button("monitor-local", "この操作卓だけを選択（Alt+L）", LocalOnly))
+                    .child(monitor_button("monitor-save", "選択を保存（Alt+Enter）", SaveTargets))
+                    .child(monitor_button("monitor-default", "台帳の全運用機に戻して保存", FollowLedger))
+                    .child(monitor_button("monitor-cancel", "キャンセル", Cancel)),
+            )
+    }
+
     fn dashboard_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut toolbar = div().flex().flex_wrap().gap_2().px_5().py_3();
         for minutes in [60, 360, 1440] {
@@ -1588,8 +1785,19 @@ impl TuneApp {
                 .child("再読込")
                 .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.reload(cx))),
         );
-        for (command, label) in [("start", "監視開始"), ("pause", "監視停止"), ("scan-start", "自動スキャン開始"), ("scan-stop", "スキャン停止")]
-        {
+        if let Some(Ok(view)) = &self.dashboard {
+            let enabled = view.saved["monitor"]["enabled"].as_bool().unwrap_or(false);
+            toolbar = toolbar
+                .child(monitor_button(
+                    "monitor-enabled",
+                    if enabled { "監視設定を無効にして保存" } else { "監視設定を有効にして保存（Alt+E）" },
+                    MonitorOperation::Enable(!enabled),
+                ))
+                .child(monitor_button("monitor-scope", "監視対象を選ぶ（Alt+T）", MonitorOperation::EditTargets))
+                .child(monitor_button("start", "監視開始（Alt+S）", MonitorOperation::Start))
+                .child(monitor_button("pause", "監視停止（Alt+P）", MonitorOperation::Pause));
+        }
+        for (command, label) in [("scan-start", "自動スキャン開始"), ("scan-stop", "スキャン停止")] {
             toolbar = toolbar.child(
                 div()
                     .id(command)
@@ -1753,21 +1961,6 @@ impl TuneApp {
         details = details.child(tools);
         let mut settings = div().id("monitor-settings").px_5().py_2().flex().flex_wrap().gap_2();
         if let Some(Ok(view)) = &self.dashboard {
-            let enabled = view.saved["monitor"]["enabled"].as_bool().unwrap_or(false);
-            settings = settings.child(
-                div()
-                    .id("monitor-enabled")
-                    .px_3()
-                    .py_2()
-                    .bg(palette::card())
-                    .text_xs()
-                    .cursor_pointer()
-                    .child(if enabled { "監視設定を無効にして保存" } else { "監視設定を有効にして保存" })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, _, _, _| app.monitor_command("save", Some(serde_json::json!({"enabled":!enabled})))),
-                    ),
-            );
             let scan_saved = view.saved["schedule"]["enabled"].as_bool();
             if let Some(enabled) = scan_saved {
                 settings = settings.child(
@@ -1823,6 +2016,21 @@ impl TuneApp {
             details = details.child(dashboard::render_details(view));
         }
         let mut body = div().flex_1().min_h_0().flex().flex_col().child(toolbar).child(status);
+        if let Some(Ok(view)) = &self.dashboard {
+            let scope = &view.saved["monitor_scope"];
+            let text = if scope["selected"].is_null() {
+                format!("監視対象：台帳の全運用機 {} 台", scope["eligible"])
+            } else {
+                format!(
+                    "監視対象：選択 {} 台のうち稼働可能 {} 台（運用除外・未対応 {} 台、台帳から削除 {} 台）",
+                    scope["selected"], scope["eligible"], scope["inactive"], scope["removed"]
+                )
+            };
+            body = body.child(div().px_5().text_xs().child(text));
+            if let Some(ids) = &self.monitor_target_draft {
+                body = body.child(self.monitor_target_editor(ids));
+            }
+        }
         if let Some(records) = &*self.monitor_records.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
             let text = match records {
                 Err(error) => error.clone(),
@@ -2482,6 +2690,8 @@ impl Render for TuneApp {
                 match self.page {
                     Page::Tools => "Browser SamplerTools",
                     Page::Overview => "Browser FleetOverview",
+                    Page::Dashboard if self.monitor_target_draft.is_some() => "Browser DashboardMonitor MonitorTargetEditor",
+                    Page::Dashboard => "Browser DashboardMonitor",
                     Page::Link => "Browser PeerList",
                     _ => "Browser",
                 }
@@ -2493,6 +2703,7 @@ impl Render for TuneApp {
                 cx.quit();
             }))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
+            .on_action(cx.listener(|app, action: &MonitorControl, _, cx| app.handle_monitor_control(&action.0, cx)))
             .on_action(cx.listener(|app, action: &FilterFleet, _, cx| {
                 if app.page == Page::Overview && app.selected.is_none() {
                     app.fleet_filter = action.filter;
@@ -2952,7 +3163,10 @@ pub fn run(options: startup::Options) {
             }),
         )
     };
-    let monitor = Arc::new(crate::monitor_host::MonitorHost::new(engine.clone(), live.clone(), rt.handle().clone(), dirty.clone()));
+    let monitor = crate::monitor_host::MonitorHost::new(engine.clone(), live.clone(), rt.handle().clone(), dirty.clone());
+    #[cfg(all(test, target_os = "macos"))]
+    let monitor = if shutdown_check.is_some() { crate::monitor_host::shutdown_fixture_owner(monitor) } else { monitor };
+    let monitor = Arc::new(monitor);
     let monitor_exit = monitor.clone();
     let handles = LiveHandles { os, monitor, live: live.clone(), store: live_store, dirty: live_dirty, job: Default::default() };
     let rt_exit = rt.clone();
@@ -3005,9 +3219,16 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("alt-y", ApprovePairing, Some("PeerList")),
             KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
             KeyBinding::new("shift-enter", CheckPeerNetwork, Some("PeerList && !SearchInput")),
-            KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
-            KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
+            KeyBinding::new("down", NextRow, Some("Browser && !SearchInput && !MonitorTargetEditor")),
+            KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput && !MonitorTargetEditor")),
         ]);
+        use MonitorOperation::*;
+        for (key, op) in [("up", MoveTarget(-1)), ("down", MoveTarget(1)), ("space", ToggleFocused), ("escape", Cancel)] {
+            cx.bind_keys([KeyBinding::new(key, MonitorControl(op), Some("MonitorTargetEditor && !SearchInput"))]);
+        }
+        for (key,op) in [("alt-e",Enable(true)),("alt-shift-e",Enable(false)),("alt-s",Start),("alt-p",Pause),("alt-t",EditTargets),("alt-l",LocalOnly),("alt-enter",SaveTargets)] {
+            cx.bind_keys([KeyBinding::new(key, MonitorControl(op), Some("DashboardMonitor && !SearchInput"))]);
+        }
         for (key, filter) in ["alt-1", "alt-2", "alt-3", "alt-4"].into_iter().zip(FleetFilter::ALL) {
             cx.bind_keys([KeyBinding::new(key, FilterFleet { filter }, Some("FleetOverview"))]);
         }
@@ -3450,15 +3671,16 @@ pub fn run(options: startup::Options) {
                         if valid < 3 {
                             return Err(format!("selftest live failed: only {valid} valid CPU points within 8s (need 3)"));
                         }
-                        let memory = window
+                        let sensors = window
                             .update(cx, |app, _, _| {
                                 let store = app.live_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                                store.0.get(&id).map(|m| (m.pressure_label(), m.swap_label()))
+                                store.0.get(&id).map(|m| (m.pressure_label(), m.swap_label(), m.gpu.len(), m.latest_gpu, m.gpu_util_source))
                             })
                             .map_err(|_| "selftest window closed".to_string())?;
                         println!("selftest live points={valid}");
-                        if let Some((pressure, swap)) = memory {
+                        if let Some((pressure, swap, gpu_points, gpu, source)) = sensors {
                             println!("selftest live memory pressure={pressure} swap={swap}");
+                            println!("selftest live gpu points={gpu_points} util={} source={}", live_percent(gpu), source.unwrap_or("–"));
                         }
                     }
                     if logs {

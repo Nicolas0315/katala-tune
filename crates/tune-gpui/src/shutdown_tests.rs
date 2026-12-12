@@ -14,7 +14,7 @@ use tune_core::{
 
 // Explicit fake ownership for synthetic lifetime tests. Default hosts retain
 // the actual OS-user claim; native ownership integration is a separate gate.
-pub(super) fn with_fake_owner(mut host: MonitorHost) -> MonitorHost {
+pub(crate) fn with_fake_owner(mut host: MonitorHost) -> MonitorHost {
     host.collection_owner = Some(Arc::new(|| Ok(())));
     host
 }

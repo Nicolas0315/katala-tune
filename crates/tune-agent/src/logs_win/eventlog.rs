@@ -212,6 +212,43 @@ impl EventLog for Windows {
     }
 }
 
+/// Health counters need event IDs only. Do not format messages or retain event bodies.
+#[allow(unsafe_code)]
+pub(super) fn health_count(channel: &str, xpath: &str, limit: usize, crashes_only: bool) -> Option<usize> {
+    let query = unsafe { EvtQuery(0, wide(channel).as_ptr(), wide(xpath).as_ptr(), EvtQueryChannelPath | EvtQueryReverseDirection) };
+    if query == 0 {
+        return None;
+    }
+    let query = Handle(query);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let (mut visited, mut total) = (0, 0);
+    while visited < limit && std::time::Instant::now() < deadline {
+        let mut handles = [0; 32];
+        let wanted = (limit - visited).min(handles.len()) as u32;
+        let mut n = 0;
+        if unsafe { EvtNext(query.0, wanted, handles.as_mut_ptr(), 500, 0, &mut n) } == 0 {
+            return (unsafe { GetLastError() } == ERROR_NO_MORE_ITEMS).then_some(total);
+        }
+        if n == 0 || n > wanted {
+            return None;
+        }
+        let batch: Vec<_> = handles[..n as usize].iter().copied().map(Handle).collect();
+        visited += batch.len();
+        if crashes_only {
+            for handle in batch {
+                let xml = Windows::xml(&handle).ok()?;
+                let doc = roxmltree::Document::parse(&xml).ok()?;
+                let sys = doc.root_element().children().find(|x| x.has_tag_name("System"))?;
+                let id = sys.children().find(|x| x.has_tag_name("EventID"))?.text()?;
+                total += usize::from(matches!(id, "1000" | "1002"));
+            }
+        } else {
+            total += batch.len();
+        }
+    }
+    (visited == limit).then_some(total)
+}
+
 #[cfg(test)]
 mod tests {
     use super::terminated;

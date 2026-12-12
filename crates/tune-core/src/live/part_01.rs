@@ -120,6 +120,11 @@ pub struct Gpu {
     pub uuid: Option<String>,
     pub name: Option<String>,
     pub util: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub util_source: Option<String>,
+    /// This row measures all GPUs together (for example macmon on a multi-die Mac).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aggregate: Option<bool>,
     pub mem_used_mb: Option<f64>,
     pub mem_total_mb: Option<f64>,
     pub mem_free_mb: Option<f64>,
@@ -313,6 +318,8 @@ impl Sample {
                     uuid: x.uuid.map(|s| short(&s)),
                     name: x.name.map(|n| short(&n)),
                     util: pct(x.util),
+                    util_source: x.util_source.map(|s| short(&s)),
+                    aggregate: x.aggregate,
                     mem_used_mb: nonneg(x.mem_used_mb),
                     mem_total_mb: nonneg(x.mem_total_mb),
                     mem_free_mb: nonneg(x.mem_free_mb),
@@ -406,6 +413,7 @@ impl Sample {
         put("power_cpu_w", self.power.as_ref().and_then(|p| p.package_w), 1);
         put("power_soc_w", self.power.as_ref().and_then(|p| p.soc_w), 2);
         put("power_platform_w", self.power.as_ref().and_then(|p| p.platform_w), 2);
+        let mut gpu_power_source = None;
         let power_source = self.power.as_ref().and_then(|p| p.package_source.as_ref());
         if let Some(g) = &self.gpu {
             put("gpu", g.iter().filter_map(|x| x.util).reduce(f64::max), 1);
@@ -419,8 +427,15 @@ impl Sample {
                 put(&format!("gpu_{id}_vram_pct"), memory_pct(x), 1);
             }
             put("gtemp", g.iter().filter_map(|x| x.temp_c).reduce(f64::max), 0);
-            if !g.is_empty() && g.iter().all(|x| x.power_w.is_some()) {
-                put("power_gpu_w", Some(g.iter().map(|x| x.power_w.unwrap_or_default()).sum()), 1);
+            let mut aggregates = g.iter().filter(|x| x.aggregate == Some(true));
+            if let Some(total) = aggregates.next() {
+                if aggregates.next().is_none() {
+                    put("power_gpu_w", total.power_w, 1);
+                    gpu_power_source = total.source.clone();
+                }
+            } else if !g.is_empty() {
+                put("power_gpu_w", g.iter().map(|x| x.power_w).sum::<Option<f64>>(), 1);
+                gpu_power_source = Some(g.iter().map(|x| x.source.as_deref().unwrap_or("unknown")).collect::<Vec<_>>().join("+"));
             }
         }
         put("lag", self.src_t.map(|s| (self.t - s) as f64), 0);
@@ -430,10 +445,8 @@ impl Sample {
         if let Some(source) = self.power.as_ref().and_then(|p| p.soc_source.as_ref()) {
             m.insert("power_soc_source".into(), Value::from(source.clone()));
         }
-        if let Some(g) = self.gpu.as_ref()
-            && !g.is_empty()
-        {
-            m.insert("power_gpu_source".into(), Value::from(g.iter().map(|g| g.source.as_deref().unwrap_or("unknown")).collect::<Vec<_>>().join("+")));
+        if let Some(source) = gpu_power_source {
+            m.insert("power_gpu_source".into(), Value::from(source));
         }
         Value::Object(m)
     }

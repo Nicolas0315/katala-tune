@@ -24,7 +24,7 @@ cargo gpui run -p tune-gpui --release --locked
 cargo gpui run -p tune-gpui --release --locked -- --config /path/to/ledger.json --data /path/to/preview-data
 ```
 
-Cargo で開発するときは `cargo gpui run --locked -p tune-gpui` で起動する。既存の `npm run gpui:dev` からも同じコマンドを使える。画面を指定する例は `npm run gpui:dev -- --open dashboard`。macOS で Command Line Tools のみを使い、Metal のコンパイラが見つからない場合は GPUI の `runtime_shaders` 機能で起動時にシェーダーをコンパイルする。`npm run check`、`scripts/e2e-gpui.sh`、Finder 用のアプリを作る `npm run gpui:package:mac` も同じ条件でビルドする。
+Cargo で開発するときは `cargo gpui run --locked -p tune-gpui` で起動する。既存の `npm run gpui:dev` からも同じコマンドを使える。画面を指定する例は `npm run gpui:dev -- --open dashboard`。macOS で Command Line Tools のみを使い、Metal のコンパイラが見つからない場合は GPUI の `runtime_shaders` 機能で起動時にシェーダーをコンパイルする。`npm run check`、`scripts/e2e-gpui.sh`、Finder 用のアプリを作る `cargo gpui package-macos`（`npm run gpui:package:mac`） も同じ条件でビルドする。パッケージ作成は Cargo が報告した実行ファイルを使うので、`CARGO_TARGET_DIR` や `build.target-dir` の設定も反映される。
 
 実行ファイルは`katala-tune-gpui`。Tauri版の`katala-tune`を上書きしない。既定のDBは通常のdataディレクトリの`gpui-preview`配下に分ける。`--data`で指定したDBは初期化・移行・分析保存の対象となるため、既存版と同時に同じDBを使わない。
 
@@ -71,7 +71,7 @@ Rust coreには、明示導入のための `helpers::native_install` を用意�
 
 これは電源断に対してatomicなupdaterではなく、同userによる悪意あるnamespace置換を完全には防がない。署名・quarantine・Defender・CPU/プロトコル適合・CI出所・remote orphan不在の保証も含まない。Windowsはlocal NTFSのheld handleとno-replace操作を使用し、稼働ファイルのsharing拒否を回避するためのprocess停止やlease緩和は行わない。Windows native CIとOS上の実行受入は別の検証ゲートである。追加した導入UIのmacOS/Windows実フォルダ選択、確認、receipt、再表示、通常/native QuitのE2E受入は別途必要で、合成ファイルのテストだけから実機受入済みとは判断しない。
 
-`scripts/e2e-gpui.sh`はモデル・保存データ・入力編集・起動引数のテストを実行し、見本台帳と一時DBで全17画面の読み込みsmokeを行う。続いて合成の分析・ログ・操作記録を持つDBでも実行ファイルから全画面を開き、前後の観測・収集カーソル・状態・操作記録が不変であることを確認する。この追加テストはdesktop GPUセッションが必要なため、通常の`cargo test`ではignoreし、このスクリプトから明示実行する。
+`cargo gpui e2e`（`npm run e2e:gpui`、互換入口 `scripts/e2e-gpui.sh`）はCargoが今回報告した実行ファイルを使う。モデル・保存データ・入力編集・起動引数のテストを実行し、見本台帳と一時DBで全17画面の読み込みsmokeを行う。続いて合成の分析・ログ・操作記録を持つDBでも実行ファイルから全画面を開き、前後の観測・収集カーソル・状態・操作記録が不変であることを確認する。この追加テストはdesktop GPUセッションが必要なため、通常の`cargo test`ではignoreし、このスクリプトから明示実行する。
 
 通常起動は概要を表示するPreviewで、最後のウィンドウを閉じると実行中の収集と保存ACKを待って終了する。`--resident`を付けた場合だけ、最後のウィンドウを閉じてもアプリとトレイを保持する。`--resident --hidden`は最初からユーザー画面を作らない。トレイの「開く」「ダッシュボード」「状態」で一つのウィンドウを表示でき、「終了」は実行中の処理を待って終了する。Windowsでは左クリックでも開き、右クリックでメニューを表示する。macOSではメニューバーのトレイメニューとDockからの再表示に対応する。
 
@@ -89,7 +89,7 @@ Windowsの常駐時は、GPUI 0.2.2が最後のネイティブウィンドウ破
 
 ダッシュボードは保存済みの監視データを60分・6時間・24時間で表示する。取得元・時刻・欠測・失敗・除外を分け、設定上の監視方針を実際の収集中状態とは扱わない。表示は先頭200台で、coreの取得件数や応答量全体の上限ではない。既存Liveの新しい値がある場合だけ同じ時刻のセンサー値を使い、表示だけではLive・自動監視・hub同期・収集記録のwriterを開始しない。
 
-Dashboard の「監視開始」「自動スキャン開始」は独立した明示操作。保存設定が有効でも、起動・表示・再読込・設定保存だけではどちらも開始しない。「詳細」から監視・ハブ設定と分析・ログ・道具・AI の間隔を保存できる。自動スキャンは開始5秒後、その後60秒ごとに既存 core の予定を確認し、手動収集中はその回を見送る。各回の完了を待ち、停止・終了後は新たな回を開始しない。現在の台帳や保存設定が読めない場合は停止し、修復・保存後も明示的な再開が必要。終了時は実行中の収集を待ち、その後に Live と収集記録を合計3秒の予算で終了する。
+Dashboard の「監視開始」「自動スキャン開始」は独立した明示操作。保存設定が有効でも、起動・表示・再読込・設定保存だけではどちらも開始しない。「監視対象」（Alt+T）では上下キーで機体を選び、Spaceで対象を切り替え、Alt+Enterで保存する。Alt+Lはこの操作卓だけを選ぶ。対象が未設定の場合は台帳の全運用機が対象となり、明示的に0台を保存すると収集を開始できない。開始前に監視設定を有効化（Alt+E）し、Alt+Sで開始、Alt+Pで停止できる。「詳細」からハブ設定と分析・ログ・道具・AI の間隔を保存できる。自動スキャンは開始5秒後、その後60秒ごとに既存 core の予定を確認し、手動収集中はその回を見送る。各回の完了を待ち、停止・終了後は新たな回を開始しない。現在の台帳や保存設定が読めない場合は停止し、修復・保存後も明示的な再開が必要。終了時は実行中の収集を待ち、その後に Live と収集記録を合計3秒の予算で終了する。
 
 controlled monitor の remote sampler 更新は、対象一台・保持済みbytes・期限を持つcoreの許可型と終了待ちだけを合成transportで検証している。GPUIは更新許可を渡さず、更新UIや実通信は未対応。配置応答の確認と稼働版の確認は別であり、不明な配置結果は同一セッションの再試行を止める。
 

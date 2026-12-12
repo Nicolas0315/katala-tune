@@ -239,11 +239,11 @@ async fn stale_saved_state_does_not_authorize_collection_on_reopen() {
 async fn explicit_patches_preserve_unrelated_saved_values_and_do_not_authorize_work() {
     let fixture = Fixture::new("patch", true);
     let session = fixture.open();
-    session.host.save_monitor_settings(json!({"hub":null})).unwrap();
+    session.host.save_monitor_settings(json!({"enabled":false})).unwrap();
     let after_monitor = session.engine.with_db(|db| Ok(raw_meta(db))).unwrap();
     assert_eq!(&after_monitor[1..], &fixture.meta[1..]);
     assert_ne!(after_monitor[0].2, fixture.meta[0].2);
-    assert_eq!(session.engine.with_db(|db| db.get_meta("monitor")).unwrap(), Some(json!({"enabled":true,"hub":null})));
+    assert_eq!(session.engine.with_db(|db| db.get_meta("monitor")).unwrap(), Some(json!({"enabled":false,"hub":"example-hub"})));
     fixture.assert_saved(&after_monitor);
     session.host.save_schedule_settings(json!({"probe_minutes":25})).unwrap();
     let after_schedule = session.engine.with_db(|db| Ok(raw_meta(db))).unwrap();
@@ -265,9 +265,30 @@ async fn explicit_patches_preserve_unrelated_saved_values_and_do_not_authorize_w
     fixture.assert_saved(&after_schedule);
     let reopened = fixture.open();
     assert_eq!(reopened.engine.checked_schedule().unwrap()["probe_minutes"], 25);
-    assert_eq!(reopened.engine.with_db(|db| db.get_meta("monitor")).unwrap(), Some(json!({"enabled":true,"hub":null})));
+    assert_eq!(reopened.engine.with_db(|db| db.get_meta("monitor")).unwrap(), Some(json!({"enabled":false,"hub":"example-hub"})));
     reopened.close().await;
     fixture.assert_saved(&after_schedule);
+}
+
+#[tokio::test(start_paused = true)]
+async fn removing_the_hub_invalidates_only_hub_state() {
+    let fixture = Fixture::new("remove-hub", true);
+    let session = fixture.open();
+    session.engine.with_db(|db| db.set_meta("hubSnapshotTimes", &json!({"example-hub":123}))).unwrap();
+    session.host.save_monitor_settings(json!({"hub":null})).unwrap();
+    session.assert_passive();
+    session.close().await;
+    let db = Store::open_read_only(&fixture.dir.join("data")).unwrap();
+    assert_eq!(db.get_meta("monitor").unwrap(), Some(json!({"enabled":true,"hub":null})));
+    for key in ["hubCursor", "hubPull", "hubSnapshotTimes"] {
+        assert_eq!(db.get_meta(key).unwrap(), None, "{key}");
+    }
+    for (key, value, timestamp) in &fixture.meta {
+        if key == "schedule" || key == "helpers" {
+            let saved: (String, i64) = db.conn().query_row("SELECT v, updated_at FROM meta WHERE k = ?", [key], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!(saved, (value.clone(), *timestamp));
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

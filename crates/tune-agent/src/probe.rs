@@ -161,11 +161,12 @@ async fn windows_probe() -> Result<Value, String> {
     let physical = None;
     let body = tune_windows_metrics::bind_physical_memory(script, physical).ok_or("invalid embedded Windows probe")?;
     #[cfg(windows)]
-    let volumes = tokio::task::spawn_blocking(move || tune_windows_metrics::volumes::collect(Duration::from_secs(120).saturating_sub(started.elapsed())))
-        .await
-        .map_err(|_| "volume worker unavailable")?;
+    let mut volumes =
+        tokio::task::spawn_blocking(move || tune_windows_metrics::snapshot_wmi::collect(Duration::from_secs(120).saturating_sub(started.elapsed())))
+            .await
+            .map_err(|_| "volume worker unavailable")?;
     #[cfg(not(windows))]
-    let volumes = tune_windows_metrics::volumes::Volumes::default();
+    let mut volumes = tune_windows_metrics::snapshot_wmi::Report::default();
     let body = volumes.bind(&body).ok_or("invalid embedded Windows volume section")?;
     std::fs::write(&f, body).map_err(|e| e.to_string())?;
     let path = f.to_string_lossy().into_owned();
@@ -182,6 +183,7 @@ async fn windows_probe() -> Result<Value, String> {
         (true, false) => "Windows の調査に失敗した".to_string(),
         (true, true) => "調査の結果が無い".to_string(),
     })?;
+    volumes.add_startup(&mut data);
     if data.get("bench").is_none_or(Value::is_null) {
         let b = run("python", &["-c", BENCH_PY], None, Duration::from_secs(60)).await;
         if let (Some(bj), Value::Object(m)) = (last_json_line(&b.out), &mut data) {

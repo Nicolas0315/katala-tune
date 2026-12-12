@@ -21,6 +21,8 @@ mod capabilities_mac;
 #[cfg(windows)]
 mod capabilities_win;
 #[cfg(windows)]
+mod fleet_light_win;
+#[cfg(windows)]
 mod inventory_win;
 mod listen;
 #[cfg(any(windows, test))]
@@ -419,7 +421,15 @@ fn main() -> ExitCode {
     }
     #[cfg(windows)]
     if args == ["windows-volume-worker"] {
-        return tune_windows_metrics::volumes::worker();
+        return tune_windows_metrics::snapshot_wmi::worker(tune_windows_metrics::snapshot_wmi::Scope::Disks);
+    }
+    #[cfg(windows)]
+    if args == ["windows-snapshot-wmi-worker"] {
+        return tune_windows_metrics::snapshot_wmi::worker(tune_windows_metrics::snapshot_wmi::Scope::DisksAndOs);
+    }
+    #[cfg(windows)]
+    if args == ["windows-snapshot-wmi-stream"] {
+        return tune_windows_metrics::snapshot_wmi::worker(tune_windows_metrics::snapshot_wmi::Scope::Full);
     }
     #[cfg(windows)]
     if matches!(args.first().map(String::as_str), Some("logs-events" | "logs-logons")) {
@@ -443,6 +453,11 @@ fn main() -> ExitCode {
     if args == ["codex-limits"] {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return ExitCode::FAILURE };
         println!("{}", runtime.block_on(tune_codex_limits::collect(&probe::path_env())));
+        return ExitCode::SUCCESS;
+    }
+    #[cfg(windows)]
+    if args == ["fleet-light-health"] {
+        fleet_light_win::report();
         return ExitCode::SUCCESS;
     }
     #[cfg(windows)]

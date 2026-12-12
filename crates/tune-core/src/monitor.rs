@@ -6,7 +6,7 @@
 //!   ハブの集計と分析結果を SSH で写す（`tune export`）。ハブの数字が 5 分より古ければ、写す側が自分で集める
 //! - 詳細（分析・ログ）は 1 時間ごと（engine の既定）。ハブの分析結果が新しいあいだ、写す側は分析を重ねない
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -56,11 +56,23 @@ pub struct Settings {
     pub enabled: bool,
     /// 写す元の操作卓（台帳の id）。None なら自分で集める
     pub hub: Option<String>,
+    /// None follows the active ledger, Some(empty) explicitly selects no nodes.
+    pub targets: Option<BTreeSet<String>>,
 }
 
 impl Settings {
     pub fn json(&self) -> Value {
-        json!({ "enabled": self.enabled, "hub": self.hub })
+        let mut v = json!({ "enabled": self.enabled, "hub": self.hub });
+        if let Some(ids) = &self.targets {
+            v["targets"] = json!(ids);
+        }
+        v
+    }
+    pub fn includes(&self, node: &Node) -> bool {
+        node.is_active() && (node.is_mac() || node.is_windows()) && self.targets.as_ref().is_none_or(|ids| ids.contains(&node.id))
+    }
+    fn has_targets(&self) -> bool {
+        self.targets.as_ref().is_none_or(|v| !v.is_empty())
     }
 }
 
@@ -69,16 +81,40 @@ pub fn settings(db: &Store) -> Settings {
 }
 
 pub fn read_settings(db: &Store) -> rusqlite::Result<Settings> {
-    let v = db.get_meta("monitor")?.unwrap_or(Value::Null);
+    decode_settings(db.get_meta("monitor")?.unwrap_or(Value::Null))
+}
+
+fn decode_settings(v: Value) -> rusqlite::Result<Settings> {
+    let targets =
+        serde_json::from_value(v["targets"].clone()).map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e)))?;
     Ok(Settings {
         enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(false),
         hub: v.get("hub").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
+        targets,
     })
 }
 
 /// 変える。hub は台帳にあり、この機体でないものだけ（"" か null で外す）
 pub fn set_settings(db: &Store, cfg: &Config, patch: &Value) -> Result<Settings, String> {
-    let mut s = settings(db);
+    let mut saved = db.get_meta("monitor").map_err(|e| e.to_string())?.unwrap_or(Value::Null);
+    if patch.get("targets").is_some() && decode_settings(saved.clone()).is_err() {
+        // An explicit replacement can repair a malformed target list. Keep other fields.
+        saved["targets"] = json!([]);
+    }
+    let mut s = decode_settings(saved).map_err(|e| e.to_string())?;
+    let previous = s.targets.clone();
+    let previous_hub = s.hub.clone();
+    if let Some(value) = patch.get("targets") {
+        let next: Option<BTreeSet<String>> = serde_json::from_value(value.clone()).map_err(|_| "監視対象は機体 ID の配列か null です")?;
+        if let Some(ids) = &next {
+            for id in ids {
+                if cfg.node(id).is_none() && !previous.as_ref().is_some_and(|old| old.contains(id)) {
+                    return Err(format!("台帳にない監視対象: {id}"));
+                }
+            }
+        }
+        s.targets = next;
+    }
     if let Some(b) = patch.get("enabled").and_then(Value::as_bool) {
         s.enabled = b;
     }
@@ -101,7 +137,13 @@ pub fn set_settings(db: &Store, cfg: &Config, patch: &Value) -> Result<Settings,
         Some(_) => return Err("hub は機体の id か null".into()),
         None => {}
     }
-    db.set_meta("monitor", &s.json()).map_err(|e| e.to_string())?;
+    db.tx(|conn| {
+        if s.targets != previous || s.hub != previous_hub {
+            conn.execute("DELETE FROM meta WHERE k IN ('hubCursor','hubPull','hubSnapshotTimes')", [])?;
+        }
+        db.set_meta("monitor", &s.json())
+    })
+    .map_err(|e| e.to_string())?;
     Ok(s)
 }
 
@@ -170,11 +212,13 @@ pub fn series(rows: &[MinuteRow], since: i64, until: i64, max: usize) -> Value {
         let b = since + (r.minute - since).div_euclid(width) * width;
         let e = acc.entry(b).or_default();
         for k in keys.iter().map(String::as_str) {
-            if let Some([a, m]) = r.v.get(k).and_then(Value::as_array).and_then(|x| x.iter().map(Value::as_f64).collect::<Option<Vec<_>>>()).as_deref() {
+            if let Some([mean, peak]) = r.v.get(k).and_then(Value::as_array).map(Vec::as_slice)
+                && let (Some(a), Some(m)) = (mean.as_f64(), peak.as_f64())
+            {
                 let x = e.entry(k).or_insert((0.0, 0, f64::MIN));
                 x.0 += a;
                 x.1 += 1;
-                x.2 = x.2.max(*m);
+                x.2 = x.2.max(m);
             }
         }
     }
@@ -241,6 +285,10 @@ pub fn export(db: &Store, since: i64, host: &str) -> Result<Value, String> {
     }))
 }
 
+fn recent(at: i64, now: i64, window: i64) -> bool {
+    (0..=window).contains(&now.saturating_sub(at))
+}
+
 /// 写しを取り込む。戻り値は数とハブの新しさ
 pub fn import(db: &Store, x: &Value) -> Result<Value, String> {
     if x.get("v").and_then(Value::as_i64) != Some(1) {
@@ -284,10 +332,12 @@ pub fn import(db: &Store, x: &Value) -> Result<Value, String> {
     }
     let freshest = x.get("latest").and_then(Value::as_object).and_then(|m| m.values().filter_map(Value::as_i64).max());
     let analysis = x.get("latest_snapshot").and_then(Value::as_i64);
+    let received = now_ms();
+    let fresh = |t: i64, window: i64| at <= received && recent(t, at, window) && recent(t, received, window);
     Ok(json!({
         "rows": rows.len(), "snapshots": snaps, "hub_at": at, "freshest_minute": freshest,
-        "fresh": freshest.is_some_and(|f| at - f <= HUB_STALE_MS + MINUTE),
-        "latest_snapshot": analysis, "snapshot_fresh": analysis.is_some_and(|s| at - s <= HUB_ANALYSIS_STALE_MS),
+        "fresh": freshest.is_some_and(|f| fresh(f, HUB_STALE_MS + MINUTE)),
+        "latest_snapshot": analysis, "snapshot_fresh": analysis.is_some_and(|s| fresh(s, HUB_ANALYSIS_STALE_MS)),
         "more": x.get("more").and_then(Value::as_bool).unwrap_or(false),
         "next": x.get("next").and_then(Value::as_i64).unwrap_or(at),
     }))
@@ -308,13 +358,16 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
     let (cfg, s) = if controlled {
         controlled_inputs(engine)?
     } else {
-        let s = engine.with_db(|d| Ok(settings(d)))?;
+        let s = engine.with_db(read_settings)?;
         if s.hub.is_none() {
             return Err("ハブを選んでいない".into());
         }
         (engine.reload_config(), s)
     };
-    let hub_id = s.hub.ok_or("ハブを選んでいない")?;
+    if s.targets.is_some() && !cfg.nodes.iter().any(|node| s.includes(node)) {
+        return Err("利用できる監視対象は0台です".into());
+    }
+    let hub_id = s.hub.clone().ok_or("ハブを選んでいない")?;
     let hub = cfg.node(&hub_id).ok_or_else(|| format!("台帳に無い機体: {hub_id}"))?.clone();
     let t0 = now_ms();
     let (mut rows, mut snaps, mut pages) = (0u64, 0u64, 0usize);
@@ -343,6 +396,9 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
             {
                 return Err(format!("ハブの SSH シェルが cmd のため、写しを取得できません（reason={}）", refusal.token()));
             }
+            if s.targets.is_some() && !current.nodes.iter().any(|n| s.includes(n)) {
+                return Err("利用できる監視対象は0台です".into());
+            }
             let cursor = engine.with_db(|d| d.get_meta("hubCursor"))?.and_then(|v| v.as_i64()).unwrap_or(0);
             // 前回の終わりより 2 分前から（その後に書かれた分の集計を取りこぼさない。置き換えなので重なってよい）
             let since = cursor.saturating_sub(2 * MINUTE).max(0);
@@ -356,10 +412,48 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
                     if e.is_empty() { String::new() } else { format!(": {}", e.lines().last().unwrap_or(e)) }
                 )
             })?;
-            let x: Value = serde_json::from_str(line).map_err(|e| format!("写しを読めない: {e}"))?;
-            let got = engine.with_db(|d| Ok(import(d, &x)))??;
-            // 取り込めた範囲の終わりまでだけ進める（途中までのページで先へ飛ばない）
-            engine.with_db(|d| d.set_meta("hubCursor", &got["next"]))?;
+            let mut x: Value = serde_json::from_str(line).map_err(|e| format!("写しを読めない: {e}"))?;
+            let current = engine.reload_config();
+            if let Some(err) = engine.config_error() {
+                return Err(err);
+            }
+            let got = engine.with_db(|d| {
+                if read_settings(d)? != s {
+                    return Ok(Err("監視設定が変わりました。再取得してください".into()));
+                }
+                let mut snapshot_times = None;
+                if s.targets.is_some() {
+                    let selected = |id: &str| current.node(id).is_some_and(|n| s.includes(n));
+                    for field in ["metrics", "snapshots"] {
+                        if let Some(rows) = x[field].as_array_mut() {
+                            rows.retain(|r| r["node_id"].as_str().is_some_and(selected));
+                        }
+                    }
+                    if let Some(latest) = x["latest"].as_object_mut() {
+                        latest.retain(|k, _| selected(k));
+                    }
+                    let mut times: BTreeMap<String, i64> = d.get_meta("hubSnapshotTimes")?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                    let until = x["at"].as_i64().unwrap_or_default().min(now_ms());
+                    times.retain(|id, at| selected(id) && *at <= until);
+                    for row in x["snapshots"].as_array().into_iter().flatten() {
+                        if let (Some(id), Some(at)) = (row["node_id"].as_str(), row["at"].as_i64())
+                            && (0..=until).contains(&at)
+                        {
+                            times.entry(id.to_owned()).and_modify(|last| *last = (*last).max(at)).or_insert(at);
+                        }
+                    }
+                    x["latest_snapshot"] = json!(times.values().max());
+                    snapshot_times = Some(times);
+                }
+                let result = import(d, &x);
+                if let Ok(page) = &result {
+                    if let Some(times) = snapshot_times {
+                        d.set_meta("hubSnapshotTimes", &json!(times))?;
+                    }
+                    d.set_meta("hubCursor", &page["next"])?;
+                }
+                Ok(result)
+            })??;
             pages += 1;
             rows += got["rows"].as_u64().unwrap_or(0);
             snaps += got["snapshots"].as_u64().unwrap_or(0);
@@ -388,39 +482,56 @@ async fn pull_with(engine: &Engine, runner: &dyn collect::Runner, controlled: bo
             rec["error"] = json!(e);
         }
     }
-    engine.with_db(|d| d.set_meta("hubPull", &rec))?;
+    engine.with_db(|d| {
+        if read_settings(d)? == s {
+            d.set_meta("hubPull", &rec)?;
+        }
+        Ok(())
+    })?;
     if snaps > 0 {
         engine.compute_checks(true, true);
     }
     res.map(|_| rec)
 }
 
-/// 最後の写しが成功していて新しい（ハブの数字・分析結果の新しさはこの中身で見る）
-fn last_pull_ok(db: &Store, now: i64) -> Option<Value> {
-    last_pull_ok_for(db, now, settings(db).hub.is_some())
+#[derive(Clone, Copy)]
+enum HubData {
+    Metrics,
+    Analysis,
 }
 
-fn last_pull_ok_for(db: &Store, now: i64, has_hub: bool) -> Option<Value> {
-    if !has_hub {
-        return None;
+impl HubData {
+    fn fresh(self, p: &Value, now: i64) -> bool {
+        let (flag, timestamp, window) = match self {
+            Self::Metrics => ("fresh", "freshest_minute", HUB_STALE_MS + MINUTE),
+            Self::Analysis => ("snapshot_fresh", "latest_snapshot", HUB_ANALYSIS_STALE_MS),
+        };
+        // Older receipts only recorded the freshness flags and local receipt time.
+        p["ok"] == true
+            && p[flag] == true
+            && p["at"].as_i64().is_some_and(|at| recent(at, now, HUB_STALE_MS))
+            && p.get("hub_at").is_none_or(|v| v.as_i64().is_some_and(|at| at <= now))
+            && p.get(timestamp)
+                .is_none_or(|v| v.as_i64().is_some_and(|at| recent(at, now, window) && p["hub_at"].as_i64().is_none_or(|hub_at| recent(at, hub_at, window))))
     }
-    let p = db.get_meta("hubPull").ok().flatten()?;
-    (p.get("ok").and_then(Value::as_bool) == Some(true) && p.get("at").and_then(Value::as_i64).is_some_and(|at| now - at <= HUB_STALE_MS)).then_some(p)
+
+    fn is_fresh_in(self, db: &Store, now: i64, has_hub: bool) -> bool {
+        has_hub && db.get_meta("hubPull").ok().flatten().is_some_and(|p| self.fresh(&p, now))
+    }
 }
 
-/// ハブを写していて、ハブの数字（1 分ごとの集計）が新しい（自分で集めなくてよい）
 pub fn hub_fresh(db: &Store, now: i64) -> bool {
-    last_pull_ok(db, now).is_some_and(|p| p.get("fresh").and_then(Value::as_bool) == Some(true))
+    HubData::Metrics.is_fresh_in(db, now, settings(db).hub.is_some())
 }
 
-/// ハブを写していて、ハブの分析結果が新しい（自分で分析しなくてよい）。数字が新しくても分析が止まっていれば false
 pub fn hub_analysis_fresh(db: &Store, now: i64) -> bool {
-    last_pull_ok(db, now).is_some_and(|p| p.get("snapshot_fresh").and_then(Value::as_bool) == Some(true))
+    HubData::Analysis.is_fresh_in(db, now, settings(db).hub.is_some())
 }
 
 /// このアプリで集めるか（常時監視が入っていて、写しているハブが新しくないとき）
 pub fn should_collect(db: &Store, now: i64) -> bool {
-    settings(db).enabled && !hub_fresh(db, now)
+    let s = settings(db);
+    s.enabled && s.has_targets() && !hub_fresh(db, now)
 }
 
 // ---------------------------------------------------------------------------
@@ -438,8 +549,8 @@ pub const AGENT_PUSH_EVERY_MS: i64 = 60 * MINUTE;
 
 fn collection_decision(db: &Store, now: i64) -> rusqlite::Result<(Settings, bool)> {
     let s = read_settings(db)?;
-    let fresh = last_pull_ok_for(db, now, s.hub.is_some()).is_some_and(|p| p.get("fresh").and_then(Value::as_bool) == Some(true));
-    let collect = s.enabled && !fresh;
+    let fresh = HubData::Metrics.is_fresh_in(db, now, s.hub.is_some());
+    let collect = s.enabled && s.has_targets() && !fresh;
     Ok((s, collect))
 }
 
@@ -631,11 +742,7 @@ fn controlled_inputs_retaining(engine: &Engine, live: Option<&Live>) -> Result<(
     {
         return Err("監視設定を読み出せません".into());
     }
-    let v = saved.unwrap_or(Value::Null);
-    let settings = Settings {
-        enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(false),
-        hub: v.get("hub").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string),
-    };
+    let settings = decode_settings(saved.unwrap_or(Value::Null)).map_err(|e| format!("監視設定を読み出せません: {e}"))?;
     if let Some(id) = &settings.hub {
         let node = cfg.node(id).ok_or("設定されたハブが台帳にありません")?;
         if let Some(error) = node.refusal() {
@@ -716,9 +823,8 @@ pub(crate) fn controlled_collect(engine: &Engine, settings: &Settings, now: i64)
     // The validated settings are the policy input; never reread permissive defaults.
     engine.with_db(|d| {
         let pull = d.get_meta_checked("hubPull")?;
-        let fresh = settings.hub.is_some()
-            && pull.is_some_and(|p| p["ok"] == true && p["at"].as_i64().is_some_and(|at| now - at <= HUB_STALE_MS) && p["fresh"] == true);
-        Ok(settings.enabled && !fresh)
+        let fresh = settings.hub.is_some() && pull.is_some_and(|p| HubData::Metrics.fresh(&p, now));
+        Ok(settings.enabled && settings.has_targets() && !fresh)
     })
 }
 
@@ -859,6 +965,10 @@ async fn run_loop(
                 }
             }
         }
+        if s.targets.is_some() && !cfg.nodes.iter().any(|n| s.includes(n)) {
+            collect = false;
+            policy = Policy::Disabled;
+        }
         if let (Some(updates), Some(control)) = (&updates, &control)
             && updates.busy()
         {
@@ -899,6 +1009,10 @@ async fn run_loop(
             record_policy(&journal, &mut previous_policy, policy);
         }
         live.retain_active(&cfg.nodes);
+        let deselected: Vec<_> = live.active().into_iter().filter(|id| !cfg.node(id).is_some_and(|n| s.includes(n))).collect();
+        if !deselected.is_empty() {
+            live.release_owned(crate::live::Owner::Monitor, &deselected, crate::live::Stop::User);
+        }
         if control.is_some() && !collect {
             release();
         }
@@ -907,14 +1021,14 @@ async fn run_loop(
             let targets: Vec<Node> = cfg
                 .nodes
                 .iter()
-                .filter(|n| n.is_active() && (n.is_mac() || n.is_windows()))
+                .filter(|n| s.includes(n))
                 .filter(|n| {
                     let down = live.brief(&n.id).is_some_and(|b| b["state"] == "stopped" && b["reason"] == "disconnected");
                     disconnected_ready(&n.id, down, now, &mut retry_at, &journal)
                 })
                 .cloned()
                 .collect();
-            let r = if control.is_some() { live.start_owned(crate::live::Owner::Monitor, &targets, &[]) } else { live.start(&targets, &[]) };
+            let r = live.start_owned(crate::live::Owner::Monitor, &targets, &[]);
             // 上限で断られた機体（アプリを開いたあとで台帳に足したなど）は黙って欠かさず知らせる。画面にも注意として出る
             let refused: Vec<&Value> = r["refused"].as_array().into_iter().flatten().filter(|x| x["reason"] == "limit").map(|x| &x["id"]).collect();
             if !refused.is_empty() {
@@ -922,7 +1036,7 @@ async fn run_loop(
             }
             // サンプラーの版が古い・無い Windows の機体へ同梱の物を送り、入れ替わったらつなぎ直す（1 機体 1 時間に 1 回まで）
             if let Some(bytes) = &agent {
-                for n in cfg.nodes.iter().filter(|n| crate::helpers::agent_outdated(n, live.brief(&n.id).as_ref())) {
+                for n in cfg.nodes.iter().filter(|n| s.includes(n) && crate::helpers::agent_outdated(n, live.brief(&n.id).as_ref())) {
                     if pushed_at.get(&n.id).is_some_and(|t| now - t < AGENT_PUSH_EVERY_MS) {
                         continue;
                     }
@@ -939,10 +1053,10 @@ async fn run_loop(
             }
         }
         // ハブの数字を写しているあいだは、手元のライブの点で同じ分を上書きしない
-        if collect || s.hub.is_none() {
+        if !unknown && (collect || s.hub.is_none()) {
             let until_min = now.div_euclid(MINUTE) * MINUTE;
             let mut rows = Vec::new();
-            for n in &cfg.nodes {
+            for n in cfg.nodes.iter().filter(|n| s.includes(n)) {
                 let from = minute_from(&n.id, &rolled, &mut pending_from, until_min);
                 if from >= until_min {
                     continue;
@@ -976,14 +1090,23 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
         Ok((settings(d), d.metrics(None, since - 6 * MINUTE, i64::MAX)?, d.get_meta("hubPull")?.unwrap_or(Value::Null), should_collect(d, now)))
     })?;
     let lasts: HashMap<String, Value> = engine.last()?.into_iter().filter_map(|r| Some((r.get("node_id")?.as_str()?.to_string(), r))).collect();
-    let mut by_node: HashMap<&str, Vec<MinuteRow>> = HashMap::new();
-    for r in &rows {
-        by_node.entry(r.node_id.as_str()).or_default().push(r.clone());
+    let mut by_node: HashMap<_, Vec<MinuteRow>> = cfg.nodes.iter().map(|n| (n.id.as_str(), Vec::new())).collect();
+    for row in rows {
+        if let Some(group) = by_node.get_mut(row.node_id.as_str()) {
+            group.push(row);
+        }
     }
+    let eligible = cfg.nodes.iter().filter(|node| s.includes(node)).count();
+    let selected = s.targets.as_ref().map(BTreeSet::len);
+    let collecting = collecting && (selected.is_none() || eligible != 0);
+    let configured: BTreeSet<_> = cfg.nodes.iter().map(|n| n.id.as_str()).collect();
+    let removed = s.targets.iter().flatten().filter(|id| !configured.contains(id.as_str())).count();
+    let scope = json!({"selected":selected,"eligible":eligible,"removed":removed,"inactive":selected.map_or(0,|n|n-eligible-removed)});
     let monitoring = s.enabled || s.hub.is_some();
     let mut nodes = Vec::new();
     for n in &cfg.nodes {
-        let rs = by_node.remove(n.id.as_str()).unwrap_or_default();
+        let stored = by_node.remove(n.id.as_str()).unwrap_or_default();
+        let (rs, future) = stored.split_at(stored.partition_point(|r| r.minute <= now));
         // 所見は画面の「機体」と同じく、保存した分析結果から作り直したもの（題名・根拠・スコアつき）
         let r = lasts.get(n.id.as_str());
         let findings: Vec<Value> = r.and_then(|r| r.get("findings")).and_then(Value::as_array).cloned().unwrap_or_default();
@@ -1004,7 +1127,7 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
             })
         });
         let brief = live.and_then(|l| l.brief(&n.id));
-        let mut al = alerts(&rs, now, monitoring && (collecting || s.hub.is_some()));
+        let mut al = alerts(rs, now, s.includes(n) && monitoring && (collecting || s.hub.is_some()));
         if brief.as_ref().is_some_and(|b| b["reason"] == "limit") {
             let limit = live.map_or(0, |l| l.opts().max_streams);
             al.push(json!({ "id": "limit", "severity": "warn", "title": "同時に流せる台数の上限で集めていない", "detail": format!("上限 {limit} 台。アプリを開き直すと台帳の台数まで広がる") }));
@@ -1013,10 +1136,10 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
             al.push(json!({ "id": format!("finding:{}", f.get("id").and_then(Value::as_str).unwrap_or("")), "severity": "critical", "title": f.get("title"), "detail": f.get("detail") }));
         }
         let now_point = rs.last().map(|r| json!({ "minute": r.minute, "v": r.v, "src": r.src }));
-        let in_range: Vec<MinuteRow> = rs.iter().filter(|r| r.minute >= since).cloned().collect();
+        let in_range = &rs[rs.partition_point(|r| r.minute < since)..];
         nodes.push(json!({
             "id": n.id, "os": n.os, "local": n.local, "shared": n.shared,
-            "live": brief, "latest": now_point, "series": series(&in_range, since, now, 60),
+            "live": brief, "latest": now_point, "future_minute":future.last().map(|r| r.minute), "series": series(in_range, since, now, 60),
             "last": last, "alerts": al,
         }));
     }
@@ -1026,7 +1149,7 @@ pub fn dashboard(engine: &Engine, live: Option<&Live>, minutes: i64) -> Result<V
         "auto_update": auto_update.as_ref().and_then(|u| u.get("auto")).and_then(Value::as_bool).unwrap_or(true),
     });
     Ok(json!({
-        "at": now, "minutes": minutes, "monitor": s.json(), "collecting": collecting, "hub_pull": pull, "app": app,
+        "at": now, "minutes": minutes, "monitor": s.json(),"monitor_scope":scope, "collecting": collecting, "hub_pull": pull, "app": app,
         "local_host": crate::nodes::local_host(), "schedule": engine.schedule(), "nodes": nodes,
         "journal": engine.monitor_journal_health(),
     }))
@@ -1229,6 +1352,27 @@ mod tests {
     }
 
     #[test]
+    fn import_freshness_rejects_future_observations_and_hub_clock() {
+        let db = Store::open_in_memory().unwrap();
+        let now = now_ms() - 1000;
+        let check = |hub_at, minute, analysis| import(&db, &json!({"v":1,"at":hub_at,"latest":{"a":minute},"latest_snapshot":analysis})).unwrap();
+        let future = check(now, now + 1, now + 1);
+        assert_eq!(future["fresh"], false);
+        assert_eq!(future["snapshot_fresh"], false);
+        let valid = check(now, now, now);
+        assert_eq!(valid["fresh"], true);
+        assert_eq!(valid["snapshot_fresh"], true);
+        for hub_at in [now + 60_000, i64::MAX] {
+            let invalid = check(hub_at, hub_at, hub_at);
+            assert_eq!(invalid["fresh"], false);
+            assert_eq!(invalid["snapshot_fresh"], false);
+        }
+        assert!(!recent(i64::MIN, i64::MAX, HUB_STALE_MS));
+        assert!(recent(now - HUB_STALE_MS - MINUTE, now, HUB_STALE_MS + MINUTE));
+        assert!(!recent(now - HUB_STALE_MS - MINUTE - 1, now, HUB_STALE_MS + MINUTE));
+    }
+
+    #[test]
     fn export_import_round_trip_keeps_newer_snapshots() {
         let hub = Store::open_in_memory().unwrap();
         let now = now_ms();
@@ -1271,7 +1415,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings(&db), Settings::default());
-        assert_eq!(set_settings(&db, &cfg, &json!({"enabled": true, "hub": "mac"})).unwrap(), Settings { enabled: true, hub: Some("mac".into()) });
+        assert_eq!(
+            set_settings(&db, &cfg, &json!({"enabled": true, "hub": "mac"})).unwrap(),
+            Settings { enabled: true, hub: Some("mac".into()), targets: None }
+        );
         assert!(set_settings(&db, &cfg, &json!({"hub": "me"})).is_err(), "自分はハブにしない");
         assert!(set_settings(&db, &cfg, &json!({"hub": "nope"})).is_err());
         assert!(set_settings(&db, &cfg, &json!({"hub": "pi"})).is_err());

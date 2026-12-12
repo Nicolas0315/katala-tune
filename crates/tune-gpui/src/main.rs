@@ -4,44 +4,44 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod browser;
+pub(crate) mod browser;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod collection;
+pub(crate) mod collection;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod dashboard;
+pub(crate) mod dashboard;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod gate;
+pub(crate) mod gate;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod input;
+pub(crate) mod input;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod instance;
+pub(crate) mod instance;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod maintenance;
+pub(crate) mod maintenance;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod model;
+pub(crate) mod model;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod monitor_host;
+pub(crate) mod monitor_host;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod native;
+pub(crate) mod native;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod native_host;
+pub(crate) mod native_host;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod network;
+pub(crate) mod network;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod os;
+pub(crate) mod os;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod panels;
+pub(crate) mod panels;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod resident;
+pub(crate) mod resident;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod review;
-mod startup;
+pub(crate) mod review;
+pub(crate) mod startup;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod text;
+pub(crate) mod text;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-mod tray;
+pub(crate) mod tray;
 
-fn main() {
+pub(crate) fn run_app() {
     #[cfg(any(target_os = "macos", windows))]
     tune_agent::run_local_sample_mode();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -114,4 +114,8 @@ fn main() {
             options.shutdown_check,
         ));
     }
+}
+
+fn main() {
+    run_app();
 }

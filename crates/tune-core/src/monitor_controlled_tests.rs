@@ -137,6 +137,41 @@ fn hub(engine: &Engine) {
     engine.with_db(|d| d.set_meta("monitor", &json!({"enabled":true,"hub":"a"}))).unwrap();
 }
 #[tokio::test]
+async fn future_receipts_do_not_suppress_either_monitor_or_supply_dashboard_values() {
+    let (engine, _live, dir) = fixture();
+    hub(&engine);
+    let now = now_ms();
+    let settings = Settings { enabled: true, hub: Some("a".into()), targets: None };
+    for (offset, collect) in [(1, true), (0, false), (-HUB_STALE_MS, false), (-HUB_STALE_MS - 1, true)] {
+        engine.with_db(|d| d.set_meta("hubPull", &json!({"ok":true,"at":now+offset,"fresh":true,"snapshot_fresh":true}))).unwrap();
+        assert_eq!(engine.with_db(|d| Ok(should_collect(d, now))).unwrap(), collect);
+        assert_eq!(engine.with_db(|d| Ok(hub_analysis_fresh(d, now))).unwrap(), !collect);
+        assert_eq!(controlled_collect(&engine, &settings, now).unwrap(), collect);
+    }
+    for key in ["hub_at", "freshest_minute"] {
+        let mut receipt = json!({"ok":true,"at":now,"fresh":true});
+        receipt[key] = json!(now + 1);
+        engine.with_db(|d| d.set_meta("hubPull", &receipt)).unwrap();
+        assert!(engine.with_db(|d| Ok(should_collect(d, now))).unwrap());
+        assert!(controlled_collect(&engine, &settings, now).unwrap());
+    }
+    let row = |minute, cpu| MinuteRow { node_id: "a".into(), minute, n: 1, v: json!({"cpu":[cpu,cpu]}), src: None };
+    let future = now + 60_000;
+    engine.with_db(|d| d.add_metrics(&[row(future, 99)])).unwrap();
+    let only_future = dashboard(&engine, None, 60).unwrap();
+    assert!(only_future["nodes"][0]["latest"].is_null());
+    assert_eq!(only_future["nodes"][0]["future_minute"], future);
+    engine.with_db(|d| d.add_metrics(&[row(now - 1000, 12)])).unwrap();
+    let report = dashboard(&engine, None, 60).unwrap();
+    assert_eq!(report["nodes"][0]["latest"]["v"]["cpu"], json!([12, 12]));
+    assert_eq!(report["nodes"][0]["future_minute"], future);
+    assert!(report["nodes"][0]["series"]["cpu"].as_array().unwrap().iter().all(|v| v.as_f64() != Some(99.0)));
+    assert_eq!(engine.with_db(|d| d.metrics(None, 0, i64::MAX)).unwrap().len(), 2);
+    drop(engine);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn controlled_fresh_hub_does_not_start_local_then_stale_and_db_error_transition() {
     let (engine, live, dir) = fixture();
     hub(&engine);
@@ -1204,5 +1239,82 @@ async fn controlled_update_preflight_rechecks_admission_and_claim_without_placin
     live.shutdown(Duration::from_secs(1)).await;
     assert!(engine.finish_monitor_journal(Duration::from_secs(1)).await);
     drop((updates, live, engine));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn selected_history_targets_preserve_empty_excluded_removed_and_ui_ownership() {
+    let (engine, live, dir) = fixture();
+    let cfg = engine.config();
+    let save = |patch: Value| engine.with_db(|d| Ok(set_settings(d, &cfg, &patch))).unwrap().unwrap();
+    assert_eq!(controlled_inputs(&engine).unwrap().1.targets, None);
+    let s = save(json!({"targets":["a"]}));
+    assert!(s.includes(cfg.node("a").unwrap()));
+    assert!(!s.includes(cfg.node("failed").unwrap()));
+    let (tx, _rx, stx, mut status) = channels(RunMode::Run);
+    live.start_owned(Owner::Ui, &cfg.nodes[..1], &[]);
+    let worker = tokio::spawn(run_controlled(engine.clone(), live.clone(), |_| {}, tx.clone(), stx, None));
+    phase(&mut status, RunPhase::Running).await;
+    assert!(live.heartbeat_owned(Owner::Monitor, "a"));
+    assert!(live.brief("failed").is_none());
+    save(json!({"targets":[]}));
+    tx.send_modify(|r| r.start_seq += 1);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while live.heartbeat_owned(Owner::Monitor, "a") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(live.heartbeat_owned(Owner::Ui, "a"));
+    assert_eq!(dashboard(&engine, None, 60).unwrap()["monitor_scope"], json!({"selected":0,"eligible":0,"inactive":0,"removed":0}));
+    tx.send_modify(|r| r.mode = RunMode::Exit);
+    worker.await.unwrap();
+    save(json!({"targets":["failed","a"]}));
+    std::fs::write(dir.join("nodes.json"), r#"{"nodes":[{"id":"a","os":"macos","status":"paused"},{"id":"new","os":"macos"}]}"#).unwrap();
+    let (changed, s) = controlled_inputs(&engine).unwrap();
+    assert!(changed.nodes.iter().all(|n| !s.includes(n)));
+    assert_eq!(dashboard(&engine, None, 60).unwrap()["monitor_scope"], json!({"selected":2,"eligible":0,"inactive":1,"removed":1}));
+    assert!(engine.with_db(|d| Ok(set_settings(d, &changed, &json!({"targets":["never-registered"]})))).unwrap().is_err());
+    engine.with_db(|d| d.set_meta("monitor", &json!({"enabled":true,"targets":"invalid"}))).unwrap();
+    assert!(controlled_inputs(&engine).is_err());
+    assert!(engine.with_db(read_settings).is_err());
+    assert!(engine.with_db(|d| Ok(set_settings(d, &changed, &json!({"targets":[]})))).unwrap().is_ok());
+    assert_eq!(controlled_inputs(&engine).unwrap().1.targets, Some(BTreeSet::new()));
+    live.release_owned(Owner::Ui, &live.active(), Stop::User);
+    live.shutdown(Duration::from_secs(1)).await;
+    assert!(engine.finish_monitor_journal(Duration::from_secs(1)).await);
+    drop((live, engine));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn selected_hub_snapshots_stay_fresh_across_empty_incremental_pages() {
+    struct Page(Value);
+    impl collect::Runner for Page {
+        fn run<'a>(&'a self, _: &'a str, _: &'a [String], _: Option<&'a [u8]>, _: Duration) -> collect::RunFuture<'a> {
+            Box::pin(async move { collect::RunResult { code: Some(0), err: String::new(), out: self.0.to_string() } })
+        }
+    }
+    let (engine, live, dir) = fixture();
+    let cfg = engine.config();
+    engine.with_db(|d| Ok(set_settings(d, &cfg, &json!({"hub":"a","targets":["a"]})))).unwrap().unwrap();
+    let at = now_ms();
+    let mut page = json!({"v":1,"host":"hub","at":at,"next":at,"more":false,"latest_snapshot":at,"snapshots":[
+        {"node_id":"a","at":at-MINUTE}, {"node_id":"failed","at":at}
+    ]});
+    let first = pull_with(&engine, &Page(page.clone()), true).await.unwrap();
+    assert_eq!(first["latest_snapshot"], at - MINUTE);
+    page["snapshots"] = json!([]);
+    let next = pull_with(&engine, &Page(page.clone()), true).await.unwrap();
+    assert_eq!(next["latest_snapshot"], at - MINUTE);
+    assert_eq!(next["snapshot_fresh"], true);
+    engine.with_db(|d| Ok(set_settings(d, &cfg, &json!({"targets":["failed"]})))).unwrap().unwrap();
+    let different = pull_with(&engine, &Page(page), true).await.unwrap();
+    assert!(different["latest_snapshot"].is_null());
+    assert_eq!(different["snapshot_fresh"], false);
+    live.shutdown(Duration::from_secs(1)).await;
+    engine.finish_monitor_journal(Duration::from_secs(1)).await;
+    drop((live, engine));
     std::fs::remove_dir_all(dir).unwrap();
 }

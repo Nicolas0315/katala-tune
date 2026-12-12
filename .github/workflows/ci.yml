@@ -123,6 +123,11 @@ jobs:
       # assertion must run in its own process after the shared unit-test suite.
       - name: Passive GPUI host collection admission
         run: cargo gpui test --locked -p tune-gpui --bin katala-tune-gpui monitor_host::admission_tests::passive_host_does_not_reserve_collection -- --exact --ignored --nocapture
+      - name: GPUI E2E runner and reported executable
+        run: cargo test --locked -p gpui-cargo --features e2e
+      - name: GPUI macOS package staging and signature
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p gpui-cargo --features macos-package
       - name: Native sampler filesystem regressions
         if: runner.os != 'Linux'
         run: cargo test --locked -p tune-core --lib helpers::native_install -- --nocapture

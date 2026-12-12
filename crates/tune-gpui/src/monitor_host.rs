@@ -162,6 +162,27 @@ pub struct ScheduleStatus {
     pub last_completed: Option<i64>,
     pub error: Option<String>,
 }
+/// E2E supplies a private existing file to the test executable and its contender children.
+#[cfg(test)]
+fn test_collection_owner() -> Result<(), tune_core::gui_collection::AdmissionError> {
+    use std::fs::{File, TryLockError};
+    use tune_core::gui_collection::AdmissionError;
+    let Some(path) = std::env::var_os("TUNE_TEST_COLLECTION_LOCK") else {
+        return ensure_gui_collection_owner();
+    };
+    static CLAIM: Mutex<Option<File>> = Mutex::new(None);
+    let mut claim = CLAIM.lock().map_err(|_| AdmissionError::Unavailable)?;
+    if claim.is_none() {
+        let file = File::options().read(true).write(true).open(path).map_err(|_| AdmissionError::Unavailable)?;
+        file.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => AdmissionError::Busy,
+            TryLockError::Error(_) => AdmissionError::Unavailable,
+        })?;
+        *claim = Some(file);
+    }
+    Ok(())
+}
+
 impl MonitorHost {
     pub fn new(engine: Arc<Engine>, live: Arc<Live>, rt: Handle, dirty: Arc<AtomicBool>) -> Self {
         let (request, _) = watch::channel(RunRequest { mode: RunMode::Paused, pull_seq: 0, start_seq: 0 });
@@ -175,7 +196,7 @@ impl MonitorHost {
             live,
             remote_updates: None,
             #[cfg(test)]
-            collection_owner: None,
+            collection_owner: std::env::var_os("TUNE_TEST_COLLECTION_LOCK").map(|_| Arc::new(test_collection_owner) as _),
             rt,
             dirty,
             request,
@@ -356,8 +377,12 @@ impl MonitorHost {
             )));
         }
     }
+    #[cfg(test)]
     pub fn start_monitor_from_ui(&self, gate: &crate::gate::Gate) -> Result<(), String> {
-        self.start_monitor_admitted(Some(gate))
+        self.start_monitor_admitted(Some(gate), None)
+    }
+    pub fn start_monitor_for_targets_from_ui(&self, gate: &crate::gate::Gate, expected: Option<&Value>) -> Result<(), String> {
+        self.start_monitor_admitted(Some(gate), expected)
     }
     pub fn request_pull_from_ui(&self, gate: &crate::gate::Gate) -> Result<(), String> {
         self.request_pull_admitted(Some(gate))
@@ -368,12 +393,18 @@ impl MonitorHost {
     // Preserve app-owned callers; per-window UI uses the gated entry point.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn start_monitor(&self) -> Result<(), String> {
-        self.start_monitor_admitted(None)
+        self.start_monitor_admitted(None, None)
     }
-    fn start_monitor_admitted(&self, gate: Option<&crate::gate::Gate>) -> Result<(), String> {
+    fn start_monitor_admitted(&self, gate: Option<&crate::gate::Gate>, expected: Option<&Value>) -> Result<(), String> {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::collection_allowed(&state)?;
-        let (_, settings) = self.inputs(&state)?;
+        let (cfg, settings) = self.inputs(&state)?;
+        if expected.is_some_and(|ids| ids != &settings.json()["targets"]) {
+            return Err("表示中の監視対象と保存値が一致しません。設定を確認してください".into());
+        }
+        if settings.targets.is_some() && !cfg.nodes.iter().any(|n| settings.includes(n)) {
+            return Err("利用できる監視対象は0台です。対象を選んで保存してください".into());
+        }
         if !settings.enabled && settings.hub.is_none() {
             self.request.send_modify(|r| {
                 self.revoke_pending_update();
@@ -436,12 +467,18 @@ impl MonitorHost {
         if state.exiting {
             return Err("アプリを終了しています".into());
         }
+        if patch.get("targets").is_some() && self.request.borrow().mode == RunMode::Run {
+            return Err("監視対象は監視を停止してから保存してください".into());
+        }
         let cfg = self.engine.reload_config();
         if let Some(error) = self.engine.config_error() {
             self.fail();
             return Err(error);
         }
         let result = self.engine.with_db(|d| {
+            if patch.get("targets").is_some() {
+                return Ok(monitor::set_settings(d, &cfg, &patch));
+            }
             let mut next = monitor::read_settings(d)?.json();
             for key in ["enabled", "hub"] {
                 if let Some(value) = patch.get(key) {
@@ -1033,6 +1070,8 @@ mod tests {
 #[cfg(test)]
 #[path = "shutdown_tests.rs"]
 mod shutdown_tests;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use shutdown_tests::with_fake_owner as shutdown_fixture_owner;
 
 #[cfg(test)]
 #[path = "schedule_tests.rs"]

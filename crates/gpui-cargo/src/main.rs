@@ -1,38 +1,33 @@
 //! Cargo entry point for developing the native preview with either Xcode or Command Line Tools.
+use gpui_cargo::{cargo_command, runtime_shaders};
 use std::{
-    env,
-    ffi::OsString,
-    io,
-    process::{self, Command, Stdio},
+    env, io,
+    path::Path,
+    process::{self, Command},
 };
-
-fn needs_runtime_shaders(macos: bool, available: impl Fn(&str) -> bool) -> bool {
-    macos && (!available("metal") || !available("metallib"))
-}
-
-fn cargo_command(cargo: OsString, command: OsString, args: impl IntoIterator<Item = OsString>, runtime_shaders: bool) -> Command {
-    let mut child = Command::new(cargo);
-    child.arg(command);
-    if runtime_shaders {
-        child.args(["--features", "gpui/runtime_shaders"]);
-    }
-    child.args(args);
-    child
-}
 
 fn run() -> io::Result<i32> {
     let mut args = env::args_os().skip(1);
     let command = args.next().ok_or_else(|| io::Error::other("expected a Cargo subcommand"))?;
-    let runtime_shaders = needs_runtime_shaders(cfg!(target_os = "macos"), |tool| {
-        Command::new("xcrun")
-            .args(["--sdk", "macosx", "--find", tool])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    });
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    Ok(cargo_command(cargo, command, args, runtime_shaders).status()?.code().unwrap_or(1))
+    if command == "package-macos" || command == "e2e" {
+        if command == "package-macos" && !cfg!(target_os = "macos") {
+            return Err(io::Error::other("macOS is required to package the GPUI .app"));
+        }
+        if args.next().is_some() {
+            return Err(io::Error::other(format!("{} does not take arguments", command.to_string_lossy())));
+        }
+        let (feature, bin) = if command == "e2e" { ("e2e", "gpui-e2e") } else { ("macos-package", "gpui-package-macos") };
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        return Ok(Command::new(cargo)
+            .args(["run", "--quiet", "--locked", "--manifest-path"])
+            .arg(manifest)
+            .args(["--features", feature, "--bin", bin])
+            .status()?
+            .code()
+            .unwrap_or(1));
+    }
+    Ok(cargo_command(cargo, command, args, runtime_shaders()).status()?.code().unwrap_or(1))
 }
 
 fn main() {
@@ -40,36 +35,4 @@ fn main() {
         eprintln!("cargo gpui: {error}");
         1
     }));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_macs_missing_a_metal_tool_use_runtime_shaders() {
-        assert!(!needs_runtime_shaders(false, |_| panic!("unexpected probe")));
-        for (metal, metallib) in [(true, true), (false, true), (true, false), (false, false)] {
-            let available = |tool: &str| match tool {
-                "metal" => metal,
-                "metallib" => metallib,
-                _ => panic!("unexpected Metal tool"),
-            };
-            assert_eq!(needs_runtime_shaders(true, available), !(metal && metallib));
-        }
-    }
-
-    #[test]
-    fn forwards_arguments_without_shell_parsing_and_preserves_the_separator() {
-        let args = ["-p", "tune-gpui", "--", "--data", "台帳 folder", "-D", "warnings"];
-        for runtime in [false, true] {
-            let cmd = cargo_command("cargo".into(), "run".into(), args.map(Into::into), runtime);
-            let mut expected = vec!["run"];
-            if runtime {
-                expected.extend(["--features", "gpui/runtime_shaders"]);
-            }
-            expected.extend(args);
-            assert!(cmd.get_args().eq(expected));
-        }
-    }
 }

@@ -2716,6 +2716,10 @@ dependencies = [
 [[package]]
 name = "gpui-cargo"
 version = "0.7.0-rc.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "gpui-macros"
@@ -8119,6 +8123,7 @@ dependencies = [
 name = "tune-windows-metrics"
 version = "0.7.0-rc.1"
 dependencies = [
+ "chrono",
  "serde",
  "serde_json",
  "windows 0.61.3",
