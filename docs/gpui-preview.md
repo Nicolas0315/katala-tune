@@ -17,6 +17,8 @@ cargo run -p tune-gpui --release --locked
 cargo run -p tune-gpui --release --locked -- --config /path/to/ledger.json --data /path/to/preview-data
 ```
 
+開発時は `npm run gpui:dev` で起動する。画面を指定する例は `npm run gpui:dev -- --open dashboard`。macOS で Command Line Tools のみを使い、Metal のコンパイラが見つからない場合は GPUI の `runtime_shaders` 機能で起動時にシェーダーをコンパイルする。`npm run check`、`scripts/e2e-gpui.sh`、Finder 用のアプリを作る `npm run gpui:package:mac` も同じ条件でビルドする。
+
 実行ファイルは`katala-tune-gpui`。Tauri版の`katala-tune`を上書きしない。既定のDBは通常のdataディレクトリの`gpui-preview`配下に分ける。`--data`で指定したDBは初期化・移行・分析保存の対象となるため、既存版と同時に同じDBを使わない。
 
 新版の`Engine::open`は、解決済みdata内の`.katala-tune-engine.lock`を非待機で排他取得してから台帳生成・DB初期化・旧ログ取り込みへ進む。同じdataでは実行ファイルやconfigが違っても二つ目のEngineを拒否し、別dataは共存できる。ガードはSQLiteのStoreに保持するため、Engineを閉じてもDBのArcが残る間は所有を返さない。正常・異常終了後のlockファイルは残し、存在だけでは使用中と判定しない。busy、I/O失敗、不安全なDB・lockパスは区別して返し、自動再試行はしない。
