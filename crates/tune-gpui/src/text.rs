@@ -48,10 +48,16 @@ impl Buffer {
     /// selection relative to the replacement, in UTF-16 units (the OS contract).
     pub fn replace(&mut self, range: Option<Range<usize>>, text: &str, mark: Option<Option<Range<usize>>>) {
         let range = range.map(|r| self.utf16_range(r)).or_else(|| self.marked.clone()).unwrap_or_else(|| self.selection());
-        let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-        self.content.replace_range(range.clone(), &text);
+        let sanitized: String;
+        let text = if text.chars().any(char::is_control) {
+            sanitized = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            &sanitized
+        } else {
+            text
+        };
+        self.content.replace_range(range.clone(), text);
         self.marked = mark.as_ref().filter(|_| !text.is_empty()).map(|_| range.start..range.start + text.len());
-        let selection = mark.flatten().map(|r| utf8_range(&text, r));
+        let selection = mark.flatten().map(|r| utf8_range(text, r));
         (self.anchor, self.cursor) = selection.map_or((range.start + text.len(), range.start + text.len()), |r| (range.start + r.start, range.start + r.end));
     }
     pub fn move_left(&mut self, extend: bool) {

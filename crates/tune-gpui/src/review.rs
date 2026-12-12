@@ -583,6 +583,7 @@ pub fn panel(source: &Source, doc: &Document) -> Panel {
             detail: lines.join("\n"),
             badge: if warnings > 0 { format!("警告 {warnings}") } else { "申告のみ".into() },
             tone: if warnings > 0 { Tone::Warning } else { Tone::Normal },
+            agent: None,
             undo: None,
         });
     }
@@ -614,10 +615,13 @@ pub fn panel(source: &Source, doc: &Document) -> Panel {
             detail: lines.join("\n"),
             badge: if flagged { "要確認".into() } else { "申告のみ".into() },
             tone: if flagged { Tone::Warning } else { Tone::Normal },
+            agent: None,
             undo: None,
         });
     } else {
-        p.rows.push(Row { title: "対象範囲".into(), detail: "対象範囲未記載".into(), badge: "未記載".into(), tone: Tone::Muted, undo: None });
+        p.rows.push(Row {
+            title: "対象範囲".into(), detail: "対象範囲未記載".into(), badge: "未記載".into(), tone: Tone::Muted, agent: None, undo: None
+        });
     }
     p.note = "task-completion.v1 の申告の一時表示です。ここでは検証・受入・完了を判定せず、外部参照の取得も保存もしません。\
               操作者の確認事項: 依頼内容への合致、結果の実演、利用者・費用・権限・データへの影響、未確認事項、戻し方、PR head SHA と台帳の revision の一致。"

@@ -9,6 +9,7 @@ pub struct Options {
     pub hidden: bool,
     pub open: Option<String>,
     pub live_id: Option<String>,
+    pub hello_peer: Option<String>,
     pub logs: bool,
     /// --selftest 用: 確認欄を出して「やめる」で終える（何も実行しない）
     pub confirm_demo: bool,
@@ -54,6 +55,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     let (mut config, mut data, mut selftest) = (None, None, false);
     let (mut open, mut live_id, mut logs, mut confirm_demo) = (None, None, false, false);
     let (mut resident, mut hidden) = (false, false);
+    let mut hello_peer = None;
     let mut review: Option<PathBuf> = None;
     let mut shutdown_check = None;
     let mut args = values.into_iter();
@@ -74,14 +76,18 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
             }
             Some("--logs") if !logs => logs = true,
             Some("--confirm-demo") if !confirm_demo => confirm_demo = true,
-            Some("--open" | "--live") => {
+            Some("--open" | "--live" | "--link-hello") => {
                 let name = arg.to_str().unwrap();
                 let value = args
                     .next()
                     .and_then(|v| v.into_string().ok())
                     .filter(|v| !v.is_empty() && !v.starts_with('-'))
                     .ok_or_else(|| format!("{name} requires a target"))?;
-                let target = if name == "--open" { &mut open } else { &mut live_id };
+                let target = match name {
+                    "--open" => &mut open,
+                    "--link-hello" => &mut hello_peer,
+                    _ => &mut live_id,
+                };
                 if target.replace(value).is_some() {
                     return Err(format!("duplicate option: {name}"));
                 }
@@ -115,6 +121,9 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
     if selftest && (config.is_none() || data.is_none()) {
         return Err("--selftest requires --config and --data".into());
     }
+    if hello_peer.is_some() && !selftest {
+        return Err("--link-hello requires --selftest".into());
+    }
     if shutdown_check.is_some() && !selftest {
         return Err("--shutdown-check requires --selftest with explicit --config and --data".into());
     }
@@ -130,6 +139,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Option<Opt
         hidden,
         open,
         live_id,
+        hello_peer,
         logs,
         confirm_demo,
         review,

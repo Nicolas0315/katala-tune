@@ -674,6 +674,17 @@ impl MonitorHost {
         state.ever_collection_admitted = true;
         Ok(())
     }
+    pub fn start_pair_from_ui(&self, job: &mut Job, addr: String, code: tune_link::pair::Code, gate: &crate::gate::Gate) -> Result<(), String> {
+        let dir = tune_link::console_dir(self.engine.data_dir());
+        let confirm = gate.confirm();
+        let rt = self.rt.clone();
+        self.start_manual_admitted(job, Kind::LinkPair, Some(gate), move || rt.block_on(Receipt::link_pair(&dir, addr, code, confirm)))
+    }
+    pub fn start_hello_from_ui(&self, job: &mut Job, peer: tune_link::peers::Peer, gate: &crate::gate::Gate) -> Result<(), String> {
+        let dir = tune_link::console_dir(self.engine.data_dir());
+        let rt = self.rt.clone();
+        self.start_manual_admitted(job, Kind::LinkHello, Some(gate), move || rt.block_on(Receipt::link_hello(&dir, &peer)))
+    }
     pub fn start_manual_from_ui(&self, job: &mut Job, kind: Kind, gate: &crate::gate::Gate) -> Result<(), String> {
         let engine = self.engine.clone();
         let progress = job.progress.clone();

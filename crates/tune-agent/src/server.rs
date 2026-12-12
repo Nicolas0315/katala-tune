@@ -114,6 +114,44 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn paired_loopback_hello_uses_agent_server_and_rejects_removed_peer() {
+        use tokio::net::TcpListener;
+        use tune_link::{
+            client,
+            pair::{self, Code, PairWindow},
+            peers::Peer,
+        };
+        let base = std::env::temp_dir().join(format!("tune-link-hello-{}-{}", std::process::id(), tune_link::now_ms()));
+        let console = base.join("console");
+        let agent = Arc::new(Agent::new(DeviceKeys::generate().unwrap(), "fixture-agent".into(), base.join("agent")));
+        let pair_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let run_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = pair_listener.local_addr().unwrap().to_string();
+        let port = run_listener.local_addr().unwrap().port();
+        let mut window = PairWindow::new(Code::generate().unwrap(), Instant::now());
+        let code = Code::parse(&window.code().grouped()).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = pair_listener.accept().await.unwrap();
+            pair::respond(&mut Framed::new(stream), &mut window, &agent.keys, &agent.name, port, |_, card| {
+                PeerStore::new(&agent.dir).add(Peer { role: Role::Console, card: card.clone(), paired_at: tune_link::now_ms(), addr: None })
+            })
+            .await
+            .unwrap();
+            let (stream, from) = run_listener.accept().await.unwrap();
+            handle(agent, stream, from).await;
+        });
+        let peer = client::pair(&endpoint, &code, &console, "fixture-console").await.unwrap();
+        let reading = client::hello(&peer, &console, "fixture-console").await.unwrap();
+        assert_eq!(reading.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(reading.os, std::env::consts::OS);
+        assert!(reading.at > 0);
+        server.await.unwrap();
+        assert_eq!(PeerStore::new(&console).remove(&peer.fingerprint()).unwrap(), 1);
+        assert!(matches!(client::hello(&peer, &console, "fixture-console").await, Err(Error::Unpaired)));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
     async fn only_read_only_ops_exist() {
         let dir = std::env::temp_dir().join(format!("tune-agent-dispatch-{}", std::process::id()));
         let a = Agent::new(DeviceKeys::generate().unwrap(), "t".into(), dir);
