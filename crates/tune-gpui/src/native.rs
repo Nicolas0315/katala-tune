@@ -36,7 +36,22 @@ use tune_core::nodes;
 
 actions!(
     tune,
-    [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord, CheckPeerHello]
+    [
+        Quit,
+        CloseWindow,
+        GoOverview,
+        NextPage,
+        PreviousPage,
+        Refresh,
+        FocusSearch,
+        FocusContent,
+        ToggleFocus,
+        NextRow,
+        PreviousRow,
+        CopyRecord,
+        OpenProcessHistory,
+        CheckPeerHello
+    ]
 );
 
 actions!(tune, [BeginPairing, ReviewPairing, ApprovePairing]);
@@ -477,6 +492,7 @@ struct TuneApp {
     dashboard_clock: Instant,
     query: String,
     log_level: LogLevel,
+    process_history_node: Option<String>,
     search: Entity<SearchInput>,
     pair_form: Option<(Entity<SearchInput>, Entity<SearchInput>)>,
     focus: FocusHandle,
@@ -579,6 +595,7 @@ impl TuneApp {
             dashboard_clock: Instant::now(),
             query: String::new(),
             log_level: LogLevel::All,
+            process_history_node: None,
             search,
             pair_form: None,
             focus,
@@ -693,7 +710,13 @@ impl TuneApp {
         self.selected_finding = None;
         self.loading = true;
         self.panel = self.collection.borrow().restore_network(self.page, self.panel.take());
-        let route = self.selected.clone().map_or(Route::Page(self.page), Route::Node);
+        let route = if let Some(node) = &self.process_history_node {
+            self.selected_row = None;
+            self.scroll = UniformListScrollHandle::new();
+            Route::ProcessHistory(node.clone())
+        } else {
+            self.selected.clone().map_or(Route::Page(self.page), Route::Node)
+        };
         if let Err(error) = self.reader.request(Request {
             generation: self.generation,
             route,
@@ -739,7 +762,11 @@ impl TuneApp {
     }
 
     fn navigate(&mut self, page: Page, selected: Option<String>, cx: &mut Context<Self>) {
-        if self.selected != selected || self.page != page {
+        self.navigate_to(page, selected, None, cx);
+    }
+
+    fn navigate_to(&mut self, page: Page, selected: Option<String>, process_history_node: Option<String>, cx: &mut Context<Self>) {
+        if self.selected != selected || self.page != page || self.process_history_node != process_history_node {
             self.live.stop(Stop::User);
         }
         self.live_notice = None;
@@ -747,13 +774,32 @@ impl TuneApp {
         self.clear_pair_form(cx);
         self.page = page;
         self.selected = selected;
+        self.process_history_node = process_history_node;
         self.query.clear();
         self.panel = None;
         self.dashboard = None;
         self.selected_row = None;
         self.scroll = UniformListScrollHandle::new();
-        self.search.update(cx, |field, cx| field.reset(page.search_hint(), cx));
+        let hint = if self.process_history_node.is_some() { "分析時刻・プロセスを検索（Enter）" } else { page.search_hint() };
+        self.search.update(cx, |field, cx| field.reset(hint, cx));
         self.reload(cx);
+    }
+
+    fn open_process_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading || self.gate.pending().is_some() || self.page != Page::Processes || self.process_history_node.is_some() {
+            return;
+        }
+        let Some(node_id) = self
+            .panel
+            .as_ref()
+            .and_then(|panel| panel.as_ref().ok())
+            .and_then(|panel| self.selected_row.and_then(|index| panel.rows.get(index)))
+            .and_then(|row| row.process_history_node.clone())
+        else {
+            return;
+        };
+        self.focus.focus(window);
+        self.navigate_to(Page::Processes, None, Some(node_id), cx);
     }
 
     fn refresh_live(&self, (generation, id): (u64, String)) {
@@ -1891,6 +1937,26 @@ impl TuneApp {
                 );
             }
         }
+        if self.process_history_node.is_some() {
+            toolbar = toolbar.child(
+                div()
+                    .id("process-history-back")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(palette::card())
+                    .text_sm()
+                    .cursor_pointer()
+                    .child("最新の分析に戻る")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|app, _, window, cx| {
+                            app.focus.focus(window);
+                            app.navigate(Page::Processes, None, cx);
+                        }),
+                    ),
+            );
+        }
         toolbar = toolbar.child(
             div()
                 .id("refresh-view")
@@ -2085,6 +2151,20 @@ impl TuneApp {
                                         .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(CheckPeerHello), cx))),
                                 )
                             })
+                            .when(row.process_history_node.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .id("open-process-history")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(palette::accent())
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .child("分析履歴を開く")
+                                        .on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.open_process_history(window, cx))),
+                                )
+                            })
                             .when_some(row.undo.clone(), |d, id| {
                                 d.child(
                                     div()
@@ -2112,6 +2192,10 @@ impl TuneApp {
                 "読み込み中（前回の表示）"
             } else if self.page == Page::Network {
                 "セッション内の診断 · ↑↓で詳細"
+            } else if self.process_history_node.is_some() {
+                "↑↓で分析時刻を選択 / Escで最新に戻る"
+            } else if self.page == Page::Processes {
+                "↑↓で詳細 / 分析履歴の行でEnter"
             } else {
                 "保存済みデータ · ↑↓で詳細 / Tabで検索へ"
             }
@@ -2414,7 +2498,11 @@ impl Render for TuneApp {
             None => self.record_panel(cx).into_any_element(),
         };
         let root = div()
-            .key_context(if self.page == Page::Link && self.selected.is_none() { "Browser PeerList" } else { "Browser" })
+            .key_context(match (self.page, self.selected.is_none(), self.process_history_node.is_none()) {
+                (Page::Link, true, _) => "Browser PeerList",
+                (Page::Processes, true, true) => "Browser ProcessList",
+                _ => "Browser",
+            })
             .track_focus(&self.focus)
             .on_action(cx.listener(|app, _: &Quit, _, cx| {
                 app.close_ui();
@@ -2442,6 +2530,9 @@ impl Render for TuneApp {
                     app.clear_pair_form(cx);
                     cx.notify();
                 }
+                if app.process_history_node.is_some() && app.focus.is_focused(window) && app.gate.pending().is_none() {
+                    app.navigate(Page::Processes, None, cx);
+                }
                 app.focus.focus(window);
             }))
             .on_action(cx.listener(|app, _: &BeginPairing, win, cx| app.begin_pair(win, cx)))
@@ -2449,6 +2540,7 @@ impl Render for TuneApp {
             .when_some(self.gate.pending().filter(|p| p.title == collection::PAIR_TITLE), |d, p| {
                 d.on_action(cx.listener(move |app, _: &ApprovePairing, _, _| app.gate.answer_shown(p.id, true)))
             })
+            .on_action(cx.listener(|app, _: &OpenProcessHistory, window, cx| app.open_process_history(window, cx)))
             .on_action(cx.listener(|app, _: &ToggleFocus, window, cx| {
                 if let Some((host, code)) = &app.pair_form {
                     if host.focus_handle(cx).is_focused(window) {
@@ -2721,6 +2813,7 @@ impl TuneApp {
         match route {
             Route::Page(page) => self.navigate(page, None, cx),
             Route::Node(id) => self.navigate(Page::Overview, Some(id), cx),
+            Route::ProcessHistory(id) => self.navigate_to(Page::Processes, None, Some(id), cx),
         }
     }
 }
@@ -2850,6 +2943,7 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
+            KeyBinding::new("enter", OpenProcessHistory, Some("ProcessList && !SearchInput")),
         ]);
         for modifier in ["cmd", "ctrl"] {
             cx.bind_keys([

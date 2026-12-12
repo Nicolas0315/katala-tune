@@ -17,6 +17,7 @@ pub fn initial(nodes: &[Node]) -> Panel {
                 tone: Tone::Muted,
                 agent: None,
                 undo: None,
+                process_history_node: None,
                 detail: "明示ボタンで全対象を順番に診断します。実行直前の台帳とconnectivity許可を確認します。sharedやnetwork:falseだけでは拒否しません。"
                     .into(),
             })
@@ -141,6 +142,7 @@ pub fn row(value: &Value, active: bool) -> Row {
         detail: detail.join("\n"),
         agent: None,
         undo: None,
+        process_history_node: None,
         tone: if skipped {
             Tone::Muted
         } else if !ok {

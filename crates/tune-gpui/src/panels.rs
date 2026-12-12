@@ -109,6 +109,7 @@ pub struct Row {
     /// 実行記録の行で、元に戻せるときの記録の id（元に戻す操作を持ち、まだ戻されていない成功の記録）
     pub undo: Option<String>,
     pub agent: Option<tune_link::peers::Peer>,
+    pub process_history_node: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Panel {
@@ -266,7 +267,12 @@ fn state(v: &Value) -> Tone {
     }
 }
 pub(crate) fn time(v: &Value) -> String {
-    let Some(ms) = v.as_i64().filter(|n| *n >= 0) else { return "未取得".into() };
+    v.as_i64().map_or_else(|| "未取得".into(), |ms| format_time(ms, false))
+}
+fn format_time(ms: i64, milliseconds: bool) -> String {
+    if ms < 0 {
+        return "未取得".into();
+    }
     let sec = ms / 1000;
     // Gregorian civil date, with epoch days shifted to the March-based era.
     let z = sec / 86400 + 719468;
@@ -279,13 +285,14 @@ pub(crate) fn time(v: &Value) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
     let y = y + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", sec / 3600 % 24, sec / 60 % 60, sec % 60)
+    let fraction = if milliseconds { format!(".{:03}", ms % 1000) } else { String::new() };
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}{fraction} UTC", sec / 3600 % 24, sec / 60 % 60, sec % 60)
 }
 fn timestamp_or_text(v: &Value) -> String {
     if v.is_number() { time(v) } else { scalar(v) }
 }
 fn row(p: &mut Panel, title: impl Into<String>, detail: impl Into<String>, badge: impl Into<String>, tone: Tone) {
-    p.rows.push(Row { title: title.into(), detail: detail.into(), badge: badge.into(), tone, agent: None, undo: None });
+    p.rows.push(Row { title: title.into(), detail: detail.into(), badge: badge.into(), tone, agent: None, undo: None, process_history_node: None });
 }
 fn fact(p: &mut Panel, label: &str, value: impl ToString) {
     p.facts.push((label.into(), value.to_string()));
@@ -294,11 +301,16 @@ fn money(v: &Value) -> String {
     v.as_f64().map_or_else(|| "単価不明（算出不可）".into(), |n| format!("${n:.4}（既知単価分の推定）"))
 }
 
-pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Result<Panel, String> {
+fn validate_query(query: &str) -> Result<(), String> {
     // Validate before every accessor, including pages without backend search.
     if query.len() > 256 || query.chars().any(char::is_control) {
         return Err("検索は制御文字を含まない256バイト以内で指定してください".into());
     }
+    Ok(())
+}
+
+pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Result<Panel, String> {
+    validate_query(query)?;
     let query = query.trim();
     if page != Page::Overview {
         engine.reload_config();
@@ -532,6 +544,105 @@ fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
     Ok(())
 }
 
+// Bound the history view separately from the retention limit and each saved ranking.
+const PROCESS_HISTORY_LIMIT: i64 = 24;
+const PROCESS_HISTORY_TOP: usize = 20;
+
+fn process_pid(value: &Value) -> Option<u32> {
+    if let Some(text) = value.as_str() {
+        let text = text.trim();
+        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        return text.parse().ok();
+    }
+    if let Some(integer) = value.as_u64() {
+        return u32::try_from(integer).ok();
+    }
+    value.as_f64().filter(|number| *number >= 0.0 && *number <= f64::from(u32::MAX) && number.fract() == 0.0).map(|number| number as u32)
+}
+
+fn process_rows(data: &Value, os: &str, per_ranking: usize) -> Vec<(String, String)> {
+    let processes = &data["processes"];
+    let mut seen = std::collections::HashSet::new();
+    array(processes, "top_cpu")
+        .iter()
+        .take(per_ranking)
+        .chain(array(processes, "top_mem").iter().take(per_ranking))
+        .filter_map(|process| {
+            let pid = process_pid(&process["pid"]);
+            if pid.is_some_and(|pid| !seen.insert(pid)) {
+                return None;
+            }
+            let cpu = process["cpu"]
+                .as_f64()
+                .and_then(|n| if os == "windows" { data["host"]["cores"].as_f64().filter(|c| *c > 0.0).map(|c| n * c) } else { Some(n) });
+            Some((
+                field(process, "name"),
+                format!(
+                    "PID {} · app {} · CPU {}%（1コア換算） · メモリ {} MiB · 平均コア {}",
+                    pid.map_or_else(|| "未取得".into(), |pid| pid.to_string()),
+                    field(process, "app"),
+                    cpu.map_or_else(|| "未取得".into(), |n| format!("{n:.0}")),
+                    field(process, "mem_mb"),
+                    field(process, "avg_core"),
+                ),
+            ))
+        })
+        .collect()
+}
+
+pub fn process_history(engine: &Engine, node_id: &str, query: &str) -> Result<Panel, String> {
+    validate_query(query)?;
+    let config = engine.reload_config();
+    if let Some(error) = engine.config_error() {
+        return Err(error);
+    }
+    let node = config
+        .node(node_id)
+        .filter(|node| !node.shared && tune_core::nodes::op_state(&node.raw).active)
+        .ok_or_else(|| "現在の台帳でこの機体の分析履歴を表示できません".to_owned())?;
+    let (snapshots, failed) = engine.with_db(|db| {
+        let snapshots = db.last_snapshots(node_id, PROCESS_HISTORY_LIMIT)?;
+        let failed = db.probe_error(node_id, snapshots.first().map(|s| s.at))?.is_some();
+        Ok((snapshots, failed))
+    })?;
+    let mut panel = Panel {
+        facts: vec![],
+        rows: vec![],
+        note: format!(
+            "過去の保存済み分析を最新{PROCESS_HISTORY_LIMIT}件まで表示。時刻を選ぶと、その分析で保存したCPU・メモリ各上位{PROCESS_HISTORY_TOP}件までを照合できます。"
+        ),
+    };
+    if failed {
+        panel.note.push_str(" 直近の分析は失敗しました。表示は過去に成功した分析時点のものです。");
+    }
+    fact(&mut panel, "機体", node_id);
+    let query = query.trim().to_lowercase();
+    for snapshot in snapshots {
+        let data = tune_core::netsec::snapshot_for_node(snapshot.data, &node.raw);
+        let title = format_time(snapshot.at, true);
+        let os = match data["probe"].as_str() {
+            Some("windows") => "windows",
+            Some("macos") => "macos",
+            _ => &node.os,
+        };
+        let processes = process_rows(&data, os, PROCESS_HISTORY_TOP);
+        let detail = if processes.is_empty() {
+            "上位プロセス情報なし".into()
+        } else {
+            processes.iter().map(|(name, detail)| format!("{name} · {detail}")).collect::<Vec<_>>().join("\n")
+        };
+        if query.is_empty() || title.to_lowercase().contains(&query) || detail.to_lowercase().contains(&query) {
+            let (badge, tone) = if processes.is_empty() { ("欠測・空", Tone::Muted) } else { ("保存済み分析", Tone::Normal) };
+            row(&mut panel, title, detail, badge, tone);
+        }
+    }
+    let shown = panel.rows.len();
+    fact(&mut panel, "今回の表示分析数", shown);
+    Ok(panel)
+}
+
 fn snapshots(engine: &Engine, page: Page, p: &mut Panel) -> Result<(), String> {
     let cfg = engine.config();
     let saved = engine.last()?;
@@ -549,6 +660,12 @@ fn snapshots(engine: &Engine, page: Page, p: &mut Panel) -> Result<(), String> {
         };
         if r["ok"] != true {
             row(p, &node.id, format!("{} · {}", time(&r["at"]), field(r, "error")), "直近分析失敗", Tone::Error);
+        }
+        if page == Page::Processes && !node.shared {
+            row(p, format!("分析履歴 · {}", node.id), "この機体の保存済み上位プロセスを時刻別に確認", "分析履歴", Tone::Normal);
+            p.rows.last_mut().unwrap().process_history_node = Some(node.id.clone());
+        }
+        if r["ok"] != true {
             continue;
         }
         let d = &r["data"];
@@ -604,34 +721,12 @@ fn snapshots(engine: &Engine, page: Page, p: &mut Panel) -> Result<(), String> {
                 }
             }
             Page::Processes => {
-                let mut seen = std::collections::HashSet::new();
-                let mut count = 0;
-                for proc in array(&d["processes"], "top_cpu").iter().chain(array(&d["processes"], "top_mem")) {
-                    if !seen.insert(proc["pid"].to_string()) {
-                        continue;
-                    }
-                    count += 1;
-                    let cpu = proc["cpu"]
-                        .as_f64()
-                        .and_then(|n| if node.os == "windows" { d["host"]["cores"].as_f64().filter(|c| *c > 0.0).map(|c| n * c) } else { Some(n) });
-                    row(
-                        p,
-                        format!("プロセス · {} · {}", node.id, field(proc, "name")),
-                        format!(
-                            "{} · PID {} · app {} · CPU {}%（1コア換算） · メモリ {} MiB · 平均コア {}",
-                            time(&r["at"]),
-                            field(proc, "pid"),
-                            field(proc, "app"),
-                            cpu.map_or_else(|| "未取得".into(), |n| format!("{n:.0}")),
-                            field(proc, "mem_mb"),
-                            field(proc, "avg_core")
-                        ),
-                        "保存済み上位",
-                        Tone::Normal,
-                    );
-                }
-                if count == 0 {
+                let processes = process_rows(d, &node.os, usize::MAX);
+                if processes.is_empty() {
                     row(p, &node.id, format!("{} · 上位プロセス情報なし", time(&r["at"])), "欠測・空", Tone::Muted);
+                }
+                for (name, detail) in processes {
+                    row(p, format!("プロセス · {} · {name}", node.id), format!("{} · {detail}", time(&r["at"])), "保存済み上位", Tone::Normal);
                 }
             }
             Page::Jobs => {
@@ -1311,6 +1406,64 @@ mod tests {
         assert!(procs.rows[0].detail.contains("CPU 100%"));
         assert!(procs.rows[0].detail.contains("メモリ 未取得 MiB"));
         assert!(text(&load(&f.engine, Page::Resources, "", LogLevel::All).unwrap()).contains("example-volume"));
+    }
+
+    #[test]
+    fn process_history_respects_time_range_and_current_ledger() {
+        let f = Fixture::new(json!([
+            {"id":"example-node","os":"windows","alias":"unused"},
+            {"id":"example-shared","os":"windows","alias":"unused","shared":true},
+            {"id":"example-paused","os":"windows","alias":"unused","status":"paused"}
+        ]));
+        let now = tune_core::db::now_ms().div_euclid(1000) * 1000 + 999;
+        let sample = json!({
+            "probe":"windows", "host":{"cores":4},
+            "processes":{"top_cpu":[{"pid":7,"name":"example-compiler","cpu":25},{"name":"example-pid-missing"},{"pid":0,"name":"example-idle"}],
+                         "top_mem":[{"pid":" 007 ","name":"example-compiler"},
+                                    {"pid":"0","name":"example-idle"},
+                                    {"pid":-1,"name":"example-pid-invalid"},
+                                    {"pid":null,"name":"example-pid-null"}]}
+        });
+        f.engine
+            .with_db(|db| {
+                for age in 1..=PROCESS_HISTORY_LIMIT + 1 {
+                    db.add_snapshot("example-node", now - age * 60_000, None, None, &json!([]), &sample, &json!({}))?;
+                }
+                db.add_snapshot("example-node", now - 1, None, None, &json!([]), &sample, &json!({}))?;
+                db.add_snapshot("example-node", now, None, None, &json!([]), &json!({}), &json!({}))?;
+                Ok(())
+            })
+            .unwrap();
+        let latest = load(&f.engine, Page::Processes, "", LogLevel::All).unwrap();
+        assert!(!text(&latest).contains("example-compiler"));
+        assert_eq!(latest.rows.iter().filter_map(|r| r.process_history_node.as_deref()).collect::<Vec<_>>(), ["example-node"]);
+
+        let history = process_history(&f.engine, "example-node", "").unwrap();
+        assert_eq!(history.rows.len(), PROCESS_HISTORY_LIMIT as usize);
+        assert!(history.rows[0].title.ends_with(".999 UTC"));
+        assert_eq!(history.rows[0].badge, "欠測・空");
+        assert!(history.rows[1].title.ends_with(".998 UTC"));
+        assert_eq!(format_time(now, false), format_time(now - 1, false));
+        assert_eq!(history.rows[1].detail.matches("example-compiler").count(), 1);
+        assert!(history.rows[1].detail.contains("CPU 100%"));
+        assert_eq!(history.rows[1].detail.matches("example-idle").count(), 1);
+        assert!(history.rows[1].detail.contains("example-idle · PID 0 ·"));
+        for name in ["example-pid-missing", "example-pid-invalid", "example-pid-null"] {
+            assert!(history.rows[1].detail.contains(&format!("{name} · PID 未取得")));
+        }
+        let filtered = process_history(&f.engine, "example-node", "EXAMPLE-COMPILER").unwrap();
+        assert_eq!(filtered.rows.len(), PROCESS_HISTORY_LIMIT as usize - 1);
+        for id in ["example-shared", "example-paused", "missing-node"] {
+            assert!(process_history(&f.engine, id, "").is_err());
+        }
+        f.engine.with_db(|db| db.save_probe_failure("example-node", now + 1, "synthetic failure")).unwrap();
+        let latest = load(&f.engine, Page::Processes, "", LogLevel::All).unwrap();
+        assert!(latest.rows.iter().any(|r| r.badge == "直近分析失敗"));
+        assert!(latest.rows.iter().any(|r| r.process_history_node.as_deref() == Some("example-node")));
+        assert!(!text(&latest).contains("example-compiler"));
+        let saved = process_history(&f.engine, "example-node", "").unwrap();
+        assert!(saved.note.contains("直近の分析は失敗"));
+        assert!(text(&saved).contains("example-compiler"));
     }
 
     #[test]
