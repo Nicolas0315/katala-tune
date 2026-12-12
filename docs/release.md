@@ -102,3 +102,19 @@ CI（`scripts/verify-release.js`）は、下書きに置く前に更新ファイ
 公開後に配布の問題が判明した場合は、まず問題の release を prerelease または draft に戻し latest の対象から外す。DB を古い版に上書きしない。updater は版を下げないため、修正版をより高い版で旧署名鍵により配布する。旧アプリの手動復旧には事前の DB バックアップと schema の互換確認が必要。鍵を捨てたり保護ルールを外して出し直したりしない。
 
 Windows の既存 `tune.exe` は承認済みハッシュを維持するため自動で上書きしない。通常収集にも v2 record が必要である。初回導入・更新・ロールバックは [Windows helper の承認手順](windows-helper-approval.md) を実施する。
+
+## GPUI 配布候補の署名検証
+
+配布候補ごとに `manifest.json` と `manifest.json.minisig` をパッケージと同じディレクトリに置く。Minisign で署名する対象は `manifest.json` の元のバイト列。署名後に整形や改行変換をすると検証に失敗する。公開鍵は配布候補とは別の信頼済み経路から入手・管理する。実際の配置が配布候補のディレクトリ内にある公開鍵は拒否する。署名と公開鍵は Minisign のテキスト形式と、その標準 Base64 形式を受け付ける。
+
+manifest の必須項目は `schema`（`katala_gpui_release.v1`）、`version`（SemVer）、`channel`（通常版は `stable`、プレリリースは `preview`）、`platform`、`architecture`、`file`（ファイル名のみ）、`bytes`、`sha256`（小文字の16進数）。対応する組は `darwin/arm64`、`darwin/x64`、`win32/x64`。パッケージは macOS の `.dmg` または `.app.tar.gz`、Windows の `.exe` で、最大256 MiB。現在の導入版と対象チャネル・機種を明示して検証する。
+
+```sh
+node scripts/verify-gpui-release.js \
+  --source /absolute/path/to/candidate \
+  --public-key /absolute/path/to/trusted-release.pub \
+  --platform win32 --architecture x64 \
+  --channel preview --current-version 0.7.0-rc.1
+```
+
+成功時は署名を確認した版と、manifest・パッケージの SHA-256 を JSON で返す。同版・旧版、対象の不一致、署名や同梱ファイルの不整合は失敗にする。結果が示すのは検証時に開いたファイルの内容。後から同じパスを開き直すと差し替わっている可能性があるため、この結果だけでインストールを許可しない。機種の照合は署名済みの申告に対して行い、実行形式そのものは検査しない。OS のコード署名と GPUI の更新適用は別途検証する。
