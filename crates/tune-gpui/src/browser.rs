@@ -13,6 +13,7 @@ use tune_core::{engine::Engine, nodes};
 pub enum Route {
     Page(Page),
     Node(String),
+    ProcessHistory(String),
 }
 #[derive(Clone)]
 pub struct Request {
@@ -77,6 +78,7 @@ impl Reader {
                         Route::Page(page) if !matches!(page, Page::Overview | Page::Dashboard) => {
                             Some(panels::load(&engine, page, &request.query, request.log_level))
                         }
+                        Route::ProcessHistory(node_id) => Some(panels::process_history(&engine, &node_id, &request.query)),
                         _ => None,
                     };
                     Response { generation, ledger: Some(cfg.nodes), nodes, panel, dashboard, config_error: engine.config_error() }
