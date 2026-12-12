@@ -264,7 +264,13 @@ mod tests {
         assert_eq!(exchange(&dst, None, client.clone()).await.unwrap_err(), "timed_out");
         peer.abort();
         let _ = peer.await;
-        assert_eq!(exchange(&dst, None, client).await.unwrap_err(), "connect_failed");
+        // A closed loopback port may take longer than the TCP budget on Windows.
+        // Require refusal on other platforms and keep the stalled-TLS check above exact.
+        let closed = exchange(&dst, None, client).await.unwrap_err();
+        #[cfg(windows)]
+        assert!(matches!(closed, "connect_failed" | "timed_out"), "{closed}");
+        #[cfg(not(windows))]
+        assert_eq!(closed, "connect_failed");
     }
 
     #[tokio::test]

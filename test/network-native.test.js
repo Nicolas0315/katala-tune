@@ -18,10 +18,16 @@ test('native probes keep PS5.1 format and avoid broad inventories and mutable co
   assert.deepEqual([...b.subarray(0, 3)], [239,187,191]);
   assert.ok([...b.subarray(3)].every(n => n < 128));
   assert.ok(!b.subarray(3).toString().includes("'"));
-  for (const source of [fs.readFileSync(ps,'utf8'), fs.readFileSync('crates/tune-agent/src/network_probe.rs','utf8')]) {
+  const win = fs.readFileSync(ps, 'utf8');
+  const probe = fs.readFileSync('crates/tune-agent/src/network_probe.rs', 'utf8');
+  const https = fs.readFileSync('crates/tune-agent/src/network_probe/https.rs', 'utf8');
+  for (const source of [win, probe, https]) {
     assert.doesNotMatch(source, /Get-CimInstance|Get-WmiObject|Get-NetTCPConnection|Get-WinEvent|Set-Net|netsh|Win32_Service|schtasks|security find|lsof/);
-    assert.match(source, /--max-time/);
   }
+  assert.match(win, /"--connect-timeout","2","--max-time","4"/);
+  assert.match(probe, /https::probe\(/);
+  assert.match(https, /timeout\(Duration::from_secs\(4\), transfer\(/);
+  assert.match(https, /timeout\(Duration::from_secs\(2\), async/);
 });
 test('Mac uses an active IPv6 route and emits only state, with multiple IP families', {skip:!pythonReady}, () => {
   const r=fixture(`def fake(a):\n if a[0].endswith('route'): return (1,'') if '-inet6' not in a else (0,' interface: en0\\n gateway: fe80::123')\n if a[0].endswith('ifconfig'): return (0,'en0: flags=8863<UP,BROADCAST,RUNNING>\\n inet6 fe80::12\\n inet 192.0.2.8\\n status: active')\n return (0,' nameserver[0] : 192.0.2.9')\nprint(json.dumps(n.inspect(fake)))`);
