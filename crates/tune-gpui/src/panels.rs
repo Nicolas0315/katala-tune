@@ -108,12 +108,19 @@ pub struct Row {
     pub tone: Tone,
     /// 実行記録の行で、元に戻せるときの記録の id（元に戻す操作を持ち、まだ戻されていない成功の記録）
     pub undo: Option<String>,
+    pub agent: Option<tune_link::peers::Peer>,
 }
 #[derive(Debug, Clone)]
 pub struct Panel {
     pub facts: Vec<(String, String)>,
     pub rows: Vec<Row>,
     pub note: String,
+}
+
+/// Keep the selected peer only while the complete registration still matches.
+pub fn link_selection(previous: Option<&Panel>, index: Option<usize>, next: Option<&Panel>) -> Option<usize> {
+    let peer = previous?.rows.get(index?)?.agent.as_ref()?;
+    next?.rows.iter().position(|row| row.agent.as_ref() == Some(peer))
 }
 
 fn scalar(v: &Value) -> String {
@@ -278,7 +285,7 @@ fn timestamp_or_text(v: &Value) -> String {
     if v.is_number() { time(v) } else { scalar(v) }
 }
 fn row(p: &mut Panel, title: impl Into<String>, detail: impl Into<String>, badge: impl Into<String>, tone: Tone) {
-    p.rows.push(Row { title: title.into(), detail: detail.into(), badge: badge.into(), tone, undo: None });
+    p.rows.push(Row { title: title.into(), detail: detail.into(), badge: badge.into(), tone, agent: None, undo: None });
 }
 fn fact(p: &mut Panel, label: &str, value: impl ToString) {
     p.facts.push((label.into(), value.to_string()));
@@ -502,13 +509,14 @@ pub fn load(engine: &Engine, page: Page, query: &str, log_level: LogLevel) -> Re
 }
 
 /// ペア済みの tune-agent（公開鍵の指紋・名前・つなぎ先・ペアリングした時刻だけ）。秘密鍵とコードは読まない。
-/// ペアリングと解除は鍵とコードを扱うので、この画面ではしない。
+/// 一覧の読込ではペアリングや通信を開始しない。
 fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
     let dir = tune_link::console_dir(engine.data_dir());
     let peers = tune_link::peers::PeerStore::new(&dir).list().map_err(|e| e.to_string())?;
-    let agents: Vec<_> = peers.iter().filter(|x| x.role == tune_link::peers::Role::Agent).map(tune_link::peers::Peer::summary).collect();
+    let agents: Vec<_> = peers.into_iter().filter(|p| p.role == tune_link::peers::Role::Agent).collect();
     fact(p, "ペア済みの tune-agent", agents.len());
-    for a in &agents {
+    for peer in agents {
+        let a = &peer.summary();
         row(
             p,
             format!("ペア済み · {}", field(a, "name")),
@@ -516,9 +524,10 @@ fn link(engine: &Engine, p: &mut Panel) -> Result<(), String> {
             "ペア済み",
             Tone::Normal,
         );
+        p.rows.last_mut().unwrap().agent = Some(peer);
     }
     p.note.push_str(
-        "ペア済みの機体の一覧だけです（公開鍵の指紋・名前・つなぎ先・時刻。秘密鍵とコードは読みません）。ペアリングと解除は鍵とコードを扱うため、この画面ではできません。既存版か CLI（tune agent-pair / agent-unpair）で行います。調べる経路は今は SSH のままです。",
+        "機体を選び「応答を確認」を押すと、登録済みの鍵で暗号化接続し、hello の往復時間と確認時刻を表示します。初回は「機体をペア登録…」から登録できます。登録解除は tune agent-unpair で行えます。",
     );
     Ok(())
 }
@@ -1164,6 +1173,28 @@ mod tests {
     }
     fn text(panel: &Panel) -> String {
         format!("{panel:?}")
+    }
+
+    #[test]
+    fn link_selection_never_moves_to_a_different_registration() {
+        use tune_link::{
+            keys::DeviceKeys,
+            peers::{Peer, Role},
+        };
+        let make = |name| Peer { role: Role::Agent, card: DeviceKeys::generate().unwrap().card(name), paired_at: 1, addr: Some("127.0.0.1:47231".into()) };
+        let (a, b) = (make("a"), make("b"));
+        let list = |peers: Vec<Peer>| {
+            let mut p = Panel { facts: vec![], rows: vec![], note: String::new() };
+            for peer in peers {
+                row(&mut p, peer.name(), "", "", Tone::Normal);
+                p.rows.last_mut().unwrap().agent = Some(peer);
+            }
+            p
+        };
+        let old = list(vec![a.clone(), b.clone()]);
+        assert_eq!(link_selection(Some(&old), Some(0), Some(&list(vec![b.clone()]))), None);
+        assert_eq!(link_selection(Some(&old), Some(0), Some(&list(vec![b, a.clone()]))), Some(1));
+        assert_eq!(link_selection(Some(&old), Some(0), Some(&list(vec![Peer { paired_at: 2, ..a }]))), None);
     }
 
     #[test]

@@ -4,6 +4,8 @@
 
 各画面を開く操作と「再読込」はローカルの保存データを読む。実機への収集・状態の再計算・変更操作は自動実行しない。DBの読み込みは専用のバックグラウンド処理にまとめ、途中の画面切り替えを集約する。遅れて届いた旧画面の結果を捨て、長い一覧は表示範囲の行だけ描画する。
 
+機体詳細の所見では「AI 調査用にコピー」で調査プロンプトをクリップボードに置ける。キーボードでは↑↓で所見を選び、Cmd/Ctrl+Cでコピーを要求する。選択行には枠を付け、番号と題名も表示して選択行へスクロールする。要求後に台帳と最新の分析を読み直し、共用機、対象外、重複や消えた所見を拒否する。所見IDのない行にはボタンを出さず、キーボード選択でも飛ばす。画面を離れた場合や別の所見を続けて選んだ場合、古い要求はクリップボードを変更しない。同じ画面の再読込で無効になった場合は再操作を案内する。操作確認中の選択・コピーは行わず、要求後に確認が開かれた場合もコピーを中止する。OSのクリップボードへの要求を表示し、コピー成功は保証しない。コピーだけでは AI へ送信せず、CLI も起動しない。貼り付けた先に所見が送られ得るので、利用者が内容と送信先を確認する。スクリーンリーダーなどのアクセシビリティは引き続き未確認。
+
 「全機を分析」と、ログ・道具・AI・スペック画面の収集ボタンは、明示的なクリックでだけ既存Engineの収集を始める。開始直前に台帳を読み直し、読めない場合は前回の設定で続行しない。運用対象外と共用機の個別opt-inを保持する。収集はアプリ全体で一つだけ実行し、画面移動後も実行中と直近結果を表示する。検索・再読込の通知で結果を消さない。結果は成功・部分成功・失敗・対象外を分け、ログの取得元別エラー、棚卸しの未取得元、AIの上限到達・ファイルエラー・残り枠取得失敗、スペックの直近失敗を成功件数に含めない。結果は最大24行を表示し、詳細コピーは各2048文字までに制限して省略を明記する。スペックの非対応・正常な空sectionは失敗とは扱わない。
 
 検索欄は日本語IME・選択・コピー・貼り付けに対応し、Enterまたは「検索」で実行する。ログはFTS5式、AIはセッション検索、構成情報は有界表示列の検索で、他の画面は取得した表示行を絞る。検索条件は256バイト以内。AIの30日集計や別集計・上部件数の範囲は各画面に記載する。一覧行を選ぶと省略前の詳細を読み、コピーできる。
@@ -84,7 +86,7 @@ Dashboard の「監視開始」「自動スキャン開始」は独立した明�
 
 controlled monitor の remote sampler 更新は、対象一台・保持済みbytes・期限を持つcoreの許可型と終了待ちだけを合成transportで検証している。GPUIは更新許可を渡さず、更新UIや実通信は未対応。配置応答の確認と稼働版の確認は別であり、不明な配置結果は同一セッションの再試行を止める。
 
-機体間ペアリングと自動更新は未移植。常駐は前述の明示オプションで利用する。OS通知・ログイン起動はダッシュボードの「詳細」から明示操作するが、対応条件はOSと配布形態によって異なる。Windows Previewは、後述の導入契約を満たす場合に通知設定の明示照会・送信・設定画面操作と、通知クリックからのReopenを行う。登録はoperator/installerの責務で、アプリは作成・修復・解除しない。Classic Windows通知には許可要求ダイアログがないため、その操作は未対応と表示する。Windows実機での送信・warm/cold activation・cleanupの受入は未完了で、公開前の必須ゲートとする。macOSのログイン起動は正規のapp bundleと標準config/dataでの通常表示起動にのみ対応する。`--resident`と`--resident --hidden`のセッションからの有効化は、起動方法を引き継げないため拒否する。引数・環境変数による独自config/data指定も登録しない。OS状態の照会と無効化は常駐・非表示や独自パスのセッションからも行える。機体詳細のLiveは保持する。アクセシビリティも未完了。既存版を置換する正式リリースとしては扱わず、別DBで試す。Windowsではreleaseビルド、DirectXと実画面の起動を別途確認する。
+機体間の初回登録は、相手機で `tune-agent pair` を起動し、接続画面でコードと送信先を確認して行う。自動更新は未対応。常駐は前述の明示オプションで利用する。OS通知・ログイン起動はダッシュボードの「詳細」から明示操作するが、対応条件はOSと配布形態によって異なる。Windows Previewは、後述の導入契約を満たす場合に通知設定の明示照会・送信・設定画面操作と、通知クリックからのReopenを行う。登録はoperator/installerの責務で、アプリは作成・修復・解除しない。Classic Windows通知には許可要求ダイアログがないため、その操作は未対応と表示する。Windows実機での送信・warm/cold activation・cleanupの受入は未完了で、公開前の必須ゲートとする。macOSのログイン起動は正規のapp bundleと標準config/dataでの通常表示起動にのみ対応する。`--resident`と`--resident --hidden`のセッションからの有効化は、起動方法を引き継げないため拒否する。引数・環境変数による独自config/data指定も登録しない。OS状態の照会と無効化は常駐・非表示や独自パスのセッションからも行える。機体詳細のLiveは保持する。アクセシビリティも未完了。既存版を置換する正式リリースとしては扱わず、別DBで試す。Windowsではreleaseビルド、DirectXと実画面の起動を別途確認する。
 
 Windows通知の導入契約はPreview専用のAUMID `org.katala.tune.gpui.preview`、表示名 `Katala Tune GPUI Preview`、CLSID `{7FA17089-16BD-4C17-8035-3CB6ACAF04AC}` を固定する。operator/installerが配置する公開metadataは、OSの`FOLDERID_LocalAppData`配下の`Katala Tune GPUI Preview/installation.json`。schemaは`katala-tune/gpui-preview-installation/v1`で、`schema`、`aumid`、`activator_clsid`、`executable`、`config`、`data`の6 string fieldsだけを持ち、上限は64 KiB。`executable`は導入exe、`config`と`data`は解決済みの絶対パスで、台帳・DBの内容、approval、credentialsは含めない。既知folderはOS APIから取得し、環境変数だけで決めない。
 
@@ -114,7 +116,7 @@ Networkは画面表示・再読込で診断しない。設定確認（HTTPSな�
 
 ## 接続とレビュー
 
-- **接続**は、ペア済みの tune-agent の一覧だけを読む（公開鍵の指紋・名前・つなぎ先・ペアリングした時刻）。秘密鍵とコードは読まない。ペアリングと解除は鍵とコードを扱うため、この画面ではしない（既存版か CLI の `tune agent-pair` / `agent-unpair`）。
+- **接続**は、ペア済みの tune-agent の指紋・名前・つなぎ先・登録時刻を表示する。「応答を確認」で通信状態を調べ、「機体をペア登録…」で初回登録できる。
 - **レビュー**は task-completion.v1（完了台帳）の申告を一時表示する。JSON ファイルを画面へドラッグするか、`--review <ファイル>` で読む。2 MiB・UTF-8 まで、文字列 8192 文字・ネスト 16 段・evidence 100/4000 件・tasks 1〜1000 件の制限で検証し、合わない入力は理由つきで断る。
   申告を並べるだけで、検証・受入・完了は判定しない。警告は申告どうしの食い違いや欠けを示すだけで、成否の判定ではない。外部参照の取得も保存もしない。
   `--selftest --review <ファイル>` は、読み込んだ表の行数（タスク + 対象範囲）を出す。
@@ -134,3 +136,47 @@ brokerは最後のReopenから30秒のidleで参照・lockがなければ終了�
 拒否されたGPUIでは保存済み画面を利用でき、開始要求は無効のままになる。所有側のPause、Stop、手動処理の完了、ウィンドウを隠す操作、常駐中の最後のウィンドウ終了では予約を返さない。別GUIへ譲るには所有側のアプリを終了し、利用側で明示的に再試行する。失敗後の自動再開、PIDや時間による強制解除はない。異常終了時もOSがハンドルを閉じた後の明示再試行で取得する。ロックファイル自体は削除しない。
 
 この予約は同じ保存先のEngineを保護するdata claimとは独立している。旧stable、未参加CLI/raw core、別OSユーザーや別hub、remote orphanの不在は保証しない。旧stableを止めたり設定を書き換えたりする移行処理ではない。
+
+初回は相手機で `tune-agent pair` を実行してください。GPUIの接続画面で「機体をペア登録…」を開き、相手機の待受先と表示された6桁のコードを入力します。「送信先を確認」で相手を確かめ、「実行する」でペア登録します。成功時には相手の機体名と公開鍵の指紋が表示されます。キーボードでは Alt+P で入力を開き、Tab で欄を移動し、Alt+Enter で送信先を確認します。表示された確認を Alt+Y で承認、Esc で取り消せます。
+
+名刺の送信開始後に確認が途切れた場合は、相手機に登録された可能性があるため「結果不明」とします。相手の登録確認後に操作卓の台帳保存が失敗した場合も部分成功として示します。どちらも再試行せず、まず双方の対象ディレクトリと公開鍵指紋を確認してください。操作卓の対象は、GPUI 起動時の `KATALA_TUNE_LINK_DIR` が空でなければその値、そうでなければ解決済み `--data` の下の `link` です。`--data` 省略時は通常データ領域内の `gpui-preview/link` です。通常の CLI 既定ディレクトリとは異なり得ます。
+
+操作卓では `tune agent-peers` と `tune agent-unpair` の**各実行**に、その GPUI が使う対象を `KATALA_TUNE_LINK_DIR` で明示します。相手機はペア受付時の `--dir` を `tune-agent status --dir <同じディレクトリ>` に指定し、返る `dir` を照合します。受付時に `--dir` を省略した場合は `KATALA_TUNE_AGENT_DIR` または既定値を確認してください。操作卓の `agent-peers` 出力の `me` は操作卓自身の指紋で、相手機 `status` の `peers` 内の操作卓の指紋と照合します。操作卓の `peers` 内の相手機の指紋は、相手機 `status` の `device.fingerprint` と照合します。片側の登録が欠ける場合は欠けたまま記録し、推測で一致扱いしません。
+
+解除が必要と確認できるまで実行しないでください。操作卓側の `tune agent-unpair` には**相手機の指紋**を指定し、相手機側の `tune-agent unpair` には**操作卓の指紋**を指定します。必要な側だけ実行し、相手機では確認済み `--dir` を明示します。勝手な解除や再試行はしません。
+
+操作卓が POSIX shell の場合、各コマンドの直前に同じ対象を付けます。先頭の環境変数指定は当該コマンドだけに効き、元の shell の設定は変わりません。
+
+```sh
+KATALA_TUNE_LINK_DIR='<確認済みの操作卓 link ディレクトリ>' tune agent-peers
+# 出力の dir と対象の指紋を確認し、解除が必要な場合だけ実行する
+KATALA_TUNE_LINK_DIR='<同じ操作卓 link ディレクトリ>' tune agent-unpair '<確認済みの相手の指紋>'
+```
+
+PowerShell では、次のブロックごとに一時設定し、終了時に元の値または未設定状態を復元します。解除コマンドは確認後に別ブロックとして実行します。
+
+```powershell
+& {
+  $previousLinkDir = $env:KATALA_TUNE_LINK_DIR
+  try {
+    $env:KATALA_TUNE_LINK_DIR = '<確認済みの操作卓 link ディレクトリ>'
+    tune agent-peers
+  } finally {
+    if ($null -eq $previousLinkDir) { Remove-Item Env:KATALA_TUNE_LINK_DIR -ErrorAction SilentlyContinue }
+    else { $env:KATALA_TUNE_LINK_DIR = $previousLinkDir }
+  }
+}
+# 出力の dir と対象の指紋を確認し、解除が必要な場合だけ実行する
+& {
+  $previousLinkDir = $env:KATALA_TUNE_LINK_DIR
+  try {
+    $env:KATALA_TUNE_LINK_DIR = '<同じ操作卓 link ディレクトリ>'
+    tune agent-unpair '<確認済みの相手の指紋>'
+  } finally {
+    if ($null -eq $previousLinkDir) { Remove-Item Env:KATALA_TUNE_LINK_DIR -ErrorAction SilentlyContinue }
+    else { $env:KATALA_TUNE_LINK_DIR = $previousLinkDir }
+  }
+}
+```
+
+接続画面でペア済みの tune-agent を選び「応答を確認」を押すと、認証済みの接続で hello を1回要求します。確認時刻、要求の往復時間、相手の OS とバージョンが表示されます。検証時は明示した台帳・データと `--selftest --link-hello <登録済みの指紋>` で同じ操作を実行できます。

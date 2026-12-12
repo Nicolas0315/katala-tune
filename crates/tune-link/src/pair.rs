@@ -302,10 +302,15 @@ pub struct Paired {
 
 /// 操作卓の側: コードでペアリングする
 pub async fn initiate<T: Transport>(t: &mut T, code: &Code, me: &DeviceKeys, my_name: &str) -> Result<Paired> {
-    timeout(ATTEMPT_TIMEOUT, initiate_inner(t, code, me, my_name)).await.unwrap_or(Err(Error::Timeout))
+    let mut sent_card = false;
+    let result = timeout(ATTEMPT_TIMEOUT, initiate_inner(t, code, me, my_name, &mut sent_card)).await.unwrap_or(Err(Error::Timeout));
+    match result {
+        Err(_) if sent_card => Err(Error::PairOutcomeUnknown),
+        other => other,
+    }
 }
 
-async fn initiate_inner<T: Transport>(t: &mut T, code: &Code, me: &DeviceKeys, my_name: &str) -> Result<Paired> {
+async fn initiate_inner<T: Transport>(t: &mut T, code: &Code, me: &DeviceKeys, my_name: &str, sent_card: &mut bool) -> Result<Paired> {
     let (spake, msg_a) = Spake2::<Ed25519Group>::start_a(&code.password(), &Identity::new(ID_CONSOLE), &Identity::new(ID_AGENT));
     let mut first = MAGIC.to_vec();
     first.extend_from_slice(&msg_a);
@@ -332,6 +337,8 @@ async fn initiate_inner<T: Transport>(t: &mut T, code: &Code, me: &DeviceKeys, m
         return Err(Error::Protocol("名刺の静的鍵が、Noise で確かめた鍵と違う".into()));
     }
     let n = hs.write_message(&me.card(my_name).to_json(), &mut buf)?;
+    // 送信失敗でも相手には一部または全部が届いた可能性がある。
+    *sent_card = true;
     t.send(&buf[..n]).await?;
     let mut tr = hs.into_transport_mode()?;
     let ack = t.recv().await?;

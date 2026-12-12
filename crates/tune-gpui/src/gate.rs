@@ -15,12 +15,12 @@ pub const TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
+    pub id: u64,
     pub title: String,
     pub detail: String,
 }
 
 struct Slot {
-    id: u64,
     pending: Pending,
     tx: oneshot::Sender<bool>,
 }
@@ -71,6 +71,18 @@ impl Gate {
         self.lock().closed
     }
 
+    /// 確認を挟まないコピー要求の世代。確認中や画面終了後は開始できない。
+    pub fn copy_token(&self) -> Option<u64> {
+        let state = self.lock();
+        (!state.closed && state.slot.is_none()).then_some(state.next_id)
+    }
+
+    /// 生成中に確認が開かれた要求を失効し、クリップボード操作中の確認開始と直列化する。
+    pub(crate) fn admit_copy(&self, token: u64) -> Option<impl Drop + '_> {
+        let state = self.lock();
+        (!state.closed && state.slot.is_none() && state.next_id == token).then_some(state)
+    }
+
     /// Serialize final producer permission with window close. Call only after
     /// blocking validation; retain this guard over the IO-free host commit.
     pub(crate) fn admit(&self) -> Result<impl Drop + '_, String> {
@@ -83,7 +95,21 @@ impl Gate {
 
     /// 操作者の答え。確認が出ていなければ何もしない
     pub fn answer(&self, ok: bool) {
-        let slot = self.lock().slot.take();
+        self.answer_current(None, ok);
+    }
+
+    pub fn answer_shown(&self, id: u64, ok: bool) {
+        self.answer_current(Some(id), ok);
+    }
+
+    fn answer_current(&self, id: Option<u64>, ok: bool) {
+        let slot = {
+            let mut state = self.lock();
+            if id.is_some() && state.slot.as_ref().map(|s| s.pending.id) != id {
+                return;
+            }
+            state.slot.take()
+        };
         if let Some(s) = slot {
             let _ = s.tx.send(ok);
             (self.on_change)();
@@ -104,7 +130,7 @@ impl Gate {
                     }
                     st.next_id += 1;
                     let id = st.next_id;
-                    st.slot = Some(Slot { id, pending: Pending { title, detail }, tx });
+                    st.slot = Some(Slot { pending: Pending { id, title, detail }, tx });
                     id
                 };
                 (this.on_change)();
@@ -112,7 +138,7 @@ impl Gate {
                 {
                     // 時間切れ・置き換わりのとき、自分の確認が残っていれば片付ける
                     let mut st = this.lock();
-                    if st.slot.as_ref().is_some_and(|s| s.id == id) {
+                    if st.slot.as_ref().is_some_and(|s| s.pending.id == id) {
                         st.slot = None;
                     }
                 }
@@ -142,6 +168,26 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("確認が出なかった");
+    }
+
+    #[tokio::test]
+    async fn copy_token_is_revoked_by_confirmation_even_after_it_closes() {
+        let (g, _) = gate();
+        let old = g.copy_token().unwrap();
+        assert!(g.admit_copy(old).is_some());
+        let run = tokio::spawn((g.confirm())("確認".into(), "本文".into()));
+        wait_pending(&g).await;
+        assert!(g.copy_token().is_none());
+        assert!(g.admit_copy(old).is_none());
+        g.answer(false);
+        assert!(!run.await.unwrap());
+        assert!(g.admit_copy(old).is_none());
+        let current = g.copy_token().unwrap();
+        assert_ne!(old, current);
+        assert!(g.admit_copy(current).is_some());
+        g.close();
+        assert!(g.copy_token().is_none());
+        assert!(g.admit_copy(current).is_none());
     }
 
     #[test]
@@ -179,7 +225,7 @@ mod tests {
     async fn only_an_explicit_approval_goes_ahead() {
         let (g, changes) = gate();
         let run = tokio::spawn((g.confirm())("見出し".into(), "本文".into()));
-        assert_eq!(wait_pending(&g).await, Pending { title: "見出し".into(), detail: "本文".into() });
+        assert_eq!(wait_pending(&g).await, Pending { id: 1, title: "見出し".into(), detail: "本文".into() });
         g.answer(true);
         assert!(run.await.unwrap());
         assert!(g.pending().is_none());
@@ -218,7 +264,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(!first.await.unwrap(), "置き換えられた確認は進まない");
-        g.answer(true);
+        let current = g.pending().unwrap().id;
+        g.answer_shown(current - 1, true);
+        assert_eq!(g.pending().unwrap().id, current);
+        g.answer_shown(current, true);
         assert!(second.await.unwrap());
     }
 

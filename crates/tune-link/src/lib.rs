@@ -47,6 +47,10 @@ pub enum Error {
     Unpaired,
     /// 時間切れ
     Timeout,
+    /// 名刺の送信後に確認が完了せず、相手側の登録状態が分からない。
+    PairOutcomeUnknown,
+    /// 相手の登録確認後、この操作卓の台帳への保存が失敗した。
+    PairLocalStoreUnknown,
     /// 鍵・台帳のファイル
     Store(String),
 }
@@ -61,6 +65,10 @@ impl fmt::Display for Error {
             Error::Refused(r) => write!(f, "受け付けていない: {r}"),
             Error::Unpaired => write!(f, "ペアしていない相手"),
             Error::Timeout => write!(f, "時間切れ"),
+            Error::PairOutcomeUnknown => write!(f, "ペアリング結果不明: 相手機に登録された可能性があります。再試行前に双方のペア台帳を確認してください"),
+            Error::PairLocalStoreUnknown => {
+                write!(f, "相手機の登録は確認しましたが、この操作卓の台帳への保存結果は不明です。再試行前に双方のペア台帳を確認してください")
+            }
             Error::Store(s) => write!(f, "{s}"),
         }
     }

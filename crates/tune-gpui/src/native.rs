@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Application, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, MouseButton, PathBuilder, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, hsla, img, point, prelude::*, px, rgb, size, uniform_list,
+    App, Application, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, MouseButton, PathBuilder, ScrollHandle,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, canvas, div, hsla, img, point, prelude::*, px, rgb, size, uniform_list,
 };
 use model::{Finding, Health, NodeView, Severity};
 use tune_core::db::now_ms;
@@ -34,7 +34,12 @@ use tune_core::engine::Engine;
 use tune_core::live::{Live, Owner, ProcessRoute, Stop};
 use tune_core::nodes;
 
-actions!(tune, [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord]);
+actions!(
+    tune,
+    [Quit, CloseWindow, GoOverview, NextPage, PreviousPage, Refresh, FocusSearch, FocusContent, ToggleFocus, NextRow, PreviousRow, CopyRecord, CheckPeerHello]
+);
+
+actions!(tune, [BeginPairing, ReviewPairing, ApprovePairing]);
 
 #[cfg(target_os = "macos")]
 actions!(tune, [OsQuery, OsRequestPermission, OsOpenSettings, OsSendSyntheticTest, OsEnableLogin, OsDisableLogin]);
@@ -228,7 +233,7 @@ fn page_desc(page: Page) -> &'static str {
         Page::Processes => "直近の分析時点の、アプリ別の使用量。メモリの多い上位を機体ごとに出します。",
         Page::Security => "ネットワークとセキュリティの監視の状態。読み取りだけで、遮断や設定の変更はしません。",
         Page::Network => "設定確認と外部到達診断。選んだボタンを押したときだけ実行します。",
-        Page::Link => "ペア済みの tune-agent の一覧。ペアリングと解除は、鍵を扱うためここではしません。",
+        Page::Link => "ペア済みの tune-agent を選んで応答と往復時間を確認できます。",
         Page::Review => "task-completion.v1 の申告を一時表示します。検証・受入・完了は判定しません。",
         Page::Power => "機体ごとの電力。計測できていない値は 0 ではなく「–」と不足項目で示します。",
         Page::Specs => "保存済みのスペック報告を、部品の区分ごとに機体を並べて比べます。",
@@ -463,6 +468,7 @@ struct TuneApp {
     page: Page,
     reader: Reader,
     generation: u64,
+    copy_generation: u64,
     loading: bool,
     panel: Option<Result<Panel, String>>,
     dashboard: Option<Result<DashboardView, String>>,
@@ -472,8 +478,11 @@ struct TuneApp {
     query: String,
     log_level: LogLevel,
     search: Entity<SearchInput>,
+    pair_form: Option<(Entity<SearchInput>, Entity<SearchInput>)>,
     focus: FocusHandle,
     selected_row: Option<usize>,
+    selected_finding: Option<usize>,
+    detail_scroll: ScrollHandle,
     scroll: UniformListScrollHandle,
     probing: bool,
     collection: std::rc::Rc<std::cell::RefCell<Job>>,
@@ -571,12 +580,16 @@ impl TuneApp {
             query: String::new(),
             log_level: LogLevel::All,
             search,
+            pair_form: None,
             focus,
             selected_row: None,
+            selected_finding: None,
+            detail_scroll: ScrollHandle::new(),
             scroll: UniformListScrollHandle::new(),
             probing: false,
             collection: handles.job.clone(),
             notice: None,
+            copy_generation: 0,
             live_notice: None,
             review: None,
             review_error: None,
@@ -603,7 +616,9 @@ impl TuneApp {
                         }
                         // Age/source labels and brief() are memory-only. SQLite
                         // reloads are explicit or follow saved-data dirty events.
-                        if app.page == Page::Dashboard && app.selected.is_none() && app.dashboard_clock.elapsed() >= Duration::from_secs(1) {
+                        let show_clock = app.page == Page::Dashboard && app.selected.is_none()
+                            || app.page == Page::Link && app.collection.borrow().result.as_ref().is_some_and(|r| r.hello_at.is_some());
+                        if show_clock && app.dashboard_clock.elapsed() >= Duration::from_secs(1) {
                             app.dashboard_clock = Instant::now();
                             cx.notify();
                         }
@@ -640,7 +655,15 @@ impl TuneApp {
                                 }
                                 // Keep the previous diagnostic visible even if a read
                                 // fails; the current ledger error remains in notice.
-                                app.panel = app.collection.borrow().restore_network(app.page, response.panel);
+                                let next = app.collection.borrow().restore_network(app.page, response.panel);
+                                if app.page == Page::Link {
+                                    app.selected_row = crate::panels::link_selection(
+                                        app.panel.as_ref().and_then(|p| p.as_ref().ok()),
+                                        app.selected_row,
+                                        next.as_ref().and_then(|p| p.as_ref().ok()),
+                                    );
+                                }
+                                app.panel = next;
                                 app.dashboard = response.dashboard;
                                 if app.page == Page::Review && app.selected.is_none() {
                                     app.panel = Some(Ok(app.review_panel()));
@@ -667,6 +690,7 @@ impl TuneApp {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
+        self.selected_finding = None;
         self.loading = true;
         self.panel = self.collection.borrow().restore_network(self.page, self.panel.take());
         let route = self.selected.clone().map_or(Route::Page(self.page), Route::Node);
@@ -720,6 +744,7 @@ impl TuneApp {
         }
         self.live_notice = None;
         self.live.take_notice();
+        self.clear_pair_form(cx);
         self.page = page;
         self.selected = selected;
         self.query.clear();
@@ -776,6 +801,22 @@ impl TuneApp {
     }
 
     fn select_row(&mut self, direction: isize, cx: &mut Context<Self>) {
+        if self.gate.pending().is_some() {
+            return;
+        }
+        if let Some(node) = self.selected.as_ref().and_then(|id| self.nodes.iter().find(|n| &n.id == id)) {
+            let next = model::next_copyable_finding(&node.findings, self.selected_finding, direction);
+            if next != self.selected_finding {
+                self.copy_generation = self.copy_generation.wrapping_add(1);
+            }
+            self.selected_finding = next;
+            if let Some(index) = next {
+                let help = node.findings.iter().any(|f| f.id.is_some());
+                self.detail_scroll.scroll_to_item(model::finding_scroll_index(self.live.on(&node.id), help, index));
+            }
+            cx.notify();
+            return;
+        }
         let Some(Ok(panel)) = self.panel.as_ref() else {
             return;
         };
@@ -1127,8 +1168,77 @@ impl TuneApp {
         div().id("overview-scroll").flex_1().overflow_y_scroll().child(grid)
     }
 
-    fn finding_row(f: &Finding, node_id: &str, idx: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn copy_finding(&mut self, node: String, finding: String, cx: &mut Context<Self>) {
+        let Some(gate_token) = self.gate.copy_token() else {
+            return;
+        };
+        self.copy_generation = self.copy_generation.wrapping_add(1);
+        let request = self.copy_generation;
+        let generation = self.generation;
+        let engine = self.engine.clone();
+        let node_for_task = node.clone();
+        let task = self.rt.spawn_blocking(move || engine.handoff_prepare(&node_for_task, &finding).map(|p| p.prompt));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                // 離れた画面や後から押した要求の結果でクリップボードを上書きしない。
+                let gate = app.gate.clone();
+                let admission = gate.admit_copy(gate_token);
+                match model::copy_status(request, app.copy_generation, generation, app.generation, &node, app.selected.as_deref(), admission.is_none()) {
+                    model::CopyStatus::Obsolete => return,
+                    model::CopyStatus::Blocked => {
+                        app.notice = Some("確認画面が開いたためコピーしませんでした。確認を閉じて再度操作してください".into());
+                        cx.notify();
+                        return;
+                    }
+                    model::CopyStatus::Refreshed => {
+                        app.notice = Some("画面が更新されたためコピーしませんでした。もう一度押してください".into());
+                        cx.notify();
+                        return;
+                    }
+                    model::CopyStatus::Current => {}
+                }
+                match result {
+                    Ok(Ok(prompt)) => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
+                        app.notice = Some("調査プロンプトのコピーを要求しました。貼り付けた内容と送信先を確認してください".into());
+                    }
+                    Ok(Err(reason)) => app.notice = Some(format!("コピーできませんでした: {reason}")),
+                    Err(_) => app.notice = Some("コピーの準備が中断されました".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn finding_row(f: &Finding, node_id: &str, idx: usize, selected: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let color = severity_color(f.severity);
+        let copy = f.id.clone().map(|finding| {
+            let node = node_id.to_string();
+            div()
+                .id(("copy-finding", idx))
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .border_1()
+                .border_color(palette::line())
+                .hover(|d| d.border_color(palette::accent()))
+                .child("AI 調査用にコピー")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, _, cx| {
+                        if app.gate.pending().is_some() {
+                            return;
+                        }
+                        app.selected_finding = Some(idx);
+                        app.copy_finding(node.clone(), finding.clone(), cx);
+                        cx.notify();
+                    }),
+                )
+        });
         let proposal = f.action.clone().map(|action| {
             let (node, title) = (node_id.to_string(), format!("{}（{}）", f.action_label, f.title));
             div()
@@ -1153,6 +1263,7 @@ impl TuneApp {
             .bg(palette::card())
             .border_l_2()
             .border_color(color)
+            .when(selected, |d| d.border_2().border_color(palette::accent()))
             .child(
                 div()
                     .flex()
@@ -1164,6 +1275,7 @@ impl TuneApp {
             .when(!f.detail.is_empty(), |d| d.child(div().text_xs().text_color(palette::muted()).child(f.detail.clone())))
             .when(!f.advice.is_empty(), |d| d.child(div().text_xs().child(f.advice.clone())))
             .when_some(proposal, |d, p| d.child(div().flex().child(p)))
+            .when_some(copy, |d, c| d.child(div().flex().child(c)))
     }
 
     fn detail(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1232,21 +1344,18 @@ impl TuneApp {
                 );
             }
         }
-        let mut list = div().flex().flex_col().gap_2();
-        for (i, f) in n.findings.iter().enumerate() {
-            list = list.child(Self::finding_row(f, id, i, cx));
-        }
         let body = match &n.health {
-            Health::Excluded(reason) => div().text_sm().text_color(palette::muted()).child(format!("対象外: {reason}。接続や分析は実行しません。")),
-            Health::Failed(e) => div().text_sm().text_color(palette::crit()).child(format!("直近の分析に失敗: {e}")),
-            Health::Unobserved => div().text_sm().text_color(palette::muted()).child("まだ分析していません。「全機を分析」を押してください。"),
-            Health::Scored(_) if n.findings.is_empty() => div().text_sm().text_color(palette::ok()).child("所見はありません"),
-            Health::Scored(_) => list,
+            Health::Excluded(reason) => Some(div().text_sm().text_color(palette::muted()).child(format!("対象外: {reason}。接続や分析は実行しません。"))),
+            Health::Failed(e) => Some(div().text_sm().text_color(palette::crit()).child(format!("直近の分析に失敗: {e}"))),
+            Health::Unobserved => Some(div().text_sm().text_color(palette::muted()).child("まだ分析していません。「全機を分析」を押してください。")),
+            Health::Scored(_) if n.findings.is_empty() => Some(div().text_sm().text_color(palette::ok()).child("所見はありません")),
+            Health::Scored(_) => None,
         };
-        div()
+        let mut detail = div()
             .id("detail")
             .flex_1()
             .overflow_y_scroll()
+            .track_scroll(&self.detail_scroll)
             .flex()
             .flex_col()
             .gap_4()
@@ -1254,7 +1363,20 @@ impl TuneApp {
             .child(facts)
             .when_some(live_panel, |d, p| d.child(p))
             .child(trends)
-            .child(body)
+            .when(n.findings.iter().any(|f| f.id.is_some()), |d| {
+                let choice = self
+                    .selected_finding
+                    .and_then(|i| n.findings.get(i).map(|f| (i, f)))
+                    .map_or_else(|| "未選択".to_string(), |(i, f)| format!("選択中 {}/{}: {}", i + 1, n.findings.len(), f.title));
+                d.child(div().text_xs().text_color(palette::muted()).child(format!("↑↓ で所見を選択、Cmd/Ctrl+C で AI 調査用にコピー · {choice}")))
+            })
+            .when_some(body, |d, b| d.child(b));
+        if matches!(&n.health, Health::Scored(_)) {
+            for (i, f) in n.findings.iter().enumerate() {
+                detail = detail.child(Self::finding_row(f, id, i, self.selected_finding == Some(i), cx));
+            }
+        }
+        detail
     }
     fn monitor_command(&mut self, command: &'static str, patch: Option<serde_json::Value>) {
         let (host, engine, result, records, dirty) =
@@ -1797,6 +1919,9 @@ impl TuneApp {
             );
         }
         let mut body = div().flex_1().min_h_0().flex().flex_col().child(toolbar);
+        if self.page == Page::Link {
+            body = body.child(self.pairing(cx));
+        }
         if self.page == Page::Logs {
             let mut levels = div().flex().gap_2().px_5().pb_3();
             for (i, level) in LogLevel::ALL.into_iter().enumerate() {
@@ -1946,6 +2071,20 @@ impl TuneApp {
                                     .child("コピー")
                                     .on_mouse_down(MouseButton::Left, cx.listener(|app, _, _, cx| app.copy_record(cx))),
                             )
+                            .when(row.agent.is_some(), |d| {
+                                d.child(
+                                    div()
+                                        .id("agent-hello")
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(palette::card())
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .child("応答を確認 (Enter)")
+                                        .on_mouse_down(MouseButton::Left, cx.listener(|_, _, window, cx| window.dispatch_action(Box::new(CheckPeerHello), cx))),
+                                )
+                            })
                             .when_some(row.undo.clone(), |d, id| {
                                 d.child(
                                     div()
@@ -1981,6 +2120,8 @@ impl TuneApp {
 
     /// 変更操作の確認。1 番目（既定）は「やめる」。「実行する」を押したときだけ進む。背景を押しても進まない
     fn confirm_modal(&self, p: gate::Pending, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = p.id;
+        let pairing = p.title == collection::PAIR_TITLE;
         div()
             .id("confirm-overlay")
             .absolute()
@@ -1994,8 +2135,8 @@ impl TuneApp {
             .occlude()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|app, _, _, cx| {
-                    app.gate.answer(false);
+                cx.listener(move |app, _, _, cx| {
+                    app.gate.answer_shown(shown, false);
                     cx.notify();
                 }),
             )
@@ -2035,11 +2176,11 @@ impl TuneApp {
                                     .cursor_pointer()
                                     .bg(palette::accent())
                                     .text_color(rgb(0xffffff))
-                                    .child("やめる")
+                                    .child(if pairing { "やめる (Esc)" } else { "やめる" })
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|app, _, _, cx| {
-                                            app.gate.answer(false);
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.gate.answer_shown(shown, false);
                                             cx.notify();
                                         }),
                                     ),
@@ -2055,11 +2196,11 @@ impl TuneApp {
                                     .border_1()
                                     .border_color(palette::crit())
                                     .text_color(palette::crit())
-                                    .child("実行する")
+                                    .child(if pairing { "実行する (Alt+Y)" } else { "実行する" })
                                     .on_mouse_down(
                                         MouseButton::Left,
-                                        cx.listener(|app, _, _, cx| {
-                                            app.gate.answer(true);
+                                        cx.listener(move |app, _, _, cx| {
+                                            app.gate.answer_shown(shown, true);
                                             cx.notify();
                                         }),
                                     ),
@@ -2161,7 +2302,91 @@ impl TuneApp {
             .child(self.record_panel(cx))
     }
 
-    fn copy_record(&self, cx: &mut Context<Self>) {
+    fn clear_pair_form(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, code)) = self.pair_form.take() {
+            code.update(cx, |field, cx| field.reset("", cx));
+        }
+    }
+
+    fn begin_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::Link || self.pair_form.is_some() || self.probing || self.collection.borrow().running.is_some() || self.gate.pending().is_some() {
+            return;
+        }
+        let host = cx.new(|cx| SearchInput::field("相手機のホスト名または IP[:port]", false, cx));
+        let code = cx.new(|cx| SearchInput::field("一時コード", true, cx));
+        host.focus_handle(cx).focus(window);
+        self.pair_form = Some((host, code));
+        cx.notify();
+    }
+
+    fn submit_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((host, code)) = self.pair_form.as_ref() else { return };
+        let addr = host.read(cx).text().trim().to_owned();
+        let code = code.update(cx, |field, cx| field.take_code(cx));
+        self.clear_pair_form(cx);
+        self.focus.focus(window);
+        let endpoint = tune_link::client::split_addr(&addr, tune_link::PAIR_PORT).ok().filter(|(host, port)| {
+            !host.is_empty() && *port != 0 && addr.len() <= 255 && addr.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-:[]".contains(&c))
+        });
+        let mut job = self.collection.borrow_mut();
+        let result = match (endpoint, code) {
+            (Some((host, port)), Some(code)) if !self.probing => self.monitor.start_pair_from_ui(&mut job, format!("{host}:{port}"), code, &self.gate),
+            (None, _) => Err("相手機のホスト名またはアドレスとポートを確認してください".into()),
+            (_, None) => Err("相手機に表示された6桁のコードを入力してください".into()),
+            _ => Err("現在の収集が終わってから実行してください".into()),
+        };
+        if let Err(error) = result {
+            self.notice = Some(error);
+        }
+        cx.notify();
+    }
+
+    fn pairing(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let section = div().px_5().pb_3().flex().flex_col().gap_2();
+        let button = |label: &'static str| div().id(label).px_3().py_2().rounded_md().bg(palette::card()).text_sm().cursor_pointer().child(label);
+        if let Some((host, code)) = &self.pair_form {
+            section
+                .child(div().text_sm().child("相手機で tune-agent pair を開き、待受先と6桁のコードを入力してください。"))
+                .child(div().flex().gap_2().child(div().flex_1().min_w_0().child(host.clone())).child(div().w(px(145.)).child(code.clone())))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(button("やめる (Esc)").on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, _, _, cx| {
+                                app.clear_pair_form(cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            button("送信先を確認 (Alt+Enter)").on_mouse_down(MouseButton::Left, cx.listener(|app, _, window, cx| app.submit_pair(window, cx))),
+                        ),
+                )
+        } else {
+            section
+                .child(div().child(button("機体をペア登録… (Alt+P)").on_mouse_down(MouseButton::Left, cx.listener(|app, _, win, cx| app.begin_pair(win, cx)))))
+        }
+    }
+
+    fn copy_record(&mut self, cx: &mut Context<Self>) {
+        if self.gate.pending().is_some() {
+            return;
+        }
+        if let Some((node, finding)) = self.selected.as_ref().and_then(|id| {
+            self.nodes
+                .iter()
+                .find(|n| &n.id == id)
+                .and_then(|n| self.selected_finding.and_then(|i| n.findings.get(i)).and_then(|f| f.id.as_ref()).map(|finding| (id.clone(), finding.clone())))
+        }) {
+            self.copy_finding(node, finding, cx);
+            return;
+        }
+        if self.selected.is_some() {
+            self.notice = Some("コピーする所見を ↑↓ で選んでください".into());
+            cx.notify();
+            return;
+        }
         if let Some(row) = self.panel.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| self.selected_row.and_then(|i| p.rows.get(i))) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{}\n{}\n{}", row.title, row.badge, row.detail)));
         }
@@ -2189,7 +2414,7 @@ impl Render for TuneApp {
             None => self.record_panel(cx).into_any_element(),
         };
         let root = div()
-            .key_context("Browser")
+            .key_context(if self.page == Page::Link && self.selected.is_none() { "Browser PeerList" } else { "Browser" })
             .track_focus(&self.focus)
             .on_action(cx.listener(|app, _: &Quit, _, cx| {
                 app.close_ui();
@@ -2209,8 +2434,30 @@ impl Render for TuneApp {
                     app.search.focus_handle(cx).focus(window);
                 }
             }))
-            .on_action(cx.listener(|app, _: &FocusContent, window, _| app.focus.focus(window)))
+            .on_action(cx.listener(|app, _: &FocusContent, window, cx| {
+                if let Some(p) = app.gate.pending().filter(|p| p.title == collection::PAIR_TITLE) {
+                    app.gate.answer_shown(p.id, false);
+                }
+                if app.pair_form.is_some() {
+                    app.clear_pair_form(cx);
+                    cx.notify();
+                }
+                app.focus.focus(window);
+            }))
+            .on_action(cx.listener(|app, _: &BeginPairing, win, cx| app.begin_pair(win, cx)))
+            .on_action(cx.listener(|app, _: &ReviewPairing, win, cx| app.submit_pair(win, cx)))
+            .when_some(self.gate.pending().filter(|p| p.title == collection::PAIR_TITLE), |d, p| {
+                d.on_action(cx.listener(move |app, _: &ApprovePairing, _, _| app.gate.answer_shown(p.id, true)))
+            })
             .on_action(cx.listener(|app, _: &ToggleFocus, window, cx| {
+                if let Some((host, code)) = &app.pair_form {
+                    if host.focus_handle(cx).is_focused(window) {
+                        code.focus_handle(cx).focus(window);
+                    } else {
+                        host.focus_handle(cx).focus(window);
+                    }
+                    return;
+                }
                 if app.selected.is_none()
                     && !matches!(app.page, Page::Overview | Page::Dashboard | Page::Network)
                     && !app.search.focus_handle(cx).is_focused(window)
@@ -2222,6 +2469,20 @@ impl Render for TuneApp {
             }))
             .on_action(cx.listener(|app, _: &NextRow, _, cx| app.select_row(1, cx)))
             .on_action(cx.listener(|app, _: &PreviousRow, _, cx| app.select_row(-1, cx)))
+            .on_action(cx.listener(|app, _: &CheckPeerHello, _, cx| {
+                if app.page == Page::Link
+                    && !app.probing
+                    && app.collection.borrow().running.is_none()
+                    && let Some(peer) =
+                        app.panel.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| p.rows.get(app.selected_row?)).and_then(|row| row.agent.clone())
+                {
+                    let mut job = app.collection.borrow_mut();
+                    if let Err(error) = app.monitor.start_hello_from_ui(&mut job, peer, &app.gate) {
+                        job.result = Some(collection::Receipt::error(Kind::LinkHello, &error));
+                    }
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|app, _: &CopyRecord, _, cx| app.copy_record(cx)));
         // Window-scoped handlers let the native menu validate availability.
         // NativeHost's mutex remains the final guard if dispatch races a render.
@@ -2482,7 +2743,8 @@ fn finish_shutdown(rt: &tokio::runtime::Runtime, host: &crate::monitor_host::Mon
 }
 
 pub fn run(options: startup::Options) {
-    let startup::Options { config, data, selftest, resident, hidden, open, live_id, logs, confirm_demo, review: review_path, shutdown_check } = options;
+    let startup::Options { config, data, selftest, resident, hidden, open, live_id, hello_peer, logs, confirm_demo, review: review_path, shutdown_check } =
+        options;
     // No Engine, DB, runtime producer, OS permission or tray exists in a secondary.
     let instance = if selftest {
         None
@@ -2582,6 +2844,10 @@ pub fn run(options: startup::Options) {
             KeyBinding::new("escape", FocusContent, Some("Browser")),
             KeyBinding::new("tab", ToggleFocus, Some("Browser")),
             KeyBinding::new("shift-tab", ToggleFocus, Some("Browser")),
+            KeyBinding::new("alt-p", BeginPairing, Some("PeerList")),
+            KeyBinding::new("alt-enter", ReviewPairing, Some("PeerList")),
+            KeyBinding::new("alt-y", ApprovePairing, Some("PeerList")),
+            KeyBinding::new("enter", CheckPeerHello, Some("PeerList && !SearchInput")),
             KeyBinding::new("down", NextRow, Some("Browser && !SearchInput")),
             KeyBinding::new("up", PreviousRow, Some("Browser && !SearchInput")),
         ]);
@@ -2818,6 +3084,45 @@ pub fn run(options: startup::Options) {
                         }
                         if visit % 2 == 1 {
                             count += 1;
+                        }
+                    }
+                    if let Some(fingerprint) = hello_peer {
+                        window.update(cx, |app, _, cx| app.navigate(Page::Link, None, cx)).map_err(|e| e.to_string())?;
+                        let deadline = Instant::now() + Duration::from_secs(20);
+                        let mut requested = false;
+                        loop {
+                            cx.background_executor().timer(Duration::from_millis(100)).await;
+                            let receipt = window
+                                .update(cx, |app, window, cx| -> Result<_, String> {
+                                    if !requested && !app.loading {
+                                        let panel = app.panel.as_ref().and_then(|p| p.as_ref().ok()).ok_or("接続画面を開けません")?;
+                                        app.selected_row = Some(
+                                            panel
+                                                .rows
+                                                .iter()
+                                                .position(|row| row.agent.as_ref().is_some_and(|p| p.fingerprint() == fingerprint))
+                                                .ok_or("指定した指紋が未登録です")?,
+                                        );
+                                        app.focus.focus(window);
+                                        window.on_next_frame(|window, cx| {
+                                            window.dispatch_keystroke(gpui::Keystroke::parse("enter").expect("static peer shortcut"), cx);
+                                        });
+                                        cx.notify();
+                                        requested = true;
+                                    }
+                                    Ok(app.collection.borrow().result.as_ref().filter(|r| r.kind == Kind::LinkHello).map(|r| (r.complete, r.copy_text())))
+                                })
+                                .map_err(|e| e.to_string())??;
+                            if let Some((success, detail)) = receipt {
+                                if success != 1 {
+                                    return Err(format!("hello failed: {detail}"));
+                                }
+                                println!("selftest link hello {detail}");
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                return Err("hello 計測結果の時間切れ".into());
+                            }
                         }
                     }
                     if let Some(id) = live_id {
