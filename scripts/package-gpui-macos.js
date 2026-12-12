@@ -10,7 +10,7 @@ const at = p => path.join(root, p);
 const { version } = require('../package.json');
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
 const target = at('target/gpui');
-execFileSync(process.execPath, [at('scripts/gpui-cargo.js'), 'build', '--locked', '--release', '--package', 'tune-gpui', '--target-dir', target], { cwd: root, stdio: 'inherit' });
+execFileSync('cargo', ['gpui', 'build', '--locked', '--release', '--package', 'tune-gpui', '--target-dir', target], { cwd: root, stdio: 'inherit' });
 const app = at('dist/Katala Tune GPUI Preview.app');
 const contents = path.join(app, 'Contents');
 fs.mkdirSync(path.join(contents, 'MacOS'), { recursive: true });
