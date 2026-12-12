@@ -14,6 +14,7 @@ mod ai_usage;
 mod baseline;
 mod checks;
 mod inventory;
+mod legacy_import;
 mod logs;
 pub mod metrics;
 mod monitor_events;
@@ -34,6 +35,7 @@ pub use ai_sessions::{AiIngested, SESSION_PAGE_MAX, Session as AiSession, TOK_KE
 pub use ai_usage::{UsageRow, UsageWindow, dup_delta, span_state, summarize_usage};
 pub use checks::{Change, Check};
 pub use inventory::InventorySaved;
+pub use legacy_import::LegacyDbSnapshot;
 pub use logs::{LogCount, LogRow, TopSignature};
 pub use netsec::NET_EVENT_DAYS;
 pub use provenance::{RunMeta, SpanIn, is_lower_hex, sha256_hex};
