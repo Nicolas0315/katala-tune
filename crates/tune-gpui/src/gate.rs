@@ -71,6 +71,18 @@ impl Gate {
         self.lock().closed
     }
 
+    /// 確認を挟まないコピー要求の世代。確認中や画面終了後は開始できない。
+    pub fn copy_token(&self) -> Option<u64> {
+        let state = self.lock();
+        (!state.closed && state.slot.is_none()).then_some(state.next_id)
+    }
+
+    /// 生成中に確認が開かれた要求を失効し、クリップボード操作中の確認開始と直列化する。
+    pub(crate) fn admit_copy(&self, token: u64) -> Option<impl Drop + '_> {
+        let state = self.lock();
+        (!state.closed && state.slot.is_none() && state.next_id == token).then_some(state)
+    }
+
     /// Serialize final producer permission with window close. Call only after
     /// blocking validation; retain this guard over the IO-free host commit.
     pub(crate) fn admit(&self) -> Result<impl Drop + '_, String> {
@@ -142,6 +154,26 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         panic!("確認が出なかった");
+    }
+
+    #[tokio::test]
+    async fn copy_token_is_revoked_by_confirmation_even_after_it_closes() {
+        let (g, _) = gate();
+        let old = g.copy_token().unwrap();
+        assert!(g.admit_copy(old).is_some());
+        let run = tokio::spawn((g.confirm())("確認".into(), "本文".into()));
+        wait_pending(&g).await;
+        assert!(g.copy_token().is_none());
+        assert!(g.admit_copy(old).is_none());
+        g.answer(false);
+        assert!(!run.await.unwrap());
+        assert!(g.admit_copy(old).is_none());
+        let current = g.copy_token().unwrap();
+        assert_ne!(old, current);
+        assert!(g.admit_copy(current).is_some());
+        g.close();
+        assert!(g.copy_token().is_none());
+        assert!(g.admit_copy(current).is_none());
     }
 
     #[test]
