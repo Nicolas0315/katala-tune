@@ -379,8 +379,10 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let copied = root.join("reader.exe");
         std::fs::write(&copied, bytes).unwrap();
-        let other = PinnedWindowsExecutable::open(&copied, &digest, end).unwrap();
-        assert!(other.verify_process(process).is_err());
+        // The second lease measures a separate open, not fixture I/O or the first hash.
+        let copy_deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let other = PinnedWindowsExecutable::open(&copied, &digest, copy_deadline).unwrap();
+        assert_eq!(other.verify_process(process).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
         drop(other);
         drop(current);
         std::fs::remove_dir_all(root).unwrap();
