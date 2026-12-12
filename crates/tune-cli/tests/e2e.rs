@@ -120,6 +120,9 @@ case "$*" in
     fi
     echo '{"probe":"mac","cpu_busy":12,"memory":{"available_pct":70},"processes":[],"disk":{"free_gb":150}}'
     if [ "$KT_PROBE_BAD_EXIT" = 1 ]; then exit 255; fi
+    if [ "$KT_MISSING_MARKER" != 1 ]; then
+      echo "KT_MAC_SNAPSHOT_EXIT=$KT_REMOTE_EXIT" >&2
+    fi
     ;;
 esac
 "#,
@@ -142,9 +145,9 @@ fn e2e_runs_collection_persistence_reload_and_logs_and_reports_partial_failures(
     paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     let fixture = f.0.join("logs.json");
     let at = now_ms();
-    for (index, mode) in ["ok", "partial", "probe-failure", "logs-exit", "probe-exit", "no-cursor"].into_iter().enumerate() {
+    for (index, mode) in ["ok", "partial", "probe-failure", "logs-exit", "probe-exit", "no-cursor", "missing-marker", "remote-exit"].into_iter().enumerate() {
         let fail_logs = matches!(mode, "partial" | "logs-exit" | "no-cursor");
-        let fail_probe = matches!(mode, "probe-failure" | "probe-exit");
+        let fail_probe = matches!(mode, "probe-failure" | "probe-exit" | "missing-marker" | "remote-exit");
         let mut payload = json!({"schema":"katala_mac_logs.v1","implementation":"rust","probe":"mac_logs","sources":{
             "mac_diag":{"cursor":"1","dropped":0,"rows":[{"uid":"event","ts":at,"message":"fixture event","level":"warn","provider":"fixture","event_id":"hang"}]},
             "mac_kernel":if mode=="partial" {json!({"error":"diagnostic reader unavailable"})} else {json!({"cursor":"1","rows":[],"events":0,"dropped":0})}
@@ -161,6 +164,8 @@ fn e2e_runs_collection_persistence_reload_and_logs_and_reports_partial_failures(
             .env("KT_LOGS_FIXTURE", &fixture)
             .env("KT_PROBE_FAIL", if mode == "probe-failure" { "1" } else { "0" })
             .env("KT_LOGS_BAD_EXIT", if mode == "logs-exit" { "1" } else { "0" })
+            .env("KT_MISSING_MARKER", if mode == "missing-marker" { "1" } else { "0" })
+            .env("KT_REMOTE_EXIT", if mode == "remote-exit" { "1" } else { "0" })
             .env("KT_PROBE_BAD_EXIT", if mode == "probe-exit" { "1" } else { "0" })
             .output()
             .unwrap();
