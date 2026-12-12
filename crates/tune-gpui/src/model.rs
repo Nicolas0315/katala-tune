@@ -30,6 +30,8 @@ impl Severity {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finding {
+    /// 所見を最新の分析から再取得するための識別子。欠落時は AI コピーを出さない。
+    pub id: Option<String>,
     pub severity: Severity,
     pub title: String,
     pub detail: String,
@@ -37,6 +39,53 @@ pub struct Finding {
     /// 提案された変更操作（tune-core の許可リストの形）と表示名。共用機・保護対象の所見には付かない
     pub action: Option<Value>,
     pub action_label: String,
+}
+
+/// 非同期コピーの結果を画面でどう扱うか。
+#[derive(Debug, PartialEq, Eq)]
+pub enum CopyStatus {
+    Current,
+    Refreshed,
+    Obsolete,
+    Blocked,
+}
+
+pub fn copy_status(
+    request: u64,
+    current_request: u64,
+    generation: u64,
+    current_generation: u64,
+    node: &str,
+    selected: Option<&str>,
+    modal_open: bool,
+) -> CopyStatus {
+    if request != current_request || selected != Some(node) {
+        CopyStatus::Obsolete
+    } else if modal_open {
+        CopyStatus::Blocked
+    } else if generation != current_generation {
+        CopyStatus::Refreshed
+    } else {
+        CopyStatus::Current
+    }
+}
+
+/// 詳細画面の直接子（機体情報・Live・推移・説明の後）の所見行。
+pub fn finding_scroll_index(live: bool, help: bool, finding_index: usize) -> usize {
+    2 + usize::from(live) + usize::from(help) + finding_index
+}
+
+/// ID のない所見を飛ばし、両端で止まる。
+pub fn next_copyable_finding(findings: &[Finding], selected: Option<usize>, direction: isize) -> Option<usize> {
+    let candidates: Vec<usize> = findings.iter().enumerate().filter_map(|(i, f)| f.id.as_ref().map(|_| i)).collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    match selected.and_then(|i| candidates.iter().position(|&candidate| candidate == i)) {
+        Some(position) => Some(candidates[(position as isize + direction.signum()).clamp(0, candidates.len() as isize - 1) as usize]),
+        None if direction < 0 => candidates.last().copied(),
+        None => candidates.first().copied(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +137,7 @@ fn str_of(v: Option<&Value>) -> String {
 
 fn finding(v: &Value) -> Finding {
     Finding {
+        id: v.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string),
         severity: Severity::parse(v.get("severity").and_then(Value::as_str).unwrap_or("")),
         title: str_of(v.get("title")),
         detail: str_of(v.get("detail")),
@@ -336,6 +386,7 @@ mod tests {
             mem_trend: vec![],
             findings: (0..crit)
                 .map(|_| Finding {
+                    id: None,
                     severity: Severity::Critical,
                     title: String::new(),
                     detail: String::new(),
@@ -378,6 +429,43 @@ mod tests {
         let f = &v[0].findings;
         assert_eq!(f[0].action_label, "止める");
         assert!(f[0].action.is_some() && f[1].action.is_none() && f[2].action.is_none());
+    }
+
+    #[test]
+    fn finding_copy_requires_a_nonempty_string_id() {
+        assert_eq!(finding(&json!({"id": "cpu-busy"})).id.as_deref(), Some("cpu-busy"));
+        for value in [json!({}), json!({"id": ""}), json!({"id": 7}), json!({"id": null})] {
+            assert_eq!(finding(&value).id, None);
+        }
+    }
+
+    #[test]
+    fn finding_copy_ignores_other_requests_and_nodes() {
+        assert_eq!(copy_status(3, 3, 5, 5, "a", Some("a"), false), CopyStatus::Current);
+        assert_eq!(copy_status(3, 3, 5, 6, "a", Some("a"), false), CopyStatus::Refreshed);
+        assert_eq!(copy_status(3, 4, 5, 6, "a", Some("a"), false), CopyStatus::Obsolete);
+        assert_eq!(copy_status(3, 3, 5, 5, "a", Some("b"), false), CopyStatus::Obsolete);
+        assert_eq!(copy_status(3, 3, 5, 5, "a", None, false), CopyStatus::Obsolete);
+        assert_eq!(copy_status(3, 3, 5, 5, "a", Some("a"), true), CopyStatus::Blocked);
+    }
+
+    #[test]
+    fn detail_scroll_accounts_for_optional_live_and_help() {
+        assert_eq!(finding_scroll_index(false, false, 0), 2);
+        assert_eq!(finding_scroll_index(true, false, 0), 3);
+        assert_eq!(finding_scroll_index(false, true, 3), 6);
+        assert_eq!(finding_scroll_index(true, true, 3), 7);
+    }
+
+    #[test]
+    fn finding_keyboard_selection_skips_rows_without_ids_and_stops_at_ends() {
+        let findings = [finding(&json!({"id": "a"})), finding(&json!({})), finding(&json!({"id": "b"}))];
+        assert_eq!(next_copyable_finding(&findings, None, 1), Some(0));
+        assert_eq!(next_copyable_finding(&findings, Some(0), 1), Some(2));
+        assert_eq!(next_copyable_finding(&findings, Some(2), 1), Some(2));
+        assert_eq!(next_copyable_finding(&findings, Some(2), -1), Some(0));
+        assert_eq!(next_copyable_finding(&findings, None, -1), Some(2));
+        assert_eq!(next_copyable_finding(&[finding(&json!({}))], None, 1), None);
     }
 
     #[test]
