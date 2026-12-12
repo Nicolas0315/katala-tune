@@ -137,4 +137,44 @@ brokerは最後のReopenから30秒のidleで参照・lockがなければ終了�
 
 初回は相手機で `tune-agent pair` を実行してください。GPUIの接続画面で「機体をペア登録…」を開き、相手機の待受先と表示された6桁のコードを入力します。「送信先を確認」で相手を確かめ、「実行する」でペア登録します。成功時には相手の機体名と公開鍵の指紋が表示されます。キーボードでは Alt+P で入力を開き、Tab で欄を移動し、Alt+Enter で送信先を確認します。表示された確認を Alt+Y で承認、Esc で取り消せます。
 
+名刺の送信開始後に確認が途切れた場合は、相手機に登録された可能性があるため「結果不明」とします。相手の登録確認後に操作卓の台帳保存が失敗した場合も部分成功として示します。どちらも再試行せず、まず双方の対象ディレクトリと公開鍵指紋を確認してください。操作卓の対象は、GPUI 起動時の `KATALA_TUNE_LINK_DIR` が空でなければその値、そうでなければ解決済み `--data` の下の `link` です。`--data` 省略時は通常データ領域内の `gpui-preview/link` です。通常の CLI 既定ディレクトリとは異なり得ます。
+
+操作卓では `tune agent-peers` と `tune agent-unpair` の**各実行**に、その GPUI が使う対象を `KATALA_TUNE_LINK_DIR` で明示します。相手機はペア受付時の `--dir` を `tune-agent status --dir <同じディレクトリ>` に指定し、返る `dir` を照合します。受付時に `--dir` を省略した場合は `KATALA_TUNE_AGENT_DIR` または既定値を確認してください。操作卓の `agent-peers` 出力の `me` は操作卓自身の指紋で、相手機 `status` の `peers` 内の操作卓の指紋と照合します。操作卓の `peers` 内の相手機の指紋は、相手機 `status` の `device.fingerprint` と照合します。片側の登録が欠ける場合は欠けたまま記録し、推測で一致扱いしません。
+
+解除が必要と確認できるまで実行しないでください。操作卓側の `tune agent-unpair` には**相手機の指紋**を指定し、相手機側の `tune-agent unpair` には**操作卓の指紋**を指定します。必要な側だけ実行し、相手機では確認済み `--dir` を明示します。勝手な解除や再試行はしません。
+
+操作卓が POSIX shell の場合、各コマンドの直前に同じ対象を付けます。先頭の環境変数指定は当該コマンドだけに効き、元の shell の設定は変わりません。
+
+```sh
+KATALA_TUNE_LINK_DIR='<確認済みの操作卓 link ディレクトリ>' tune agent-peers
+# 出力の dir と対象の指紋を確認し、解除が必要な場合だけ実行する
+KATALA_TUNE_LINK_DIR='<同じ操作卓 link ディレクトリ>' tune agent-unpair '<確認済みの相手の指紋>'
+```
+
+PowerShell では、次のブロックごとに一時設定し、終了時に元の値または未設定状態を復元します。解除コマンドは確認後に別ブロックとして実行します。
+
+```powershell
+& {
+  $previousLinkDir = $env:KATALA_TUNE_LINK_DIR
+  try {
+    $env:KATALA_TUNE_LINK_DIR = '<確認済みの操作卓 link ディレクトリ>'
+    tune agent-peers
+  } finally {
+    if ($null -eq $previousLinkDir) { Remove-Item Env:KATALA_TUNE_LINK_DIR -ErrorAction SilentlyContinue }
+    else { $env:KATALA_TUNE_LINK_DIR = $previousLinkDir }
+  }
+}
+# 出力の dir と対象の指紋を確認し、解除が必要な場合だけ実行する
+& {
+  $previousLinkDir = $env:KATALA_TUNE_LINK_DIR
+  try {
+    $env:KATALA_TUNE_LINK_DIR = '<同じ操作卓 link ディレクトリ>'
+    tune agent-unpair '<確認済みの相手の指紋>'
+  } finally {
+    if ($null -eq $previousLinkDir) { Remove-Item Env:KATALA_TUNE_LINK_DIR -ErrorAction SilentlyContinue }
+    else { $env:KATALA_TUNE_LINK_DIR = $previousLinkDir }
+  }
+}
+```
+
 接続画面でペア済みの tune-agent を選び「応答を確認」を押すと、認証済みの接続で hello を1回要求します。確認時刻、要求の往復時間、相手の OS とバージョンが表示されます。検証時は明示した台帳・データと `--selftest --link-hello <登録済みの指紋>` で同じ操作を実行できます。

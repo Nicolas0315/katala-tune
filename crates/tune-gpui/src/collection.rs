@@ -10,6 +10,18 @@ pub type Progress = Arc<Mutex<Option<Panel>>>;
 use tune_core::{engine::Engine, nodes::Node};
 
 pub const PAIR_TITLE: &str = "tune-agent とペアリング";
+
+fn pair_failure(error: tune_link::Error) -> (Outcome, String) {
+    match error {
+        tune_link::Error::PairOutcomeUnknown => (Outcome::Failed, tune_link::Error::PairOutcomeUnknown.to_string()),
+        tune_link::Error::PairLocalStoreUnknown => (Outcome::Partial, tune_link::Error::PairLocalStoreUnknown.to_string()),
+        tune_link::Error::WrongCode { remaining } => (Outcome::Failed, format!("コードが一致しません。あと {remaining} 回")),
+        tune_link::Error::Refused(reason) => (Outcome::Failed, reason.to_string()),
+        tune_link::Error::Store(_) => (Outcome::Failed, "機体の鍵または台帳を保存できません".into()),
+        tune_link::Error::Timeout => (Outcome::Failed, "ペアリングの時間切れです".into()),
+        _ => (Outcome::Failed, "指定した相手との接続または認証に失敗しました".into()),
+    }
+}
 const MAX_ROWS: usize = 24;
 const MAX_DETAIL: usize = 2048;
 
@@ -154,14 +166,8 @@ impl Receipt {
                 &format!("ペア登録しました · 指紋 {}", peer.fingerprint()),
             ),
             Err(error) => {
-                let reason = match error {
-                    tune_link::Error::WrongCode { remaining } => format!("コードが一致しません。あと {remaining} 回"),
-                    tune_link::Error::Refused(reason) => reason.to_string(),
-                    tune_link::Error::Store(_) => "機体の鍵または台帳を保存できません".into(),
-                    tune_link::Error::Timeout => "ペアリングの時間切れです".into(),
-                    _ => "指定した相手との接続または認証に失敗しました".into(),
-                };
-                receipt.add(&endpoint, Outcome::Failed, &reason);
+                let (state, reason) = pair_failure(error);
+                receipt.add(&endpoint, state, &reason);
             }
         }
         receipt
@@ -563,6 +569,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pair_receipt_preserves_unknown_and_partial_registration() {
+        for (error, partial, failed) in [(tune_link::Error::PairOutcomeUnknown, 0, 1), (tune_link::Error::PairLocalStoreUnknown, 1, 0)] {
+            let (state, reason) = pair_failure(error);
+            let mut receipt = Receipt::from_result(Kind::LinkPair, &json!({"results":[]}), vec![]);
+            receipt.add(&json!({"node_id":"fixture"}), state, &reason);
+            assert_eq!((receipt.complete, receipt.partial, receipt.failed), (0, partial, failed));
+            assert!(receipt.copy_text().contains("再試行前に双方のペア台帳を確認"));
+        }
+    }
     use tune_core::engine::NoHost;
 
     #[tokio::test]
