@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Application, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, MouseButton, PathBuilder, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions, actions, canvas, div, hsla, img, point, prelude::*, px, rgb, size, uniform_list,
+    App, Application, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, MouseButton, PathBuilder, ScrollHandle,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, actions, canvas, div, hsla, img, point, prelude::*, px, rgb, size, uniform_list,
 };
 use model::{Finding, Health, NodeView, Severity};
 use tune_core::db::now_ms;
@@ -463,6 +463,7 @@ struct TuneApp {
     page: Page,
     reader: Reader,
     generation: u64,
+    copy_generation: u64,
     loading: bool,
     panel: Option<Result<Panel, String>>,
     dashboard: Option<Result<DashboardView, String>>,
@@ -474,6 +475,8 @@ struct TuneApp {
     search: Entity<SearchInput>,
     focus: FocusHandle,
     selected_row: Option<usize>,
+    selected_finding: Option<usize>,
+    detail_scroll: ScrollHandle,
     scroll: UniformListScrollHandle,
     probing: bool,
     collection: std::rc::Rc<std::cell::RefCell<Job>>,
@@ -573,10 +576,13 @@ impl TuneApp {
             search,
             focus,
             selected_row: None,
+            selected_finding: None,
+            detail_scroll: ScrollHandle::new(),
             scroll: UniformListScrollHandle::new(),
             probing: false,
             collection: handles.job.clone(),
             notice: None,
+            copy_generation: 0,
             live_notice: None,
             review: None,
             review_error: None,
@@ -667,6 +673,7 @@ impl TuneApp {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
+        self.selected_finding = None;
         self.loading = true;
         self.panel = self.collection.borrow().restore_network(self.page, self.panel.take());
         let route = self.selected.clone().map_or(Route::Page(self.page), Route::Node);
@@ -776,6 +783,22 @@ impl TuneApp {
     }
 
     fn select_row(&mut self, direction: isize, cx: &mut Context<Self>) {
+        if self.gate.pending().is_some() {
+            return;
+        }
+        if let Some(node) = self.selected.as_ref().and_then(|id| self.nodes.iter().find(|n| &n.id == id)) {
+            let next = model::next_copyable_finding(&node.findings, self.selected_finding, direction);
+            if next != self.selected_finding {
+                self.copy_generation = self.copy_generation.wrapping_add(1);
+            }
+            self.selected_finding = next;
+            if let Some(index) = next {
+                let help = node.findings.iter().any(|f| f.id.is_some());
+                self.detail_scroll.scroll_to_item(model::finding_scroll_index(self.live.on(&node.id), help, index));
+            }
+            cx.notify();
+            return;
+        }
         let Some(Ok(panel)) = self.panel.as_ref() else {
             return;
         };
@@ -1127,8 +1150,77 @@ impl TuneApp {
         div().id("overview-scroll").flex_1().overflow_y_scroll().child(grid)
     }
 
-    fn finding_row(f: &Finding, node_id: &str, idx: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn copy_finding(&mut self, node: String, finding: String, cx: &mut Context<Self>) {
+        let Some(gate_token) = self.gate.copy_token() else {
+            return;
+        };
+        self.copy_generation = self.copy_generation.wrapping_add(1);
+        let request = self.copy_generation;
+        let generation = self.generation;
+        let engine = self.engine.clone();
+        let node_for_task = node.clone();
+        let task = self.rt.spawn_blocking(move || engine.handoff_prepare(&node_for_task, &finding).map(|p| p.prompt));
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |app, cx| {
+                // 離れた画面や後から押した要求の結果でクリップボードを上書きしない。
+                let gate = app.gate.clone();
+                let admission = gate.admit_copy(gate_token);
+                match model::copy_status(request, app.copy_generation, generation, app.generation, &node, app.selected.as_deref(), admission.is_none()) {
+                    model::CopyStatus::Obsolete => return,
+                    model::CopyStatus::Blocked => {
+                        app.notice = Some("確認画面が開いたためコピーしませんでした。確認を閉じて再度操作してください".into());
+                        cx.notify();
+                        return;
+                    }
+                    model::CopyStatus::Refreshed => {
+                        app.notice = Some("画面が更新されたためコピーしませんでした。もう一度押してください".into());
+                        cx.notify();
+                        return;
+                    }
+                    model::CopyStatus::Current => {}
+                }
+                match result {
+                    Ok(Ok(prompt)) => {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt));
+                        app.notice = Some("調査プロンプトのコピーを要求しました。貼り付けた内容と送信先を確認してください".into());
+                    }
+                    Ok(Err(reason)) => app.notice = Some(format!("コピーできませんでした: {reason}")),
+                    Err(_) => app.notice = Some("コピーの準備が中断されました".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn finding_row(f: &Finding, node_id: &str, idx: usize, selected: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let color = severity_color(f.severity);
+        let copy = f.id.clone().map(|finding| {
+            let node = node_id.to_string();
+            div()
+                .id(("copy-finding", idx))
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .border_1()
+                .border_color(palette::line())
+                .hover(|d| d.border_color(palette::accent()))
+                .child("AI 調査用にコピー")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |app, _, _, cx| {
+                        if app.gate.pending().is_some() {
+                            return;
+                        }
+                        app.selected_finding = Some(idx);
+                        app.copy_finding(node.clone(), finding.clone(), cx);
+                        cx.notify();
+                    }),
+                )
+        });
         let proposal = f.action.clone().map(|action| {
             let (node, title) = (node_id.to_string(), format!("{}（{}）", f.action_label, f.title));
             div()
@@ -1153,6 +1245,7 @@ impl TuneApp {
             .bg(palette::card())
             .border_l_2()
             .border_color(color)
+            .when(selected, |d| d.border_2().border_color(palette::accent()))
             .child(
                 div()
                     .flex()
@@ -1164,6 +1257,7 @@ impl TuneApp {
             .when(!f.detail.is_empty(), |d| d.child(div().text_xs().text_color(palette::muted()).child(f.detail.clone())))
             .when(!f.advice.is_empty(), |d| d.child(div().text_xs().child(f.advice.clone())))
             .when_some(proposal, |d, p| d.child(div().flex().child(p)))
+            .when_some(copy, |d, c| d.child(div().flex().child(c)))
     }
 
     fn detail(&self, id: &str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1232,21 +1326,18 @@ impl TuneApp {
                 );
             }
         }
-        let mut list = div().flex().flex_col().gap_2();
-        for (i, f) in n.findings.iter().enumerate() {
-            list = list.child(Self::finding_row(f, id, i, cx));
-        }
         let body = match &n.health {
-            Health::Excluded(reason) => div().text_sm().text_color(palette::muted()).child(format!("対象外: {reason}。接続や分析は実行しません。")),
-            Health::Failed(e) => div().text_sm().text_color(palette::crit()).child(format!("直近の分析に失敗: {e}")),
-            Health::Unobserved => div().text_sm().text_color(palette::muted()).child("まだ分析していません。「全機を分析」を押してください。"),
-            Health::Scored(_) if n.findings.is_empty() => div().text_sm().text_color(palette::ok()).child("所見はありません"),
-            Health::Scored(_) => list,
+            Health::Excluded(reason) => Some(div().text_sm().text_color(palette::muted()).child(format!("対象外: {reason}。接続や分析は実行しません。"))),
+            Health::Failed(e) => Some(div().text_sm().text_color(palette::crit()).child(format!("直近の分析に失敗: {e}"))),
+            Health::Unobserved => Some(div().text_sm().text_color(palette::muted()).child("まだ分析していません。「全機を分析」を押してください。")),
+            Health::Scored(_) if n.findings.is_empty() => Some(div().text_sm().text_color(palette::ok()).child("所見はありません")),
+            Health::Scored(_) => None,
         };
-        div()
+        let mut detail = div()
             .id("detail")
             .flex_1()
             .overflow_y_scroll()
+            .track_scroll(&self.detail_scroll)
             .flex()
             .flex_col()
             .gap_4()
@@ -1254,7 +1345,20 @@ impl TuneApp {
             .child(facts)
             .when_some(live_panel, |d, p| d.child(p))
             .child(trends)
-            .child(body)
+            .when(n.findings.iter().any(|f| f.id.is_some()), |d| {
+                let choice = self
+                    .selected_finding
+                    .and_then(|i| n.findings.get(i).map(|f| (i, f)))
+                    .map_or_else(|| "未選択".to_string(), |(i, f)| format!("選択中 {}/{}: {}", i + 1, n.findings.len(), f.title));
+                d.child(div().text_xs().text_color(palette::muted()).child(format!("↑↓ で所見を選択、Cmd/Ctrl+C で AI 調査用にコピー · {choice}")))
+            })
+            .when_some(body, |d, b| d.child(b));
+        if matches!(&n.health, Health::Scored(_)) {
+            for (i, f) in n.findings.iter().enumerate() {
+                detail = detail.child(Self::finding_row(f, id, i, self.selected_finding == Some(i), cx));
+            }
+        }
+        detail
     }
     fn monitor_command(&mut self, command: &'static str, patch: Option<serde_json::Value>) {
         let (host, engine, result, records, dirty) =
@@ -2161,7 +2265,24 @@ impl TuneApp {
             .child(self.record_panel(cx))
     }
 
-    fn copy_record(&self, cx: &mut Context<Self>) {
+    fn copy_record(&mut self, cx: &mut Context<Self>) {
+        if self.gate.pending().is_some() {
+            return;
+        }
+        if let Some((node, finding)) = self.selected.as_ref().and_then(|id| {
+            self.nodes
+                .iter()
+                .find(|n| &n.id == id)
+                .and_then(|n| self.selected_finding.and_then(|i| n.findings.get(i)).and_then(|f| f.id.as_ref()).map(|finding| (id.clone(), finding.clone())))
+        }) {
+            self.copy_finding(node, finding, cx);
+            return;
+        }
+        if self.selected.is_some() {
+            self.notice = Some("コピーする所見を ↑↓ で選んでください".into());
+            cx.notify();
+            return;
+        }
         if let Some(row) = self.panel.as_ref().and_then(|p| p.as_ref().ok()).and_then(|p| self.selected_row.and_then(|i| p.rows.get(i))) {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("{}\n{}\n{}", row.title, row.badge, row.detail)));
         }
