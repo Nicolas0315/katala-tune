@@ -7948,6 +7948,7 @@ dependencies = [
 name = "tune-agent"
 version = "0.7.0-rc.1"
 dependencies = [
+ "chrono",
  "gethostname",
  "httparse",
  "libc",
@@ -7957,6 +7958,7 @@ dependencies = [
  "tune-codex-limits",
  "tune-link",
  "tune-repo-hygiene",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
  "winreg",
  "zeroize",

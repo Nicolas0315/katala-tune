@@ -3,7 +3,6 @@ use crate::{collect, nodes::Node};
 use serde_json::{Value, json};
 use std::time::Duration;
 const MAC: &[u8] = include_bytes!("../../../probes/mac_capabilities.py");
-const WIN: &str = include_str!("../../../probes/win_capabilities.ps1");
 const TIMEOUT: Duration = Duration::from_secs(35);
 const OUT_LIMIT: usize = 64 * 1024;
 const ERR_LIMIT: usize = 8 * 1024;
@@ -35,7 +34,7 @@ pub fn select(nodes: &[Node], ids: &[String]) -> Result<Vec<Node>, String> {
     Ok(selected)
 }
 
-/// Fixed script over stdin. No helper installation or remote file creation.
+/// Invoke the selected read-only collector without installing a helper.
 pub fn transport(node: &Node) -> (String, Vec<String>, Vec<u8>) {
     let (cmd, args, input, remote) = if node.is_mac() {
         (
@@ -45,14 +44,16 @@ pub fn transport(node: &Node) -> (String, Vec<String>, Vec<u8>) {
             "if command -v python3 >/dev/null 2>&1; then exec python3 -I -; else exec /usr/bin/python3 -I -; fi".into(),
         )
     } else {
-        let script = WIN.trim_start_matches('\u{feff}');
-        let input = format!("{}\n", crate::logs::base64(script.as_bytes())).into_bytes();
-        let loader = "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))))";
-        let utf16: Vec<u8> = loader.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let encoded = crate::logs::base64(&utf16);
-        let args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded].iter().map(|s| s.to_string()).collect();
-        let remote = format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}");
-        ("powershell.exe".into(), args, input, remote)
+        let program = if node.local { crate::live::local_native_command().to_string_lossy().into_owned() } else { String::new() };
+        let remote = if collect::remote_shell(node) == collect::RemoteShell::Bash {
+            format!("exec {} capabilities-probe", crate::live::NATIVE_REMOTE)
+        } else {
+            // Keep the previously admitted shell-neutral launch on cmd/PowerShell.
+            let fixed = r#"$p=Join-Path $env:USERPROFILE '.katala-tune/bin/tune-agent.exe'; if (!(Test-Path -LiteralPath $p -PathType Leaf)) {exit 127}; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); & $p capabilities-probe; exit $LASTEXITCODE"#;
+            let bytes: Vec<_> = fixed.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            format!("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}", crate::logs::base64(&bytes))
+        };
+        (program, vec!["capabilities-probe".into()], vec![], remote)
     };
     if node.local {
         (cmd, args, input)
@@ -88,6 +89,9 @@ pub fn sanitize(v: &Value, node: &Node) -> Option<Value> {
         return None;
     }
     let mut out = json!({"schema":"katala_capabilities.v1","platform":platform,"source":if node.is_mac(){"system_profiler"}else{"windows_cim_secureboot"},"secure_boot":{"state":state},"inventory_status":status});
+    if v["implementation"] == "rust" {
+        out["implementation"] = json!("rust");
+    }
     let mut missing = Vec::new();
     for key in ["manufacturer", "model", "baseboard_manufacturer", "baseboard_product", "bios_version", "bios_date"] {
         let value = v[key].as_str().filter(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control));
@@ -169,6 +173,9 @@ async fn check_one(executor: &impl Executor, node: &Node) -> Value {
         Some("timeout")
     } else if result.output_limited {
         Some("output_limit")
+    } else if node.is_windows() && (matches!(result.code, Some(2 | 126 | 127)) || (result.spawn_failed && node.local && !std::path::Path::new(&cmd).is_file()))
+    {
+        Some("native_capabilities_update_required")
     } else if result.spawn_failed {
         Some("spawn_failed")
     } else if result.code != Some(0) {
@@ -261,7 +268,7 @@ mod tests {
             assert_eq!((out, err), (65536, 8192));
             assert_eq!(cmd, "ssh");
             assert!(args.contains(&"StrictHostKeyChecking=yes".to_string()));
-            assert!(!input.is_empty());
+            assert_eq!(input.is_empty(), !args.last().unwrap().contains("python"));
             Box::pin(async { self.0.lock().unwrap().take().unwrap() })
         }
     }
@@ -377,6 +384,7 @@ mod tests {
 #[cfg(all(test, windows))]
 mod windows_script_tests {
     use super::*;
+    const WIN: &str = include_str!("../../../test/fixtures/reference/win_capabilities.ps1");
     const MARKER: &str = "# KT_CAPABILITIES_WORKER_TEST_PREFIX";
     const MOCK_CIM: &str = r#"
 class CimDenied : System.Exception {
@@ -391,13 +399,16 @@ function Get-CimInstance {
 }
 "#;
     async fn run_worker_mock(prefix: &str) -> Value {
-        let n = Node::from_value(&json!({"id":"sample","os":"windows","local_hostname":"local"}), "local");
-        let (cmd, args, _) = transport(&n);
+        let cmd = "powershell.exe";
+        let loader = "& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))))";
+        let bytes: Vec<_> = loader.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = crate::logs::base64(&bytes);
+        let args: Vec<String> = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded].into_iter().map(str::to_owned).collect();
         assert_eq!(WIN.matches(MARKER).count(), 1);
         let script = WIN.trim_start_matches('\u{feff}').replace(MARKER, &format!("{MARKER}\n{prefix}"));
         let input = format!("{}\n", crate::logs::base64(script.as_bytes()));
         let started = std::time::Instant::now();
-        let result = collect::run_bounded(&cmd, &args, input.as_bytes(), TIMEOUT, OUT_LIMIT, ERR_LIMIT).await;
+        let result = collect::run_bounded(cmd, &args, input.as_bytes(), TIMEOUT, OUT_LIMIT, ERR_LIMIT).await;
         let value = serde_json::from_slice::<Value>(&result.stdout).ok();
         let lifecycle = value
             .as_ref()
