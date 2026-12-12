@@ -1306,7 +1306,8 @@ impl TuneApp {
             store.0.get(id).cloned().unwrap_or_default()
         };
         let now = |v: Option<f64>| v.map_or("–".to_string(), |x| format!("{x:.0}%"));
-        let status = if l.cpu.is_empty() { Some(format!("接続中… {}", l.detail.clone().unwrap_or_default())) } else { None };
+        let status = l.phase_detail();
+        let macos = self.nodes.iter().any(|n| n.id == id && n.os.eq_ignore_ascii_case("macos"));
         div()
             .flex()
             .flex_col()
@@ -1346,7 +1347,17 @@ impl TuneApp {
                             .child(div().text_xs().text_color(palette::muted()).child("メモリ使用"))
                             .child(div().text_xl().font_weight(FontWeight::BOLD).child(now(l.latest_mem))),
                     )
-                    .child(trend(&l.mem, 100.0, palette::warn(), 48.0)),
+                    .child(trend(&l.mem, 100.0, palette::warn(), 48.0))
+                    .when(macos, |panel| {
+                        let color = match l.pressure.as_deref() {
+                            Some("critical") => palette::crit(),
+                            Some("warn") => palette::warn(),
+                            _ => palette::muted(),
+                        };
+                        panel
+                            .child(div().text_sm().text_color(color).child(format!("メモリ圧力　{}", l.pressure_label())))
+                            .child(div().text_sm().child(format!("スワップ（使用 / 合計）　{}", l.swap_label())))
+                    }),
             )
             .when(!l.gpu.is_empty(), |d| {
                 d.child(
@@ -2852,7 +2863,16 @@ pub fn run(options: startup::Options) {
                         if valid < 3 {
                             return Err(format!("selftest live failed: only {valid} valid CPU points within 8s (need 3)"));
                         }
+                        let memory = window
+                            .update(cx, |app, _, _| {
+                                let store = app.live_store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                                store.0.get(&id).map(|m| (m.pressure_label(), m.swap_label()))
+                            })
+                            .map_err(|_| "selftest window closed".to_string())?;
                         println!("selftest live points={valid}");
+                        if let Some((pressure, swap)) = memory {
+                            println!("selftest live memory pressure={pressure} swap={swap}");
+                        }
                     }
                     if logs {
                         let (rows, sigs) = log_counts.ok_or_else(|| "selftest logs did not load".to_string())?;

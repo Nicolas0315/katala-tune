@@ -192,10 +192,39 @@ pub struct LiveNode {
     pub mem: Vec<f64>,
     pub latest_cpu: Option<f64>,
     pub latest_mem: Option<f64>,
+    pub pressure: Option<String>,
+    pub swap_used_gb: Option<f64>,
+    pub swap_total_gb: Option<f64>,
     /// GPU 使用率（複数 GPU は最大値）。センサーのない機体では空のまま
     pub gpu: Vec<f64>,
     pub latest_gpu: Option<f64>,
     last_t: Option<i64>,
+}
+
+impl LiveNode {
+    pub fn phase_detail(&self) -> Option<String> {
+        let phase = match self.state.as_str() {
+            "connecting" => "接続中…",
+            "retrying" => "再接続待ち",
+            "stopped" => "停止",
+            "" => "開始待ち",
+            _ => return None,
+        };
+        Some(self.detail.as_deref().filter(|s| !s.is_empty()).map_or_else(|| phase.to_owned(), |reason| format!("{phase}　{reason}")))
+    }
+    pub fn pressure_label(&self) -> &'static str {
+        match self.pressure.as_deref() {
+            Some("normal") => "正常",
+            Some("warn") => "警告",
+            Some("critical") => "重大",
+            Some("unknown") => "判定不能",
+            _ => "欠測",
+        }
+    }
+    pub fn swap_label(&self) -> String {
+        let gb = |v: Option<f64>| v.map_or_else(|| "欠測".to_owned(), |n| format!("{n:.2} GB"));
+        format!("{} / {}", gb(self.swap_used_gb), gb(self.swap_total_gb))
+    }
 }
 
 /// `Live` が送るイベント `{ nodes: { id: { state, detail, points: [{t, cpu, mem}] } } }` を貯める。
@@ -214,6 +243,7 @@ impl LiveStore {
             if n.get("detail").is_some() {
                 s.detail = n.get("detail").and_then(Value::as_str).map(str::to_string);
             }
+            let previous_sample = s.last_t;
             for p in n.get("points").and_then(Value::as_array).into_iter().flatten() {
                 let Some(t) = p.get("t").and_then(Value::as_i64) else { continue };
                 if s.last_t.is_some_and(|last| t <= last) {
@@ -232,6 +262,12 @@ impl LiveStore {
                 if let Some(gpu) = s.latest_gpu {
                     s.gpu.push(gpu);
                 }
+            }
+            if s.last_t != previous_sample {
+                let mem = &n["mem"];
+                s.pressure = mem["pressure"].as_str().map(str::to_owned);
+                s.swap_used_gb = mem["swap_used_gb"].as_f64().filter(|v| v.is_finite() && *v >= 0.0);
+                s.swap_total_gb = mem["swap_total_gb"].as_f64().filter(|v| v.is_finite() && *v >= 0.0);
             }
             for v in [&mut s.cpu, &mut s.mem, &mut s.gpu] {
                 if v.len() > LIVE_KEEP {
@@ -278,6 +314,25 @@ mod tests {
         assert_eq!(store.0["a"].cpu.len(), LIVE_KEEP);
         assert!(store.0["a"].mem.is_empty());
         assert_eq!(store.0["a"].state, "live");
+    }
+
+    #[test]
+    fn pressure_only_live_samples_clear_missing_values_and_follow_the_engine_phase() {
+        let mut store = LiveStore::default();
+        store.merge(&json!({"nodes":{"a":{"state":"running","points":[{"t":1}],"mem":{"pressure":"warn","swap_used_gb":11.12,"swap_total_gb":12}}}}));
+        let a = &store.0["a"];
+        assert!(a.cpu.is_empty());
+        assert!(a.phase_detail().is_none());
+        assert_eq!(a.pressure_label(), "警告");
+        assert_eq!(a.swap_label(), "11.12 GB / 12.00 GB");
+        store.merge(&json!({"nodes":{"a":{"points":[{"t":1}],"mem":{"pressure":"normal"}}}}));
+        assert_eq!(store.0["a"].pressure_label(), "警告");
+        store.merge(&json!({"nodes":{"a":{"points":[{"t":2}],"mem":{"commit_gb":22,"commit_limit_gb":24}}}}));
+        let a = &store.0["a"];
+        assert_eq!(a.pressure_label(), "欠測");
+        assert_eq!(a.swap_label(), "欠測 / 欠測");
+        store.merge(&json!({"nodes":{"a":{"state":"stopped","detail":"終了"}}}));
+        assert_eq!(store.0["a"].phase_detail().as_deref(), Some("停止　終了"));
     }
 
     #[test]
