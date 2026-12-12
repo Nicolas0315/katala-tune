@@ -313,7 +313,7 @@ pub(super) mod native {
                 texts.Item(index as u32).map_err(api)?.AppendChild(&text).map_err(api)?;
             }
             let serialized = document.GetXml().map_err(api)?;
-            if serialized.len() * 2 > 5000 || serialized.to_string().len() > 5000 {
+            if serialized.len() * 2 > 5000 || String::from_utf16_lossy(&serialized).len() > 5000 {
                 return Err(payload_error());
             }
             let toast = ToastNotification::CreateToastNotification(&document).map_err(api)?;
